@@ -1,7 +1,7 @@
 // 社群改寫走樣：把長文改寫成 Threads 與 IG 版本時，不得加入原文沒有的行動呼籲與禁用字，不得刪掉關鍵段落。
 // 2026-11-27 艾伯林牙齒那篇的兩個改寫就是這樣走樣的，這裡用當天的原文與系統改寫實際比對。
 import assert from "node:assert/strict";
-import { checkSocialDrift, driftFeedback, keyParagraphs, retention } from "../src/lib/social-drift";
+import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs, retention } from "../src/lib/social-drift";
 
 const ORIGINAL = `牙齒痛了很久，我才發現它早就說過了
 
@@ -178,6 +178,23 @@ assert.deepEqual(checkSocialDrift(ORIGINAL, ORIGINAL, "threads"), []);
   assert.ok(!checkSocialDrift(ORIGINAL, reworded, "threads").some((i) => i.kind === "dropped"), JSON.stringify(checkSocialDrift(ORIGINAL, reworded, "threads")));
   const removed = ORIGINAL.replace("這幾天留意一下。\n你身上有沒有哪個地方，一直小小聲地在提醒你，而你還沒理它。", "");
   assert.ok(checkSocialDrift(ORIGINAL, removed, "threads").some((i) => i.kind === "dropped"));
+}
+
+// 10. 出處註記、關鍵字列不算關鍵段落（2026-11-28 艾伯林 12/03、12/08 實例）
+{
+  const master = `${ORIGINAL}\n\n文中引用的觀點，出自托瓦爾特·德特雷福仁、呂迪格·達爾可所著《疾病的希望》。\n\n艾伯林量子調頻 角色盤點 負荷來源整理 內在消耗 壓力管理`;
+  const keys = keyParagraphs(master);
+  assert.ok(!keys.some((p) => p.includes("出自") || p.includes("角色盤點")), JSON.stringify(keys));
+}
+
+// 11. Threads 超過字數：從中段拿段落，不從尾巴切
+{
+  const keys = keyParagraphs(ORIGINAL);
+  const fitted = fitKeepingKeys(ORIGINAL, 480, keys);
+  assert.ok(fitted.length <= 480, String(fitted.length));
+  assert.ok(fitted.includes("等我真的聽懂這顆牙的時候") && fitted.includes("這幾天留意一下") && fitted.includes("很多時候不是沒有提醒"), fitted);
+  assert.ok(fitted.startsWith("牙齒痛了很久"), "第一段保留");
+  assert.deepEqual(checkSocialDrift(ORIGINAL, fitted, "threads").filter((i) => i.kind === "dropped"), []);
 }
 
 // 7. 給模型的修改要求有寫出問題

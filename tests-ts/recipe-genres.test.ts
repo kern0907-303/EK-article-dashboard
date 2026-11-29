@@ -93,6 +93,8 @@ const empty = { titles: [], openings: [], amplifiers: [], structures: [] };
   assert.ok(bad("調整頻率之後會改善"), "頻率與效果");
   assert.ok(bad("療效很好"));
   assert.ok(bad("原因就是你太壓抑"), "不可寫成定論");
+  assert.ok(!bad("沒有人能武斷地說肩膀聳著一定是因為什麼"), "否定句不算定論（2026-11-28 艾伯林 12/01 誤擋）");
+  assert.ok(!bad("他心裡想：「一定是因為我做錯了。」"), "引號裡是人物心裡的話");
   assert.ok(bad("壓抑的憤怒會造成胃痛"), "疾病與情緒對應");
   assert.ok(bad("歡迎私訊我"), "不放行動呼籲");
   assert.ok(bad("露易絲．賀說喉嚨代表表達"), "露易絲．賀要寫成她提出的看法");

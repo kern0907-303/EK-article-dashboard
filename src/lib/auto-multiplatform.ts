@@ -7,7 +7,7 @@
 // 只給伺服器端使用。
 
 import { callSeoOptimizer, callWebArticle } from "@/lib/ai-provider";
-import { checkSocialDrift, driftFeedback, keyParagraphs } from "@/lib/social-drift";
+import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs } from "@/lib/social-drift";
 import { checkText, inspectForPublish, resolveBrandContext } from "@/lib/brand-guardrail";
 import { stripDashes, stripMarkdown } from "@/lib/plain-text";
 import { buildFaqJsonLd, faqToPlainText } from "@/lib/seo-optimizer";
@@ -125,7 +125,9 @@ export async function deriveVersions(master: string, avoidWords: string[] = []):
         lastError = peek ? `AI 回傳格式無法解析，開頭是「${peek}」` : "AI 回傳空內容";
         continue;
       }
-      const threads = trimAtBoundary(clean(parsed.threads), THREADS_MAX - 20);
+      // Threads 超過字數時，從中段拿掉非關鍵段落，不從尾巴硬切（硬切會切掉收尾句與「這幾天留意」那一段）
+      const threadsFull = clean(parsed.threads);
+      const threads = fitKeepingKeys(threadsFull, THREADS_MAX - 20, keep);
       const instagram = trimAtBoundary(clean(parsed.instagram), INSTAGRAM_MAX - 100);
       const slides = sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX);
       if (threads.length < 40 || instagram.length < 80 || slides.length < 2) {
@@ -136,7 +138,7 @@ export async function deriveVersions(master: string, avoidWords: string[] = []):
       }
       const drift = [...checkSocialDrift(master, threads, "threads").map((issue) => ({ ...issue, message: `Threads ${issue.message}` })), ...checkSocialDrift(master, instagram, "instagram").map((issue) => ({ ...issue, message: `IG ${issue.message}` }))];
       if (drift.length) {
-        lastError = `改寫和原文走樣：${drift.map((issue) => issue.message).join("；").slice(0, 200)}`;
+        lastError = `改寫和原文走樣（Threads 原始 ${threadsFull.length} 字）：${drift.map((issue) => issue.message).join("；").slice(0, 200)}`;
         console.warn("[deriveVersions]", lastError);
         if (drift.every((issue) => issue.kind === "dropped") && (!bestDrifted || drift.length < bestDrifted.issues)) {
           bestDrifted = { issues: drift.length, note: lastError };

@@ -48,7 +48,11 @@ const paragraphsOf = (text: string): string[] => String(text || "").split(/\n\s*
 /** 只有連結指路或主題標籤的段落（流水線在 FB 母稿最後加的「連結在留言區第一則」與標籤）不算內容段落 */
 export function isPointerParagraph(paragraph: string): boolean {
   const lines = String(paragraph || "").split("\n").map((line) => line.trim()).filter(Boolean);
-  return lines.length > 0 && lines.every((line) => /#[^\s#]+/.test(line) || findCtas(line).length > 0);
+  return lines.length > 0 && lines.every((line) => /#[^\s#]+/.test(line) || findCtas(line).length > 0
+    // 出處註記（「文中引用的觀點，出自某某所著《》」）
+    || /^(?:文中|本文)?(?:引用的?(?:觀點|內容|說法)?|參考)[^。]{0,10}出自|^出處[：:]/.test(line)
+    // 關鍵字列：三個以上用空白隔開的短詞，沒有句讀（SEO 在母稿最後加的）
+    || (!/[，。！？、]/.test(line) && line.split(/\s+/).filter(Boolean).length >= 3 && line.split(/\s+/).every((w) => w.length <= 8)));
 }
 
 export function keyParagraphs(original: string): string[] {
@@ -110,4 +114,25 @@ export function driftFeedback(issues: DriftIssue[]): string {
     ...issues.map((issue, i) => `${i + 1}. ${issue.message}`),
     "原文沒有的行動呼籲、主題標籤、詞彙都不要加；原文的關鍵句與收尾要保留原意與原本的用字。",
   ].join("\n");
+}
+
+/**
+ * 把改寫稿壓到字數上限內，但保住關鍵段落：
+ * 先從後往前拿掉「不是第一段、也不像任何關鍵段落」的段落，壓到上限內為止；
+ * 拿光了還是太長，才退回從句號處截斷。
+ */
+export function fitKeepingKeys(text: string, max: number, keys: string[]): string {
+  const clean = String(text || "").trim();
+  if (clean.length <= max) return clean;
+  const paras = clean.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const isKey = (p: string) => keys.some((k) => retention(k, p) >= KEY_RETENTION_MIN || retention(p, k) >= 0.6);
+  const kept = [...paras];
+  for (let i = kept.length - 1; i >= 1 && kept.join("\n\n").length > max; i -= 1) {
+    if (!isKey(kept[i])) kept.splice(i, 1);
+  }
+  const joined = kept.join("\n\n");
+  if (joined.length <= max) return joined;
+  const slice = joined.slice(0, max);
+  const cut = Math.max(slice.lastIndexOf("。"), slice.lastIndexOf("？"), slice.lastIndexOf("！"), slice.lastIndexOf("\n"));
+  return (cut >= max * 0.5 ? slice.slice(0, cut + 1) : slice).trim();
 }

@@ -131,7 +131,7 @@ export type BodyEntryLayer = typeof BODY_ENTRY_LAYERS[number];
 export const BODY_ENTRY_LAYER_HINT: Record<BodyEntryLayer, string> = {
   事實: "只寫發生了什麼、身體實際的感覺，把看得到的動作與時間寫清楚，不加評價。",
   感受: "寫那個當下心裡的感受，例如煩、委屈、慌、悶，一次只寫一兩種。",
-  看法: "寫當事人怎麼解讀這件事，他心裡那句「一定是因為……」。",
+  看法: "寫當事人怎麼解讀這件事，他心裡冒出來的那句解釋（用引號寫出他的原話），再列兩到三種別的可能。",
   應該: "寫他心裡那句「我應該……」「我不應該……」，那條規則從哪一刻開始管他。",
   期待: "寫他期待別人或自己怎樣，期待落空時身體出現什麼。",
   來源: "寫這個習慣可能從哪裡學來，例如家裡、某一段經驗，一次列兩到三種可能。",
@@ -217,7 +217,9 @@ export function checkBodyEntryText(text: string): RecipeIssue[] {
   if (effect) issues.push({ level: "block", message: `身體入口不可寫效果或頻率：「${effect[0]}」` });
   const map = body.match(DISEASE_EMOTION);
   if (map) issues.push({ level: "block", message: `不可寫疾病與情緒的對應：「${map[0]}」` });
-  const cause = body.match(/原因就是|一定是因為|就是因為你|根本原因是/);
+  // 引號裡是人物心裡的話（看法層本來就要寫「一定是因為……」），前面有否定詞（沒有人能說、不是、不一定）也不算定論
+  const declarative = body.replace(/「[^」]*」/g, "").replace(/(?:沒有人能|沒有人可以|不能|無法|不必|不用|不是|不一定|別急著)[^。\n]{0,14}(?:原因就是|一定是因為|就是因為你|根本原因是)/g, "");
+  const cause = declarative.match(/原因就是|一定是因為|就是因為你|根本原因是/);
   if (cause) issues.push({ level: "block", message: `部位和內在的對應要列兩到三種可能讓讀者對照，不可寫成定論：「${cause[0]}」` });
   if (/露易絲|Louise\s*Hay/i.test(body) && !/(?:露易絲|Louise\s*Hay)[^。\n]{0,40}(?:提出|認為|的看法|這樣看|的觀點|曾說|看法是)/i.test(body)) {
     issues.push({ level: "block", message: "露易絲．賀的內容要寫成「她提出的看法」，不可寫成事實" });
