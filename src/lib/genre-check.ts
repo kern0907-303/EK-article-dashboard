@@ -4,6 +4,7 @@
 
 import { GENRES, type GenreMeta } from "@/data/skills/genres";
 import { recipeChecksFor } from "@/data/skills/recipe-genres";
+import { THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
 import {
   evaluateGuardrails,
   formatGuardrailBlock,
@@ -131,7 +132,7 @@ export function checkGenreText(
   return issues;
 }
 
-const THREADS_LIMIT = 500;
+const THREADS_LIMIT = THREADS_PLATFORM_MAX_CHARS;
 const INSTAGRAM_LIMIT = 2200;
 const URL_PATTERN = /https?:\/\/[^\s]+/g;
 

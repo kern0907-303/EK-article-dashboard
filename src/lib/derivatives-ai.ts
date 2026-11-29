@@ -4,6 +4,7 @@ import { DERIVATIVES_SYSTEM_PROMPT, DERIVATIVES_PROMPT_VERSION } from "@/data/pr
 import { buildNumberedKnowledgeCatalog, resolveKnowledgeSelection } from "@/lib/derivatives-core.mjs";
 import { getKnowledgeNoteById, getKnowledgeNoteDirectory } from "@/lib/knowledge-notes-server";
 import { selectRelevantKnowledgeContent } from "@/lib/knowledge-note-utils";
+import { THREADS_MAX_CHARS } from "@/lib/social-drift";
 
 type NoteSource = { note: any | null; content: string; citation: { title: string; author: string } | null; directory: Array<{ title: string; author: string }>; reason: string };
 
@@ -143,7 +144,7 @@ export async function generatePlatformPayload({ platform, languageVersion, paren
     : "沒有可驗證的科學來源。論點支持只能使用母文章已明確引用的來源；若沒有，必須把【需補：科學依據】原樣放入正文，不得憑記憶引用。citation_title 與 citation_author 填空字串。";
   const language = languageVersion === "zh-CN" ? "简体中文，使用大陆自然口语和短句" : "繁體中文，使用台灣自然口語";
   const schema = platform === "Threads"
-    ? '{"single":"可直接發佈的完整單則貼文，500字以內"}'
+    ? `{"single":"可直接發佈的完整單則貼文，${THREADS_MAX_CHARS}字以內"}`
     : platform === "IG"
       ? '{"caption":"說明文字","tags":["標籤文字，不要井字號"],"carousel":["第一張鉤子","中間重點","最後行動呼籲"]}'
       : platform === "Reel"

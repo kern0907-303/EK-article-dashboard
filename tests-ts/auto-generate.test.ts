@@ -65,8 +65,11 @@ assert.ok(reopt.includes("clearStalePlatform"), "某個平台同步完要從待�
 // 衍生稿重寫：時間與排程列不變，只換內容，沒過關就不動
 const multi = readFileSync("src/lib/auto-multiplatform.ts", "utf8");
 assert.ok(multi.includes("export async function rewriteSocialPost"));
-assert.ok(/rewriteSocialPost[\s\S]{0,2600}status=eq\.pending/.test(multi), "只改仍待發的排程列");
-assert.ok(/rewriteSocialPost[\s\S]{0,2600}未通過品牌紅線/.test(multi), "紅線沒過要擋下");
+const rewriteStart = multi.indexOf("export async function rewriteSocialPost");
+const rewriteEnd = multi.indexOf("\n}\n", rewriteStart);
+const rewriteSource = multi.slice(rewriteStart, rewriteEnd);
+assert.ok(rewriteSource.includes("status=eq.pending"), "只改仍待發的排程列");
+assert.ok(rewriteSource.includes("未通過品牌紅線"), "紅線沒過要擋下");
 
 // 標題強化手法：來自 Schwartz 38 條，疊在標題型上，一次一個，避開最近用過與會撞的
 assert.equal(AMPLIFIER_IDS.length, 14);

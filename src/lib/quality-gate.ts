@@ -4,11 +4,13 @@
 // 判斷型問題（編造案例、語氣、跨平台是否說同一件事）交給 Paperclip 的編輯 AI。
 // 純函式、不依賴伺服器環境，方便單獨測試。
 
+import { THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
+
 export type GateLevel = "block" | "warn";
 export interface GateIssue { level: GateLevel; code: string; message: string }
 export type GatePlatform = "facebook" | "instagram" | "threads" | "website" | "slide";
 
-export const PLATFORM_LIMITS: Record<GatePlatform, number> = { facebook: 63206, instagram: 2200, threads: 500, website: 80000, slide: 60 };
+export const PLATFORM_LIMITS: Record<GatePlatform, number> = { facebook: 63206, instagram: 2200, threads: THREADS_PLATFORM_MAX_CHARS, website: 80000, slide: 60 };
 
 // 只在簡體字出現、繁體不會用的常見字。三個以上才擋，一到兩個只提醒（引用或人名偶爾會有）。
 const SIMPLIFIED_ONLY = "这们个来说过还时为学会点对无现发国动实开长门问业经样种么优创错机见当买卖读话该观觉艺总结让认识写与东两关兴书带产亲务习乐处备头题办导爱权级变场师应战报温条极构标检气术汉烟热电画显毕盘离难页预领颜饭馆驾鱼鸟龙";

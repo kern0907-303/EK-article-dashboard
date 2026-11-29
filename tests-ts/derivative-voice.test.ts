@@ -44,15 +44,32 @@ assert.ok(DERIVATIVES_SYSTEM_PROMPT.includes("常見問答"), "問答也要適�
 assert.ok(DERIVATIVES_SYSTEM_PROMPT.includes("虛構人物"), "衍生稿要帶虛構人物規則");
 assert.ok(DERIVATIVES_SYSTEM_PROMPT.includes("她跟我說"), "要把實際違規句型寫出來");
 assert.ok(DERIVATIVES_SYSTEM_PROMPT.includes("維持母文章的第三人稱寫法"));
-assert.equal(DERIVATIVES_PROMPT_VERSION, "derivatives-v2", "規則改了要換版本");
+assert.equal(DERIVATIVES_PROMPT_VERSION, "derivatives-v3", "規則改了要換版本");
 
 // 官網文章的提示詞同樣要帶虛構人物那條
 const provider = readFileSync("src/lib/ai-provider.ts", "utf8");
+assert.ok(provider.includes("prepareThreadsSource(currentCopy)"), "Threads 改寫要使用與流水線相同的母稿清理規則");
+assert.ok(provider.includes("targetPlatform === \"threads\" ? prepareThreadsOutput(output)"), "Threads 輸出須保留標記供既有品管阻擋");
+assert.ok(provider.includes("shouldAcceptThreadsRetry(best, retry, driftIssues, retryIssues, \"repair\")"), "改寫重試採用條件須使用逐類不回退的共用判定");
+assert.ok(provider.includes("{ policySource: currentCopy }"), "看板 Threads 改寫的 CTA、禁用字與 hashtag 比對要使用原始母稿");
+assert.ok(provider.includes("targetPlatform === \"threads\" ? prepareThreadsOutput(output)"), "Threads 輸出須保留標記供既有品管阻擋");
+assert.ok(provider.includes('threadsKeepPrompt(requiredPassages, "social_copy")'), "看板改寫失敗時的提示必須使用對應的輸出欄位");
 assert.ok(/callWebArticle[\s\S]{0,4000}?不可以寫成我親身接觸過的真實客戶/.test(provider), "官網改寫要帶虛構人物規則");
 assert.ok(/callWebArticle[\s\S]{0,4000}?常見問答（FAQ）同樣適用/.test(provider), "要明講 FAQ 也適用");
 
 // 四、常見問答原本完全沒過閘，直接寫進資料庫
 const multi = readFileSync("src/lib/auto-multiplatform.ts", "utf8");
+const chatRoute = readFileSync("src/app/api/chat/route.ts", "utf8");
+const workspaceBoard = readFileSync("src/components/WorkspaceBoard.tsx", "utf8");
+const chatBox = readFileSync("src/components/ChatBox.tsx", "utf8");
+assert.ok(chatBox.includes('(res.status === 422 || res.status === 409) && typeof json?.error === "string"'), "看板只顯示受控的 409 品牌確認或 422 改寫錯誤，不攤開其他伺服器錯誤");
+assert.ok(!chatBox.includes("console.error(`Auto adapt ${t.label} failed:`, e)"), "改寫錯誤日誌不輸出伺服器原始訊息");
+assert.ok(chatBox.includes("failed.push(`${t.label}：${userError.replace("), "自動改寫只顯示已篩選的安全錯誤文字，並移除重複句尾標點");
+assert.ok(chatRoute.includes("error instanceof ThreadsAdaptationLimitError") && chatRoute.includes("error.status"), "Threads 改寫的可處理錯誤要以明確錯誤型別回傳給看板顯示");
+assert.ok(provider.includes("threadsRequiredPassagesFailure(driftIssues)") && provider.includes("if (passageFailure) throw passageFailure"), "看板手動改寫遺失 Threads 必留原句時不可回傳可儲存文案");
+assert.ok(chatRoute.includes("error instanceof ThreadsRequiredPassagesError"), "手動改寫必留句錯誤須回 422，避免內容被存下");
+assert.ok(workspaceBoard.includes("res.status === 409 || res.status === 422"), "看板須顯示 Threads 內容無法符合上限的實際訊息");
+assert.ok(chatBox.includes("failed.push") && chatBox.includes('(res.status === 422 || res.status === 409) && typeof json?.error === "string"'), "自動改寫僅顯示受控錯誤，其他狀況隱藏伺服器原文");
 assert.ok(/faqProblems/.test(multi), "FAQ 要過閘");
 assert.ok(/faqProblems[\s\S]{0,400}?brandSubjectSentences/.test(multi), "FAQ 要查品牌當主詞");
 assert.ok(/faqProblems[\s\S]{0,400}?inspectForPublish/.test(multi), "FAQ 要查紅線詞");

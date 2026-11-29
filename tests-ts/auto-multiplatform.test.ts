@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
-import { deriveVersions, isMultiplatformEnabled, linkArticleToFacebookQueue, platformTimes, summarize, trimAtBoundary } from "../src/lib/auto-multiplatform";
+import { readFileSync } from "node:fs";
+import { derivedPlatformResult, deriveVersions, isMultiplatformEnabled, linkArticleToFacebookQueue, platformTimes, shouldAdoptRetrySlides, summarize, THREADS_MAX, trimAtBoundary } from "../src/lib/auto-multiplatform";
 
 async function main() {
+
+  assert.equal(shouldAdoptRetrySlides(true, false, 2), true, "Threads 通過且 IG 尚未接受時採用新輪播");
+  assert.equal(shouldAdoptRetrySlides(true, true, 2), false, "IG 已通過時 Threads 重試不可覆寫它的輪播");
+  assert.equal(shouldAdoptRetrySlides(true, false, 1), false, "少於兩張的 Threads 重試輪播不可採用");
 
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.OPENAI_API_KEY;
@@ -30,21 +35,93 @@ async function main() {
   assert.ok(cut.length <= 50 && cut.endsWith("。"));
   assert.equal(trimAtBoundary("短文", 50), "短文");
 
-  // 沒有任何文字模型密鑰時退回機械式版本，仍來自同一份母稿，長度符合平台上限
+  // 沒有文字模型密鑰時，Threads 留空避免硬截必留句；IG 保留既有機械式版本
   const master = Array.from({ length: 30 }, (_, i) => `第${i + 1}段，講一個重點，讓人讀完有感覺。這是補充說明。`).join("\n\n");
   const derived = await deriveVersions(master);
   assert.equal(derived.source, "fallback");
-  assert.ok(derived.threads.length > 0 && derived.threads.length <= 500);
+  assert.equal(derived.threads, "");
   assert.ok(derived.instagram.length > 0 && derived.instagram.length <= 2200);
   assert.ok(derived.slides.length >= 2 && derived.slides.length <= 7);
   assert.ok(!/[—─]/.test(derived.threads + derived.instagram));
+  assert.ok(derived.note.includes("停止排程"));
   assert.ok(derived.note.includes("機械式"));
+
+  const impossibleThreads = await deriveVersions(
+    `開場原句${"中".repeat(THREADS_MAX + 10)}。\n\n這幾天留意一下。\n\n收尾原句。`,
+    [],
+    ["threads"],
+  );
+  assert.equal(impossibleThreads.threads, "");
+  assert.equal(impossibleThreads.source, "fallback");
+  assert.ok(impossibleThreads.threadsError?.includes("未呼叫模型"), "必留內容已超過上限時應在模型呼叫前停止");
+
+  const threadsOnlyFailure = {
+    threads: "", instagram: "已通過檢查的 IG 版本", slides: ["封面", "內容"],
+    source: "ai" as const, note: "Threads 未排程", threadsError: "必留句缺失",
+  };
+  assert.equal(derivedPlatformResult(threadsOnlyFailure, "threads").error, "必留句缺失");
+  assert.equal(derivedPlatformResult(threadsOnlyFailure, "instagram").content, "已通過檢查的 IG 版本", "Threads 失敗不影響 IG 的有效改寫");
+  const instagramOnlyFailure = {
+    threads: "已通過檢查的 Threads 版本", instagram: "", slides: [],
+    source: "ai" as const, note: "IG 未排程", instagramError: "段落覆蓋不足",
+  };
+  assert.equal(derivedPlatformResult(instagramOnlyFailure, "threads").content, "已通過檢查的 Threads 版本", "IG 失敗不影響 Threads 的有效改寫");
+  assert.equal(derivedPlatformResult(instagramOnlyFailure, "instagram").error, "段落覆蓋不足");
 
   // 摘要：全部成功與部分失敗
   const ok = { ok: true } as const;
   assert.equal(summarize({ derived: { source: "ai", note: "" }, instagram: ok, threads: ok, website: ok }).problems.length, 0);
   const partial = summarize({ derived: { source: "ai", note: "" }, instagram: { ok: false, error: "圖卡失敗" }, threads: ok, website: ok });
   assert.ok(partial.step.includes("IG失敗") && partial.problems.some((p) => p.includes("圖卡失敗")));
+  const noDuplicate = summarize({ derived: { source: "ai", note: "Threads 未排程：必留句缺失" }, instagram: ok, threads: { ok: false, error: "必留句缺失" }, website: ok });
+  assert.equal(noDuplicate.problems.filter((p) => p.includes("必留句缺失")).length, 1, "衍生摘要與平台錯誤不可重複顯示同一原因");
+  const wrappedFailure = summarize({
+    derived: { source: "fallback", note: "Threads 未排程：必留句缺失" },
+    instagram: ok,
+    threads: { ok: false, error: "改寫沒有成功，不更新排程：Threads 未排程：必留句缺失" },
+    website: ok,
+  });
+  assert.equal(wrappedFailure.problems.filter((p) => p.includes("必留句缺失")).length, 1, "整個改寫失敗時摘要不得重複列平台錯誤與衍生原因");
+  const shortSharedError = summarize({
+    derived: { source: "fallback", note: "Threads 未排程：x；IG 未排程：另一項含 x 的原因" },
+    instagram: { ok: false, error: "IG 另外失敗" },
+    threads: { ok: false, error: "x" },
+    website: ok,
+  });
+  assert.ok(shortSharedError.problems.some((problem) => problem.includes("IG 未排程：另一項含 x 的原因")), "去重短錯誤不得誤刪另一平台的獨立原因");
+  const failedNote = "Threads 與 IG 改寫未通過，停止排程；必留句超過 480 字";
+  const fallbackSummary = summarize({
+    derived: { source: "fallback", note: failedNote },
+    instagram: { ok: false, error: `改寫沒有成功，不排程：${failedNote}` },
+    threads: { ok: false, error: `改寫沒有成功，不排程：${failedNote}` },
+    website: ok,
+  });
+  assert.ok(!fallbackSummary.problems.includes(failedNote), "fallback note 已包含在平台錯誤中時不可再獨立重複列出");
+  const semicolonError = "Threads 超過 480 字；必留原句完整，但中段仍需縮短";
+  const semicolonDuplicate = summarize({ derived: { source: "ai", note: `Threads 未排程：${semicolonError}` }, instagram: ok, threads: { ok: false, error: semicolonError }, website: ok });
+  assert.equal(semicolonDuplicate.problems.filter((p) => p.includes("Threads 超過 480 字")).length, 1, "錯誤含分號時摘要仍不可重複");
+
+  const multiSource = readFileSync(new URL("../src/lib/auto-multiplatform.ts", import.meta.url), "utf8");
+  assert.ok(multiSource.includes("const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)))"), "尾端 hashtag 必須在 Markdown 清理前移除，避免標籤詞被當成收尾句");
+  assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: master })'), "CTA、禁用字與 hashtag 比對要保留原始母稿基準");
+  assert.ok(multiSource.includes("const threadsFull = cleanThreads(parsed.threads)"), "Threads 輸出清理須保留未處理工作標記供既有品管阻擋");
+  assert.ok(multiSource.includes("fitKeepingKeys(threadsFull, THREADS_MAX_CHARS, threadsKeep)"), "超長 Threads 只能移除中段非必留段落，不能硬切尾端");
+  assert.ok(multiSource.includes("const instagramAlreadyAccepted = want(\"instagram\")"), "只重試 Threads 時採用重試輪播，已通過的 IG 輪播則保留");
+  assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: master })'), "Threads 必留句使用清理後母稿，CTA、禁用字與 hashtag 使用原始母稿");
+  assert.ok(!multiSource.includes('if (slides.length >= 2) bestSlides = slides'), "失敗重試不可覆寫先前成功平台對應的輪播圖卡");
+  assert.ok(multiSource.includes("if (needThreads && !threadsError && !bestSlides.length && slides.length >= 2)"), "Threads 通過且尚無圖卡時才可採用該次輪播");
+  assert.ok(multiSource.includes("threadsRequiredMinimumLength(threadsKeep)"), "必留內容超限要在呼叫模型前檢查");
+  assert.ok(multiSource.includes('derived.source === "ai" ? [...new Set(['), "機械備援內容不可再觸發品牌禁字重寫模型呼叫");
+
+  const mixedFailure = summarize({
+    derived: { source: "ai", note: "Threads 未排程：必留句缺失；IG 未排程：輪播張數不足" },
+    instagram: { ok: false, error: "輪播張數不足" },
+    threads: { ok: false, error: "必留句缺失" },
+    website: ok,
+  });
+  assert.equal(mixedFailure.problems.filter((problem) => problem.includes("必留句缺失")).length, 1);
+  assert.equal(mixedFailure.problems.filter((problem) => problem.includes("輪播張數不足")).length, 1);
+  assert.ok(multiSource.includes('instagram 欄位請回傳空字串'), "只補 Threads 時不要求模型額外生成 IG 說明文");
 
   // FB 已送出後補官網，仍應把文章 ID 記回佇列，不可誤報官網生成失敗。
   const originalFetch = globalThis.fetch;

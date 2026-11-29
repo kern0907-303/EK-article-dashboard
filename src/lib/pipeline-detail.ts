@@ -1,4 +1,5 @@
 import { pipelineDb } from "@/lib/auto-pipeline-server";
+import { THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
 
 export interface PlatformDetail {
   exists: boolean;
@@ -62,6 +63,6 @@ export async function collectDetail(jobId: string): Promise<PipelineDetail | nul
       : { exists: !!job.draft_content, status: job.draft_content ? "draft" : "none", text: String(job.draft_content || ""), scheduledAt: null },
     website: article ? { exists: true, status: article.status, title: article.title, text: String(article.content || ""), scheduledAt: fbRow?.scheduled_at || null } : emptyWith("website"),
     instagram: fromSocial("instagram", 2200),
-    threads: fromSocial("threads", 500),
+    threads: fromSocial("threads", THREADS_PLATFORM_MAX_CHARS),
   };
 }

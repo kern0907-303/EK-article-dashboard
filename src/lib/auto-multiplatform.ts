@@ -7,7 +7,7 @@
 // 只給伺服器端使用。
 
 import { callSeoOptimizer, callWebArticle } from "@/lib/ai-provider";
-import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs } from "@/lib/social-drift";
+import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs, prepareThreadsOutput, prepareThreadsSource, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, THREADS_MAX_CHARS } from "@/lib/social-drift";
 import { checkText, inspectForPublish, resolveBrandContext } from "@/lib/brand-guardrail";
 import { stripDashes, stripMarkdown } from "@/lib/plain-text";
 import { buildFaqJsonLd, faqToPlainText } from "@/lib/seo-optimizer";
@@ -24,9 +24,8 @@ import { completeText, uploadPublicJpeg } from "@/lib/social-image-server";
 import { hasLiveDuplicate } from "@/lib/social-dedupe";
 import { applyMechanicalFixes, brandSubjectHits, brandSubjectSentences, citedBookTitles, gateBlockers, gateMessage, rewriteBrandSubject, runQualityGate, unverifiedCitations } from "@/lib/quality-gate";
 
-export const THREADS_MAX = 500;
+export const THREADS_MAX = THREADS_MAX_CHARS;
 export const INSTAGRAM_MAX = 2200;
-const THREADS_TARGET = 460;
 const INSTAGRAM_TARGET = 1800;
 
 const FULL_BRAND_IDS: Record<string, string> = { nas: "brand_b_nas", abl: "brand_c_abl", i8: "brand_a_i8" };
@@ -60,17 +59,20 @@ export function trimAtBoundary(text: string, max: number): string {
 }
 
 const clean = (text: string): string => applyMechanicalFixes(stripDashes(stripMarkdown(String(text || ""))).replace(/【[^】]*】/g, "").trim()).text;
+const cleanThreads = (text: string): string => applyMechanicalFixes(
+  prepareThreadsOutput(text).replace(/【[^】]*】/gu, (marker) => /(?:需補|保留區塊)/u.test(marker) ? marker : "").trim(),
+).text;
 
 const SYSTEM_DERIVE =
-  "你是社群編輯。下面是一篇已定稿的 Facebook 貼文（繁體中文），請把同一份內容改寫成 Threads、Instagram 說明文字和 Instagram 輪播圖卡文字。" +
+  "你是社群編輯。下面是一篇已定稿的 Facebook 貼文（繁體中文），請依本次輸出範圍改寫成 Threads、Instagram 說明文字和 Instagram 輪播圖卡文字；未要求的平台文字欄位留空。" +
   "原則：三個版本必須和原文是同一個觀點、同一組事實，只改格式與長度，不可新增原文沒有的觀點、數字、案例或承諾，不可改變原文立場。" +
-  "Threads 版：約 400 到 460 字，第一句就是鉤子，口語，一口氣讀完。結尾用原文的收尾句，不要另外改寫成新的問句或結語。" +
+  `Threads 版：單則總長 ${THREADS_MAX_CHARS} 字以內，建議 400 到 460 字，口語，一口氣讀完。開場第一段、「這幾天留意」句與收尾句必須照提示詞原句保留；只濃縮中間段落，超過 ${THREADS_MAX_CHARS} 字時繼續縮短中間內容，不可截斷或改寫結尾。` +
   "Instagram 說明版：約 900 到 1500 字，第一行是鉤子（會被截斷預覽，要在前面就吸引人），段落短，保留原文的故事與論點。" +
   "IG 的連結不能點，所以 IG 版不要寫網址，也不要叫讀者去看個人簡介或留言區。原文若寫「連結在留言區第一則」，IG 版一律改成「在下面留言「連結」兩個字，我私訊給你」。邀請讀者留言互動的句子不受影響，照原意保留。" +
   "Threads 版的連結指路維持留言區第一則，不要改。" +
   "輪播圖卡：5 到 7 張，第 1 張是封面鉤子（改寫，不要只複製標題），中間每張只講一個重點，最後一張是溫和收尾或一個問題。每張不超過 40 字，一到兩句，口語。" +
   "不可加入原文沒有的行動呼籲（私訊我們、Link in Bio、首頁連結、預約、報名、了解更多）與主題標籤；不可加入原文沒有的字：卡住、撐、扛、療癒、療效、改善、保證、頻率、能量、調頻、調和。原文用的詞照原文用。" +
-  "原文的關鍵句（➤ ❝ ❞ 那一行）、「這幾天留意」那一段、最後一段，在 Threads 與 IG 版都要保留原句或幾乎原句。" +
+  "Threads 逐字保留提示詞列出的所有必留段落，IG 仍依提示詞列出的既有段落保留規則。" +
   "說話的人：只能是艾瑞克的第一人稱，或不指名的客觀陳述，品牌名稱不可以當主詞去認為、相信、陪伴、提供、協助，也不可以用「我們」替品牌發言，原文若有這類句子要改寫掉。" +
   "全部文字：不可出現任何破折號（——、—、─、-），不可出現 Markdown 符號（# * 等），不可出現【】標記或括號註記，不要加主題標籤，停頓用逗號或句號。不可用立刻、保證、一定會這類催促或絕對說法。" +
   '只輸出 JSON：{"threads":"...","instagram":"...","slides":["...","..."]}，不要其他說明。';
@@ -81,6 +83,21 @@ export interface DerivedVersions {
   slides: string[];
   source: "ai" | "fallback";
   note: string;
+  threadsError?: string;
+  instagramError?: string;
+}
+
+export function shouldAdoptRetrySlides(threadsRetryAccepted: boolean, instagramAlreadyAccepted: boolean, retrySlideCount: number): boolean {
+  return threadsRetryAccepted && !instagramAlreadyAccepted && retrySlideCount >= 2;
+}
+
+export function derivedPlatformResult(derived: DerivedVersions, platform: "threads" | "instagram"): { content: string; error: string } {
+  const content = platform === "threads" ? derived.threads : derived.instagram;
+  const error = platform === "threads" ? derived.threadsError : derived.instagramError;
+  if (derived.source === "fallback") return { content: "", error: error || derived.note || "改寫沒有成功" };
+  if (error) return { content: "", error };
+  if (!content.trim()) return { content: "", error: `${platform === "threads" ? "Threads" : "IG"} 改寫沒有回傳內容` };
+  return { content, error: "" };
 }
 
 function parseDerived(raw: string): { threads: string; instagram: string; slides: string[] } | null {
@@ -98,23 +115,61 @@ function parseDerived(raw: string): { threads: string; instagram: string; slides
   return { threads: json.threads, instagram: json.instagram, slides: json.slides.map(String) };
 }
 
-/** 從母稿改寫 Threads、IG 與輪播文字。AI 失敗時退回機械式截斷與切段，仍然來自同一份母稿。 */
-export async function deriveVersions(master: string, avoidWords: string[] = []): Promise<DerivedVersions> {
+/** 從母稿改寫 Threads、IG 與輪播文字；改寫未通過時不排程失敗平台。 */
+export async function deriveVersions(
+  master: string,
+  avoidWords: string[] = [],
+  requestedPlatforms: Array<"threads" | "instagram"> = ["threads", "instagram"],
+): Promise<DerivedVersions> {
+  const wantsThreads = requestedPlatforms.includes("threads");
+  const wantsInstagram = requestedPlatforms.includes("instagram");
   let lastError = "";
+  let bestThreads = "";
+  let bestInstagram = "";
+  let bestSlides: string[] = [];
+  // 先從原始母稿移除結尾 hashtag，再套 clean()；否則 Markdown 清理會去掉行首 #，
+  // 讓標籤詞被誤認成真正收尾句。其餘清理仍與最終 Threads 輸出一致。
+  const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)));
+  const threadsKeep = threadsRequiredPassages(threadsSource);
+  const requiredThreadsLength = threadsRequiredMinimumLength(threadsKeep);
+  const threadsPreflightError = wantsThreads && requiredThreadsLength > THREADS_MAX_CHARS
+    ? `Threads 必留原句最少需要 ${requiredThreadsLength} 字，超過 ${THREADS_MAX_CHARS} 字上限；未呼叫模型、停止排程。`
+    : "";
+  let threadsError = threadsPreflightError;
+  let instagramError = "";
   // 走樣（加了行動呼籲或禁用字、刪掉關鍵段落）就帶著問題重寫，最多三次
   let driftNote = "";
   let bestDrifted: { issues: number; note: string } | null = null;
+  if (threadsPreflightError && !wantsInstagram) {
+    return {
+      threads: "",
+      instagram: "",
+      slides: [],
+      source: "fallback",
+      threadsError: threadsPreflightError,
+      note: `Threads 改寫未通過，停止排程；沒有使用機械式備援。${threadsPreflightError}`,
+    };
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
+      const needThreads = wantsThreads && !bestThreads && !threadsPreflightError;
+      const needInstagram = wantsInstagram && !bestInstagram;
       const note = (avoidWords.length ? `\n\n【修改要求，不是原文】上一版出現了不可使用的詞：${avoidWords.slice(0, 8).join("、")}。三個版本都不可出現這些詞，也不可用同義的說法硬帶過，請換個角度表達同一個意思。` : "") + (driftNote ? `\n\n${driftNote}` : "");
       // 2026-10-31：這裡原本給 3000，OpenAI 與 Gemini 都回報被輸出上限切斷，
       // 半截的 JSON 解析必定失敗，於是退回機械式截斷，IG 直接貼了整篇 FB 原文。
-      // 規格要求的輸出是 Threads 400 到 460 字、IG 900 到 1500 字、輪播 5 到 7 張各 40 字，
+      // 規格要求的輸出是 Threads 最多 480 字、IG 900 到 1500 字、輪播 5 到 7 張各 40 字，
       // 合計約 1500 到 2240 個中文字，中文換算成 token 往往一字超過一個，3000 根本不夠。
-      // 原文的關鍵句、「這幾天留意」那一段、收尾句：直接列給模型，要求兩個版本都原句保留（走樣檢查也是看這幾段）
+      // IG 沿用既有關鍵段落清單；Threads 只要求開場、生活行動句與收尾句逐字保留。
       const keep = keyParagraphs(master);
-      const keepNote = keep.length ? `\n\n【必須原句保留，不是原文的一部分】以下段落在 Threads 版與 IG 版都要原句出現（可以調整斷行，不可改字）：\n${keep.map((item, i) => `${i + 1}. ${item.replace(/\n+/g, " ")}`).join("\n")}` : "";
-      const raw = await completeText(SYSTEM_DERIVE, master.slice(0, 6000) + keepNote + note, 8000);
+      const igKeepNote = needInstagram && keep.length ? `\n\n【IG 必須原句保留，不是原文的一部分】以下段落照 IG 既有規則保留（可以調整斷行，不可改字）：\n${keep.map((item, i) => `${i + 1}. ${item.replace(/\n+/g, " ")}`).join("\n")}` : "";
+      const threadsKeepNote = needThreads && threadsKeep.length ? `\n\n${threadsKeepPrompt(threadsKeep)}` : "";
+      const keepNote = `${threadsKeepNote}${igKeepNote}`;
+      const outputScope = needThreads && needInstagram
+        ? "本次需要 Threads 與 Instagram 說明文字，並需要輪播圖卡。"
+        : needThreads
+          ? "本次只需要 Threads 文字與可供 Threads 使用的輪播圖卡；instagram 欄位請回傳空字串。"
+          : "本次只需要 Instagram 說明文字與輪播圖卡；threads 欄位請回傳空字串。";
+      const raw = await completeText(`${SYSTEM_DERIVE}\n\n【本次輸出範圍】${outputScope}`, master.slice(0, 6000) + keepNote + note, 8000);
       const parsed = parseDerived(raw);
       if (!parsed) {
         // 2026-11-02：又出現一次「格式無法解析」，但失敗當下沒有留下模型究竟回了什麼，
@@ -125,42 +180,91 @@ export async function deriveVersions(master: string, avoidWords: string[] = []):
         lastError = peek ? `AI 回傳格式無法解析，開頭是「${peek}」` : "AI 回傳空內容";
         continue;
       }
-      // Threads 超過字數時，從中段拿掉非關鍵段落，不從尾巴硬切（硬切會切掉收尾句與「這幾天留意」那一段）
-      const threadsFull = clean(parsed.threads);
-      const threads = fitKeepingKeys(threadsFull, THREADS_MAX - 20, keep);
+      const threadsFull = cleanThreads(parsed.threads);
+      // 只從非必留的中段移除段落；若必留內容仍超過 480 字，保留完整原句讓檢查拒絕，絕不從尾端截斷。
+      const threads = needThreads ? fitKeepingKeys(threadsFull, THREADS_MAX_CHARS, threadsKeep) : threadsFull;
       const instagram = trimAtBoundary(clean(parsed.instagram), INSTAGRAM_MAX - 100);
       const slides = sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX);
-      if (threads.length < 40 || instagram.length < 80 || slides.length < 2) {
-        // 哪一項不足也要講清楚，否則同樣查不出是字數問題還是張數問題
-        lastError = `AI 回傳內容不足：Threads ${threads.length} 字、IG ${instagram.length} 字、輪播 ${slides.length} 張`;
-        console.warn("[deriveVersions]", lastError);
-        continue;
+      const threadsDrift = needThreads ? checkSocialDrift(threadsSource, threads, "threads", { policySource: master }) : [];
+      const instagramDrift = needInstagram ? checkSocialDrift(master, instagram, "instagram") : [];
+      const shortThreads = needThreads && threads.length < 40;
+      const shortInstagram = needInstagram && (instagram.length < 80 || slides.length < 2);
+      if (needThreads) threadsError = shortThreads ? `Threads 改寫內容不足，只有 ${threads.length} 字` : threadsDrift.length ? threadsDrift.map((issue) => issue.message).join("；") : "";
+      if (needInstagram) instagramError = shortInstagram ? `IG 改寫內容不足，IG ${instagram.length} 字、輪播 ${slides.length} 張` : instagramDrift.length ? instagramDrift.map((issue) => issue.message).join("；") : "";
+      if (needThreads && !threadsError && !bestThreads) bestThreads = threads;
+      if (needThreads && !threadsError && !bestSlides.length && slides.length >= 2) bestSlides = slides;
+      if (needInstagram && !instagramError) {
+        bestInstagram = instagram;
+        bestSlides = slides;
       }
-      const drift = [...checkSocialDrift(master, threads, "threads").map((issue) => ({ ...issue, message: `Threads ${issue.message}` })), ...checkSocialDrift(master, instagram, "instagram").map((issue) => ({ ...issue, message: `IG ${issue.message}` }))];
-      if (drift.length) {
-        lastError = `改寫和原文走樣（Threads 原始 ${threadsFull.length} 字）：${drift.map((issue) => issue.message).join("；").slice(0, 200)}`;
+      if ((!wantsThreads || bestThreads || Boolean(threadsPreflightError)) && (!wantsInstagram || bestInstagram)) {
+        const failures = threadsPreflightError ? [`Threads 未排程：${threadsPreflightError}`] : [];
+        return {
+          threads: bestThreads,
+          instagram: bestInstagram,
+          slides: bestSlides,
+          source: "ai",
+          note: failures.join("；"),
+          ...(threadsPreflightError ? { threadsError: threadsPreflightError } : {}),
+        };
+      }
+      if (threadsError || instagramError) {
+        const shortDetails = [
+          shortThreads ? `Threads ${threads.length} 字` : "",
+          shortInstagram ? `IG ${instagram.length} 字` : "",
+          shortInstagram ? `輪播 ${slides.length} 張` : "",
+        ].filter(Boolean);
+        lastError = shortDetails.length
+          ? `AI 回傳內容不足：${shortDetails.join("、")}`
+          : [threadsError ? `Threads：${threadsError}` : "", instagramError ? `IG：${instagramError}` : ""].filter(Boolean).join("；").slice(0, 240);
         console.warn("[deriveVersions]", lastError);
-        if (drift.every((issue) => issue.kind === "dropped") && (!bestDrifted || drift.length < bestDrifted.issues)) {
-          bestDrifted = { issues: drift.length, note: lastError };
+        if (threadsDrift.length || instagramDrift.length) {
+          const driftOnly = [...threadsDrift, ...instagramDrift];
+          if (driftOnly.length && driftOnly.every((issue) => issue.kind === "dropped") && (!bestDrifted || driftOnly.length < bestDrifted.issues)) {
+            bestDrifted = { issues: driftOnly.length, note: lastError };
+          }
         }
-        driftNote = driftFeedback(drift);
+        driftNote = [
+          threadsError && threadsDrift.length ? driftFeedback(threadsDrift, "threads", threadsKeep) : "",
+          instagramError && instagramDrift.length ? `IG 修改要求：\n${driftFeedback(instagramDrift, "instagram")}` : "",
+          shortThreads ? `Threads 內容不足，請補足有效正文；必留句仍需完整保留。` : "",
+          shortInstagram ? `IG 說明需至少 80 字並提供至少兩張輪播圖卡。` : "",
+        ].filter(Boolean).join("\n\n");
         continue;
       }
-      return { threads, instagram, slides, source: "ai", note: "" };
     } catch (error) {
       lastError = error instanceof Error ? error.message.slice(0, 120) : "改寫失敗";
     }
   }
-  // 三次都走樣（加了東西或刪了關鍵段落）就不排程：回報 fallback，由呼叫端擋下並通知，待處理中心可人工補做。
-  // 走樣的版本與機械截斷都不可以照排程自動發出去。
+  // 各平台獨立保留通過檢查的版本；單一平台走樣不應連帶取消另一平台。
   if (bestDrifted) lastError = `改寫三次仍有關鍵段落沒保留：${bestDrifted.note}`;
+  if (bestThreads || bestInstagram) {
+    const finalThreadsError = !wantsThreads || bestThreads ? "" : threadsError;
+    const finalInstagramError = !wantsInstagram || bestInstagram ? "" : instagramError;
+    const failures = [finalThreadsError ? `Threads 未排程：${finalThreadsError}` : "", finalInstagramError ? `IG 未排程：${finalInstagramError}` : ""].filter(Boolean);
+    return {
+      threads: bestThreads,
+      instagram: bestInstagram,
+      slides: bestSlides,
+      source: "ai",
+      note: failures.join("；"),
+      ...(finalThreadsError ? { threadsError: finalThreadsError } : {}),
+      ...(finalInstagramError ? { instagramError: finalInstagramError } : {}),
+    };
+  }
+  // 所有要求的平台都沒有通過改寫時才使用既有失敗回退；呼叫端會擋下失敗的平台，不會排出母稿。
   const base = clean(master);
+  const finalThreadsError = wantsThreads ? threadsError || lastError || "Threads 尚未通過改寫檢查" : "";
+  const finalInstagramError = wantsInstagram ? instagramError || lastError || "IG 尚未通過改寫檢查" : "";
+  const requestedLabel = [wantsThreads ? "Threads" : "", wantsInstagram ? "IG" : ""].filter(Boolean).join(" 與 ");
   return {
-    threads: trimAtBoundary(base, THREADS_TARGET),
+    threads: "",
     instagram: trimAtBoundary(base, INSTAGRAM_TARGET),
     slides: splitArticleToSlides(base, CAROUSEL_TARGET_MAX),
     source: "fallback",
-    note: `AI 改寫失敗，改用機械式截斷（${lastError}）`,
+    threadsError: finalThreadsError,
+    instagramError: finalInstagramError,
+    note: `${requestedLabel} 改寫未通過，停止排程；${wantsInstagram ? "IG 機械式備援只供人工查看。" : "沒有使用機械式備援。"}${lastError}`,
   };
 }
 
@@ -404,17 +508,21 @@ export async function rewriteSocialPost(input: {
   const fullBrand = FULL_BRAND_IDS[brandShort];
   const max = platform === "instagram" ? INSTAGRAM_MAX : THREADS_MAX;
 
-  let derived = await deriveVersions(master);
-  const pick = () => (platform === "instagram" ? derived.instagram : derived.threads);
+  let derived = await deriveVersions(master, [], [platform]);
+  const pick = () => derivedPlatformResult(derived, platform).content;
+  const current = derivedPlatformResult(derived, platform);
+  if (current.error) throw new Error(`改寫沒有成功，不更新排程：${current.error}`);
   // 品牌紅線擋到就帶著被擋的詞換個說法再改寫一次
   const blocked = inspectForPublish(pick(), fullBrand, "warm").violatedWords;
   if (blocked.length) {
-    const retried = await deriveVersions(master, blocked);
-    if (retried.source === "ai") derived = retried;
+    const retried = await deriveVersions(master, blocked, [platform]);
+    const retriedPlatform = derivedPlatformResult(retried, platform);
+    if (!retriedPlatform.error && inspectForPublish(retriedPlatform.content, fullBrand, "warm").passed) derived = retried;
   }
   // 改寫沒成功（含三次都和原文走樣）時，derived 是母稿的機械截斷，不可以寫進排程列
-  if (derived.source === "fallback") throw new Error(`改寫沒有成功，不更新排程：${derived.note || "原因未記錄"}`);
-  const content = pick();
+  const selected = derivedPlatformResult(derived, platform);
+  if (selected.error) throw new Error(`改寫沒有成功，不更新排程：${selected.error}`);
+  const content = selected.content;
   if (!content.trim()) throw new Error("改寫沒有回傳內容");
   if (content.length > max) throw new Error(`超過 ${platform === "instagram" ? "Instagram" : "Threads"} 上限 ${max} 字`);
   const guard = inspectForPublish(content, fullBrand, "warm");
@@ -498,20 +606,50 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
 
   let derived: DerivedVersions | null = null;
   try {
-    derived = await deriveVersions(master);
+    const requestedPlatforms = [
+      ...(want("threads") ? ["threads" as const] : []),
+      ...(want("instagram") ? ["instagram" as const] : []),
+    ];
+    derived = await deriveVersions(master, [], requestedPlatforms);
     // 品牌紅線擋到時，帶著被擋的詞請 AI 換個說法再改寫一次，不直接放棄這個平台
     const fullBrandId = FULL_BRAND_IDS[brandShort];
-    const blockedWords = [...new Set([
+    const blockedWords = derived.source === "ai" ? [...new Set([
       ...(want("instagram") ? inspectForPublish(derived.instagram, fullBrandId, "warm").violatedWords : []),
       ...(want("threads") ? inspectForPublish(derived.threads, fullBrandId, "warm").violatedWords : []),
-    ])];
+    ])] : [];
     if (blockedWords.length) {
-      const retried = await deriveVersions(master, blockedWords);
-      if (retried.source === "ai") derived = retried;
+      const retried = await deriveVersions(master, blockedWords, requestedPlatforms);
+      if (retried.source === "ai") {
+        let threads = derived.source === "ai" ? derived.threads : "";
+        let instagram = derived.source === "ai" ? derived.instagram : "";
+        let slides = derived.source === "ai" ? derived.slides : [];
+        let threadsError = want("threads") ? (derived.source === "ai" ? derived.threadsError : derived.note) : undefined;
+        let instagramError = want("instagram") ? (derived.source === "ai" ? derived.instagramError : derived.note) : undefined;
+        if (want("threads") && (derived.source !== "ai" || derived.threadsError || inspectForPublish(threads, fullBrandId, "warm").violatedWords.length > 0)) {
+          const candidate = derivedPlatformResult(retried, "threads");
+          if (!candidate.error && inspectForPublish(candidate.content, fullBrandId, "warm").passed) {
+            threads = candidate.content;
+            threadsError = undefined;
+            const instagramAlreadyAccepted = want("instagram") && derived.source === "ai" && !derived.instagramError;
+            if (shouldAdoptRetrySlides(true, instagramAlreadyAccepted, retried.slides.length)) slides = retried.slides;
+          }
+          else if (!threads) threadsError = candidate.error || threadsError;
+        }
+        if (want("instagram") && (derived.source !== "ai" || derived.instagramError || inspectForPublish(instagram, fullBrandId, "warm").violatedWords.length > 0)) {
+          const candidate = derivedPlatformResult(retried, "instagram");
+          if (!candidate.error && inspectForPublish(candidate.content, fullBrandId, "warm").passed) {
+            instagram = candidate.content; slides = retried.slides; instagramError = undefined;
+          } else if (!instagram) instagramError = candidate.error || instagramError;
+        }
+        if (threads || instagram) {
+          const failures = [threadsError ? `Threads 未排程：${threadsError}` : "", instagramError ? `IG 未排程：${instagramError}` : ""].filter(Boolean);
+          derived = { threads, instagram, slides, source: "ai", note: failures.join("；"), ...(threadsError ? { threadsError } : {}), ...(instagramError ? { instagramError } : {}) };
+        }
+      }
     }
     result.derived = { source: derived.source, note: derived.note };
-    // 改寫沒有成功時，derived 裡裝的是母稿的機械截斷：
-    // IG 會變成整篇 FB 原文一字不改，Threads 會變成前 460 字硬切。
+    // 改寫沒有成功時，derived 會帶機械式備援內容：
+    // IG 仍是 FB 母稿的截短版，Threads 留空；兩者都不可以照排程自動發出去。
     // 那種內容通過得了品管與品牌紅線，因為它本來就是已經過關的母稿，
     // 所以必須在這裡擋下來。寧可讓這兩個平台留空、在待處理中心等人工補做，
     // 也不要讓沒有改寫過的內容照排程自動發出去。
@@ -540,6 +678,8 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
 
   // Instagram：一定要有圖，圖卡失敗就不發（不發沒有圖的 IG）
   if (want("instagram")) try {
+    const selected = derivedPlatformResult(derived, "instagram");
+    if (selected.error) throw new Error(selected.error);
     if (imageUrls.length < 2) throw new Error(`輪播圖卡失敗：${imageError || "張數不足"}`);
     // IG 的留言與說明欄連結都不能點，個人簡介也帶不了每篇不同的追蹤參數。
     // 指路一律改成「留關鍵字，我私訊給你」，由 n8n 的 instagram_comment_dm 送出可點的連結。
@@ -563,8 +703,10 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
 
   // Threads：有輪播就帶輪播，圖卡失敗時退回純文字（Threads 允許純文字）
   if (want("threads")) try {
-    const content = derived.threads;
-    if (content.length > THREADS_MAX) throw new Error("Threads 超過 500 字");
+    const selected = derivedPlatformResult(derived, "threads");
+    if (selected.error) throw new Error(selected.error);
+    const content = selected.content;
+    if (content.length > THREADS_MAX) throw new Error(`Threads 超過 ${THREADS_MAX} 字`);
     const guard = inspectForPublish(content, fullBrand, "warm");
     if (!guard.passed) throw new Error(`未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);
     const gate = gateBlockers(runQualityGate(content, { platform: "threads", master }));
@@ -594,7 +736,26 @@ export function summarize(result: MultiplatformResult): { step: string; problems
     if (outcome.error) problems.push(`${name}：${outcome.error}`);
     return `${name}已排程`;
   };
-  if (result.derived.note) problems.push(result.derived.note);
   const parts = [label("官網", result.website), label("IG", result.instagram), label("Threads", result.threads)];
+  let note = result.derived.note.trim();
+  const platformErrors = [result.threads.error, result.instagram.error].filter((error): error is string => Boolean(error));
+  // 完全失敗時，各平台錯誤可能都包著同一整段 fallback note，避免再額外列一次。
+  if (note && platformErrors.some((error) => error.includes(note))) note = "";
+  // 平台錯誤已在上面列出時，只從摘要移除該平台對應的片段，保留另一平台的獨立原因。
+  const reported = [
+    ["Threads 未排程：", result.threads.error],
+    ["IG 未排程：", result.instagram.error],
+  ] as const;
+  for (const [prefix, error] of reported) {
+    if (!error) continue;
+    const reasons = [error, error.replace(/^改寫沒有成功，不更新排程：/u, "")];
+    const duplicateClauses = new Set(reasons.flatMap((reason) => [reason, `${prefix}${reason}`]).filter(Boolean));
+    if (reasons.some((reason) => reason && note.trim() === reason.trim())) { note = ""; continue; }
+    note = note.split(/(?=(?:Threads|IG) 未排程：)/u)
+      .filter((clause) => !duplicateClauses.has(clause.replace(/^[；、\s]+|[；、\s]+$/gu, "")))
+      .join("");
+  }
+  note = note.replace(/^[；、\s]+|[；、\s]+$/gu, "").replace(/；{2,}/gu, "；");
+  if (note) problems.push(note);
   return { step: `已排程，未審（FB、${parts.join("、")}）`, problems };
 }

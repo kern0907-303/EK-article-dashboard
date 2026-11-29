@@ -1,7 +1,7 @@
 import { ChatMessage, TheoAnalysis, ReachKillerItem } from "./storage";
 import { stripMarkdown, stripDashes } from "@/lib/plain-text";
 import { splitPostReminders } from "@/lib/post-reminders";
-import { checkSocialDrift, driftFeedback } from "@/lib/social-drift";
+import { checkSocialDrift, driftFeedback, prepareThreadsOutput, prepareThreadsSource, shouldAcceptThreadsRetry, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, threadsRequiredPassagesFailure, ThreadsAdaptationLimitError, THREADS_MAX_CHARS, THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
 import { GENRE_STRUCTURES, structureAllowedForGenre } from "@/data/skills/genre-structures";
 import { friendlyLeonError, hasUsableSocialCopy, LEON_GENERATION_OPTIONS } from "@/lib/expert-routing";
 import { buildGenrePrompt, PROMPT_VERSION, type GenreSettings, type BrandKey } from "@/data/skills/genres";
@@ -787,12 +787,18 @@ export async function callErickCOO(
   if (stage === "adapt") {
     const currentCopy = prevData?.social_copy || "";
     const targetPlatform = platform || "threads";
+    const threadsSource = currentCopy && targetPlatform === "threads" ? prepareThreadsSource(currentCopy) : currentCopy;
+    const requiredPassages = threadsSource && targetPlatform === "threads" ? threadsRequiredPassages(threadsSource) : [];
+    const requiredThreadsLength = targetPlatform === "threads" ? threadsRequiredMinimumLength(requiredPassages) : 0;
+    if (currentCopy && targetPlatform === "threads" && requiredThreadsLength > THREADS_MAX_CHARS) {
+      throw new ThreadsAdaptationLimitError(`Threads 必留原句最少需要 ${requiredThreadsLength} 字，超過 ${THREADS_MAX_CHARS} 字上限；原文未更新，未呼叫模型。`);
+    }
     
     let platformInstructions = "";
     if (targetPlatform === "threads") {
-      platformInstructions = `1. 完全使用繁體中文(台灣)，文章字數嚴格限制在 500 字以內，建議 200-400 字，結構短小精悍。
+      platformInstructions = `1. 完全使用繁體中文(台灣)，文章字數嚴格限制在 ${THREADS_MAX_CHARS} 字以內，建議 200-400 字，結構短小精悍。
 2. 【最嚴格限制】：絕對禁止使用任何 Markdown 格式符號（包含但不限於 **粗體**, #標題, ---分隔線等）。社群平台不支援這些語法！文案必須是「純淨文字」，僅能用換行與表情符號排版，連粗體黑體都不能有！
-3. 最開頭第一行必須是聳動、具備極強互動感、痛點共鳴或好奇心缺口的文章主標題，標題與內文以換行區隔，適合直接貼到 Threads。
+3. 最開頭第一行必須是完整且吸引人的文章主標題，標題與內文以換行區隔，適合直接貼到 Threads。
 4. 嚴禁在文案正文中包含任何外部連結 (HTTP/HTTPS URL)，如果是改寫，請將其改寫為「詳細連結我放在留言區第一則了」。
 5. 語意風格親切口語，像跟朋友分享，多用痛點句和好奇心 Hook。結尾 Hashtags 只能挑選 0-2 個。`;
     } else if (targetPlatform === "instagram") {
@@ -815,14 +821,17 @@ export async function callErickCOO(
     // 從關鍵字全新生成（沒有原文）時照舊用上面的平台規則。
     if (currentCopy && (targetPlatform === "threads" || targetPlatform === "instagram")) {
       platformInstructions = `${targetPlatform === "threads"
-        ? "1. 完全使用繁體中文(台灣)，總字數 500 字以內，建議 400 到 460 字。這是濃縮，不是改寫觀點。"
+        ? `1. 完全使用繁體中文(台灣)，總字數 ${THREADS_MAX_CHARS} 字以內，建議 400 到 460 字。這是濃縮，不是改寫觀點。`
         : "1. 完全使用繁體中文(台灣)，總字數 2200 字以內。IG 沒有字數壓力，原文的段落與故事盡量全部保留，只調整斷行。"}
 2. 【最嚴格限制】：絕對禁止任何 Markdown 符號（**粗體**、#標題、---分隔線、清單符號），只用換行排版。
 3. 同一個觀點、同一組事實、同一個說話的人。不可新增原文沒有的觀點、數字、案例、症狀、承諾。
 4. 不可加入原文沒有的行動呼籲：不要寫私訊我們、Link in Bio、首頁連結、個人簡介、預約、報名、了解更多、加 LINE；原文沒有主題標籤就一個都不要加。
 5. 不可加入原文沒有的字：卡住、撐、扛、療癒、療效、改善、保證、頻率、能量、調頻、調和、示意聲明、下一篇預告。原文用的詞（例如「承擔」）照原文用，不要換成這些字。
-6. 原文的關鍵句（➤ ❝ ❞ 那一行）、「這幾天留意」那一段、最後一段，要保留原句或幾乎原句。${targetPlatform === "threads" ? "其他段落可以濃縮，但故事的轉折（例如做了什麼、過了多久、後來才明白什麼）要留下來。" : ""}
-7. 第一行可以是吸引人的開頭句，但意思要來自原文。`;
+6. ${targetPlatform === "threads" ? "開場第一段、「這幾天留意」那一句、收尾句必須原句照放，不可改字；只濃縮中間段落，字數不足時刪減中間內文，不可截掉結尾。" : "原文的關鍵句（➤ ❝ ❞ 那一行）、「這幾天留意」那一段、最後一段，要保留原句或幾乎原句。"}${targetPlatform === "threads" ? "其他段落可以濃縮，但故事的轉折（例如做了什麼、過了多久、後來才明白什麼）要留下來。" : ""}
+7. ${targetPlatform === "threads" ? "第一行必須逐字使用必留清單中的原文開場；若清單沒有開場句，依原文自然開場，不可另加標題或鉤子。" : "第一行可以是吸引人的開頭句，但意思要來自原文。"}`;
+    }
+    if (currentCopy && targetPlatform === "threads" && requiredPassages.length) {
+      platformInstructions += `\n\n${threadsKeepPrompt(requiredPassages, "social_copy")}`;
     }
     platformInstructions += "\n" + NO_DASH_LAYOUT_RULE;
 
@@ -871,36 +880,75 @@ ${keywords || "根據品牌核心定位自由發揮撰寫一個吸引人的主�
     }
 
     // 平台字數上限（與看板的檢查一致，用總字數含換行）。超過就帶著實際字數要求重寫，最多重試 3 次。
-    const limit = targetPlatform === "threads" ? 500 : targetPlatform === "instagram" ? 2200 : 0;
+    const limit = targetPlatform === "threads" ? THREADS_MAX_CHARS : targetPlatform === "instagram" ? 2200 : 0;
     const runAdapt = async (extra: string): Promise<string> => {
       const response = await runQueryWithFallback(adaptPrompt + extra, config, true, "anthropic");
       const result = robustJSONParse(response);
-      return stripMarkdown(result.social_copy || "");
+      const output = String(result.social_copy || "");
+      // Threads 的來源與輸出共用清理，確保逐字必留檢查不會被清理流程自行改字。
+      return targetPlatform === "threads" ? prepareThreadsOutput(output) : stripMarkdown(output);
     };
     // 改寫結果一律清成純文字（AI 偶爾仍會帶出 ** ## 等符號，Facebook / Threads / IG 都不吃）
     let best = await runAdapt("");
     // 走樣檢查：加了原文沒有的行動呼籲或禁用字、刪掉關鍵段落，就帶著問題重寫，最多再兩次
     const socialTarget = targetPlatform === "threads" || targetPlatform === "instagram" ? targetPlatform : null;
-    let driftIssues = currentCopy && socialTarget ? checkSocialDrift(currentCopy, best, socialTarget) : [];
+    const driftSource = targetPlatform === "threads" ? threadsSource : currentCopy;
+    const checkAdaptedDrift = (copy: string) => !driftSource || !socialTarget
+      ? []
+      : targetPlatform === "threads"
+        ? checkSocialDrift(driftSource, copy, socialTarget, { policySource: currentCopy })
+        : checkSocialDrift(driftSource, copy, socialTarget);
+    let driftIssues = checkAdaptedDrift(best);
     for (let attempt = 0; attempt < 2 && driftIssues.length && socialTarget; attempt++) {
-      const retry = await runAdapt(`\n\n${driftFeedback(driftIssues)}\n上一版：\n"""\n${best}\n"""`);
-      const retryIssues = checkSocialDrift(currentCopy, retry, socialTarget);
-      if (retry && retryIssues.length < driftIssues.length) { best = retry; driftIssues = retryIssues; }
+      const retry = await runAdapt(`\n\n${driftFeedback(driftIssues, socialTarget || undefined, requiredPassages, "social_copy")}\n上一版：\n"""\n${best}\n"""`);
+      const retryIssues = checkAdaptedDrift(retry);
+      const improvedThreads = shouldAcceptThreadsRetry(best, retry, driftIssues, retryIssues, "repair");
+      if (retry && (socialTarget === "threads" ? improvedThreads : retryIssues.length < driftIssues.length)) {
+        best = retry;
+        driftIssues = retryIssues;
+      }
     }
     if (limit > 0) {
       const target = Math.floor(limit * 0.85);
       for (let attempt = 0; attempt < 3 && best.length > limit; attempt++) {
-        const retry = await runAdapt(`\n\n【字數重寫】上一版共 ${best.length} 字（含換行與標籤），超過 ${targetPlatform.toUpperCase()} 上限 ${limit} 字。請重寫，總字數控制在 ${target} 字以內（含換行、標籤），只留最核心的一個重點與一個畫面，刪掉次要論點，不要用省略號或截斷收尾。上一版供你壓縮：\n"""\n${best}\n"""`);
-        if (retry && retry.length < best.length) best = retry;
+        const preserve = targetPlatform === "threads" && requiredPassages.length
+          ? `${threadsKeepPrompt(requiredPassages, "social_copy")}\n`
+          : "";
+        const retry = await runAdapt(`\n\n【字數重寫】上一版共 ${best.length} 字（含換行與標籤），超過 ${targetPlatform.toUpperCase()} 上限 ${limit} 字。請重寫，總字數控制在 ${target} 字以內（含換行、標籤），${preserve}只留最核心的中間重點與畫面，刪掉次要中段論點，不要用省略號或截斷收尾。上一版供你壓縮：\n"""\n${best}\n"""`);
+        if (retry && retry.length < best.length) {
+          if (targetPlatform === "threads" && currentCopy) {
+            const currentIssues = checkAdaptedDrift(best);
+            const retryIssues = checkAdaptedDrift(retry);
+            // 可逐輪縮短；每一類 CTA、禁用詞、必留句問題都不得比上一版增加。
+            if (shouldAcceptThreadsRetry(best, retry, currentIssues, retryIssues, "compress")) {
+              best = retry;
+              driftIssues = retryIssues;
+            }
+          } else {
+            const currentIssues = checkAdaptedDrift(best);
+            const retryIssues = checkAdaptedDrift(retry);
+            if (retryIssues.length <= currentIssues.length) best = retry;
+          }
+        }
       }
-      if (best.length > limit) {
-        // 最後保險：從最後一個句號或換行處收尾，不切斷句子
+      // Threads 必留句不能被硬切；IG 維持原本 2200 字的句界截短備援。
+      if (best.length > limit && (targetPlatform === "instagram" || (targetPlatform === "threads" && !currentCopy))) {
         const cut = best.slice(0, limit);
         const idx = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("\n"), cut.lastIndexOf("！"), cut.lastIndexOf("？"));
-        best = idx > limit * 0.6 ? cut.slice(0, idx + 1).trim() : cut.trim();
+        best = (idx > limit * 0.6 ? cut.slice(0, idx + 1) : cut).trim();
       }
     }
-    if (currentCopy && socialTarget && limit > 0) driftIssues = checkSocialDrift(currentCopy, best, socialTarget);
+    if (targetPlatform === "threads" && currentCopy && best.length > limit) {
+      throw new ThreadsAdaptationLimitError(`Threads 改寫仍有 ${best.length} 字，超過 ${limit} 字上限；必留原句不截斷，請稍後重試。`);
+    }
+    if (targetPlatform === "threads" && currentCopy && !best.trim()) {
+      throw new ThreadsAdaptationLimitError(`Threads 改寫未完成：必留原句無法同時符合 ${THREADS_MAX_CHARS} 字限制，原文未更新，請稍後重試。`);
+    }
+    if (driftSource && socialTarget && limit > 0) driftIssues = checkAdaptedDrift(best);
+    if (targetPlatform === "threads" && currentCopy) {
+      const passageFailure = threadsRequiredPassagesFailure(driftIssues);
+      if (passageFailure) throw passageFailure;
+    }
     return {
       content: "",
       dispatchData: {
@@ -920,7 +968,7 @@ ${keywords || "根據品牌核心定位自由發揮撰寫一個吸引人的主�
     // 1. Erick 總指揮 (OpenAI)
     const systemMessage = {
       role: "system",
-      content: `${ERICK_SYSTEM_PROMPT}\n\n【發布平台指令】：\n當前使用者選擇的社群平台是：【${activePlatform.toUpperCase()}】。請務必在指派給 Maya 的子提示詞（maya）中，明確指定該平台的寫作限制（如 Threads 限 500 字以內且禁正文連結；IG 限 2200 字以內且多 emoji；FB 適合 800-1500 字長文說書且連結放留言）。\n\n【Erick 核心語氣與思考邏輯最高工作準則】：\n${ERICK_PERSONA_SKILL}\n\n${brandContext}`
+      content: `${ERICK_SYSTEM_PROMPT}\n\n【發布平台指令】：\n當前使用者選擇的社群平台是：【${activePlatform.toUpperCase()}】。請務必在指派給 Maya 的子提示詞（maya）中，明確指定該平台的寫作限制（如 Threads 限 ${THREADS_MAX_CHARS} 字以內且禁正文連結；IG 限 2200 字以內且多 emoji；FB 適合 800-1500 字長文說書且連結放留言）。\n\n【Erick 核心語氣與思考邏輯最高工作準則】：\n${ERICK_PERSONA_SKILL}\n\n${brandContext}`
     };
 
     const cooReport: AIResponseReport = { label: "COO" };
@@ -1189,7 +1237,7 @@ ${irisPrompt}
 
     let mayaPlatformRules = "";
     if (activePlatform === "threads") {
-      mayaPlatformRules = `1. 完全使用繁體中文(台灣)，文章字數嚴格限制在 500 字以內，建議 200-400 字，結構短小精悍。
+      mayaPlatformRules = `1. 完全使用繁體中文(台灣)，文章字數嚴格限制在 ${THREADS_MAX_CHARS} 字以內，建議 200-400 字，結構短小精悍。
 2. 【最嚴格限制】：絕對禁止使用任何 Markdown 格式符號（包含但不限於 **粗體**, #標題, ---分隔線等）。社群平台不支援這些語法！文案必須是「純淨文字」，僅能用換行與表情符號排版，連粗體黑體都不能有！
 3. 嚴禁在文案正文中包含任何外部連結 (HTTP/HTTPS URL)，否則會被算法降權。如果有連結需求，請在貼文末尾引導讀者「詳細連結我放在留言區第一則了」。
 4. 語意風格偏向親切口語，像跟朋友分享，多用痛點句和好奇心 Hook。
@@ -2296,12 +2344,12 @@ export async function callTheoAnalysis(
     }
 
     // 平台特定限制 1：Threads 字數限制
-    if (activePlatform === "threads" && socialCopy.length > 500) {
+    if (activePlatform === "threads" && socialCopy.length > THREADS_PLATFORM_MAX_CHARS) {
       score -= 20;
       reach_killers.push({
         original_sentence: socialCopy.slice(0, 50) + "...",
-        reason: "Threads 貼文字數超過 500 字上限，會影響貼文完讀率，不符合短貼文擴散算法。",
-        viral_rewrite: "【精簡建議】建議精簡貼文內容，將長篇大論改為多執行緒（串）發布或精煉為 300 字精簡版。",
+        reason: `Threads 貼文字數超過 ${THREADS_PLATFORM_MAX_CHARS} 字平台上限，無法排程發佈。`,
+        viral_rewrite: `【精簡建議】只縮短中間段落，保留開場、「這幾天留意」句與收尾原句，濃縮至 ${THREADS_MAX_CHARS} 字內。`,
         improvement_type: "readability"
       });
     }
@@ -2367,7 +2415,7 @@ export async function callTheoAnalysis(
   let platformRules = "";
   if (activePlatform === "threads") {
     platformRules = `【Threads 平台演算法與排版規則】：
-- 字數限制：嚴格限制在 500 字以內，建議 200-400 字，結構短小精幹。如果輸入文案過長，必須標記為 readability 殺觸及。
+- 字數目標：重寫控制在 ${THREADS_MAX_CHARS} 字內；平台硬上限是 ${THREADS_PLATFORM_MAX_CHARS} 字。只有超過平台硬上限才標記為超限，481 到 500 字可建議縮短但仍可發佈。
 - 連結限制：正文絕對不能放 URL 網址，會觸發極度嚴重的降權（自然觸及下降 80%）。連結必須引導至留言區。
 - Hook 規範：開頭前兩行必須是具備極強互動感、痛點共鳴或好奇心缺口的情緒短句。
 - 語意風格：極度口語化，像是跟朋友聊天，避免官腔文章。`;
@@ -2430,7 +2478,7 @@ ${socialCopy}
 
 【注意事項】：
 - "original_sentence" 必須從輸入文案中**複製原句（一字不差）**。
-- 如果是 Threads 且字數超過 500 字，請將過長的部分標記為 readability 殺觸及，並在 rewrite 中給出精簡版。`;
+- 如果是 Threads 且字數超過 ${THREADS_PLATFORM_MAX_CHARS} 字，請標記為超過平台硬上限，並在 rewrite 中給出 ${THREADS_MAX_CHARS} 字內的精簡版；481 到 500 字只高於改寫目標，不算平台超限。`;
 
   // 執行大腦分析，預設使用 anthropic (Claude 3.5 Sonnet) (或 fallback)
   const response = await runQueryWithFallback(theoPrompt, config, true, "anthropic");

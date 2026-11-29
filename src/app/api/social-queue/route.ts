@@ -6,11 +6,12 @@ import { brandKeyFromId } from "@/data/skills/genres";
 import { publicImagePrefix } from "@/lib/social-image-server";
 import { validateCarouselUrls } from "@/lib/carousel-slides.mjs";
 import { QUEUE_MAX_LEAD_MS, QUEUE_MIN_LEAD_MS, getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
+import { THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
 
 export const dynamic = "force-dynamic";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const THREADS_LIMIT = 500;
+const THREADS_LIMIT = THREADS_PLATFORM_MAX_CHARS;
 const INSTAGRAM_LIMIT = 2200;
 
 const errorMessage = (error: unknown, fallback: string): string =>

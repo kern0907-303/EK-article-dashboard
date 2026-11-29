@@ -419,6 +419,7 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
         const failed: string[] = [];
         for (const t of targets) {
           if (signal.aborted) return;
+          let userError = "改寫失敗，請稍後重試";
           setProgress((p) => ({ ...p, stage: 3, note: `正在改寫 ${t.label} 版本...` }));
           try {
             const res = await fetch("/api/chat", {
@@ -438,16 +439,25 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
             });
             const json = await res.json().catch(() => ({}));
             const copy = json?.dispatchData?.social_copy;
-            if (!res.ok || !copy) throw new Error(json?.error || `HTTP ${res.status}`);
+            if (!res.ok) {
+              userError = (res.status === 422 || res.status === 409) && typeof json?.error === "string" && json.error.trim()
+                ? json.error
+                : `改寫失敗（HTTP ${res.status}），請稍後重試`;
+              throw new Error("adapt request failed");
+            }
+            if (!copy) {
+              userError = "改寫回應格式不正確，請稍後重試";
+              throw new Error("adapt response was invalid");
+            }
             await saveWorkspace(activeBrandId, { [t.field]: copy } as any, { generated: true });
           } catch (e: any) {
             if (e?.name === "AbortError") return;
-            console.error(`Auto adapt ${t.label} failed:`, e);
-            failed.push(t.label);
+            console.error(`Auto adapt ${t.label} failed`);
+            failed.push(`${t.label}：${userError.replace(/[。.!！?？]+$/u, "")}`);
           }
         }
         if (failed.length > 0) {
-          adaptNote = `${failed.join("、")} 版本自動改寫失敗，請到看板切換平台後按「改寫」重試。`;
+          adaptNote = `${failed.join("；")}。請到看板切換平台後按「改寫」重試。`;
         }
       };
 

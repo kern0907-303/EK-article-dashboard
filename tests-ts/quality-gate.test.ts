@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { applyMechanicalFixes, enforceCopyRules, checkConsistency, checkFormat, checkGarbled, gateBlockers, gateWarnings, hardToReadTitle, runQualityGate } from "../src/lib/quality-gate";
+import { applyMechanicalFixes, enforceCopyRules, checkConsistency, checkFormat, checkGarbled, gateBlockers, gateWarnings, hardToReadTitle, PLATFORM_LIMITS, runQualityGate } from "../src/lib/quality-gate";
+import { prepareThreadsOutput } from "../src/lib/social-drift";
 
 const codes = (issues: { code: string }[]) => issues.map((issue) => issue.code);
 const good = "很多人以為努力就會有結果，但真正卡住的往往不是不夠努力。我們這週聊三個常見的盲點，第一個是方向，第二個是節奏，第三個是你願不願意先停下來看一看。";
@@ -23,6 +24,7 @@ assert.ok(codes(checkGarbled('{"threads":"內容","instagram":"內容"}')).inclu
 
 // 預留字樣
 assert.ok(codes(checkGarbled(good + "【需補：案例】")).includes("placeholder"));
+assert.ok(codes(checkGarbled(prepareThreadsOutput("【需補：案例】"))).includes("placeholder"), "Threads 的格式清理不可先刪掉需補標記繞過既有擋稿");
 assert.ok(codes(checkGarbled(good + " undefined")).includes("placeholder"));
 
 // 重複與截斷
@@ -39,8 +41,9 @@ assert.ok(one.some((i) => i.code === "simplified_chars" && i.level === "warn"));
 assert.ok(codes(checkFormat("這段話——有破折號", "facebook")).includes("dash"));
 assert.ok(codes(checkFormat("## 標題\n內容", "threads")).includes("markdown"));
 assert.ok(codes(checkFormat("**粗體**內容", "instagram")).includes("markdown"));
-assert.ok(codes(checkFormat("字".repeat(501), "threads")).includes("too_long"));
+assert.equal(PLATFORM_LIMITS.threads, 500, "平台發佈上限維持 500，480 只限制 AI 改寫");
 assert.deepEqual(checkFormat("字".repeat(500), "threads"), []);
+assert.ok(codes(checkFormat("字".repeat(501), "threads")).includes("too_long"));
 assert.ok(codes(checkFormat("字".repeat(61), "slide")).includes("too_long"));
 
 // 一致性：新增數字會被擋，改寫後主題相近通過，完全不同的主題被擋

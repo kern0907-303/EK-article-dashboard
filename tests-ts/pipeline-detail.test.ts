@@ -1,4 +1,5 @@
 import { collectDetail } from "../src/lib/pipeline-detail";
+import { THREADS_PLATFORM_MAX_CHARS } from "../src/lib/social-drift";
 
 const originalFetch = globalThis.fetch;
 const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -43,6 +44,7 @@ async function run() {
 
     const empty = await detailFor({ ...base, status: "manual", error_reason: null, queue_id: null, draft_content: null }, null);
     test("尚未有 FB 草稿時不誤顯示草稿狀態", !!empty && !empty.fb.exists && empty.fb.status === "none" && empty.fb.scheduledAt === null);
+    test("既有 Threads 文章以 500 字平台硬上限判斷，不把 481 到 500 字誤標超限", !!empty && empty.threads.limit === THREADS_PLATFORM_MAX_CHARS);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;

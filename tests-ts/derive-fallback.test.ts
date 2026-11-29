@@ -55,7 +55,8 @@ assert.ok(multi.indexOf('want("website")') < multi.indexOf('if (derived.source !
 // 失敗當下沒有把模型回了什麼記下來，只剩一句話，無從查起。
 assert.ok(multi.includes("[deriveVersions] 解析失敗，模型回傳前 400 字："), "解析失敗要記下模型實際回傳的內容");
 assert.ok(multi.includes("開頭是「"), "通知裡要帶回傳的開頭，不用等人去翻 log");
-assert.ok(multi.includes("AI 回傳內容不足：Threads"), "長度不足要講清楚是哪一項不足");
+assert.ok(multi.includes("AI 回傳內容不足：") && multi.includes("shortDetails"), "長度不足要講清楚是哪一項不足");
+assert.ok(multi.includes("shortInstagram ? `輪播"), "只補單一平台時，不應回報未要求平台的長度數字");
 assert.ok(!multi.includes('lastError = "AI 回傳內容太短或張數不足"'), "舊的籠統訊息不可以留著");
 
 console.log("derive-fallback 測試通過");

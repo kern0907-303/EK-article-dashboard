@@ -1,7 +1,45 @@
 // 社群改寫走樣：把長文改寫成 Threads 與 IG 版本時，不得加入原文沒有的行動呼籲與禁用字，不得刪掉關鍵段落。
 // 2026-11-27 艾伯林牙齒那篇的兩個改寫就是這樣走樣的，這裡用當天的原文與系統改寫實際比對。
 import assert from "node:assert/strict";
-import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs, retention } from "../src/lib/social-drift";
+import { checkSocialDrift, driftFeedback, fitKeepingKeys, hasExactThreadsPassage, keyParagraphs, prepareThreadsOutput, prepareThreadsSource, retention, shouldAcceptThreadsRetry, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, threadsRequiredPassagesFailure, ThreadsAdaptationLimitError, THREADS_MAX_CHARS, THREADS_PLATFORM_MAX_CHARS, type DriftIssue } from "../src/lib/social-drift";
+import { stripDashes, stripMarkdown } from "../src/lib/plain-text";
+
+assert.equal(threadsRequiredMinimumLength(["甲乙丙", "丙丁戊"]), 5, "相鄰必留句重疊時只計一次重疊文字，不以可選段落空白誤擋");
+assert.equal(threadsRequiredMinimumLength(["完整開場句", "開場"]), 5, "已包含在其他必留句中的文字不重複計算");
+assert.equal(threadsRequiredMinimumLength(["a b", "bc"]), 3, "必留句長度下界忽略可變空白及非必要段落間距");
+const manyRequiredPassages = Array.from({ length: 20 }, (_, index) => `保留句條目${String(index).padStart(2, "0")}結尾`);
+assert.equal(threadsRequiredMinimumLength(manyRequiredPassages), manyRequiredPassages.reduce((sum, passage) => sum + passage.length, 0), "多句必留內容使用非階乘下界，避免預檢卡住");
+const droppedIssue: DriftIssue[] = [{ kind: "dropped", message: "必留句缺失" }];
+const wordIssue: DriftIssue[] = [{ kind: "word", message: "新增禁用詞" }];
+assert.ok(shouldAcceptThreadsRetry("長版", "短版", droppedIssue, [], "repair"), "修復後通過所有檢查時採用");
+assert.ok(!shouldAcceptThreadsRetry("長版", "短版", droppedIssue, wordIssue, "repair"), "修復時即使總問題減少，也不可增加禁用詞問題");
+assert.ok(shouldAcceptThreadsRetry("超過上限的長內容", "更短的內容", [{ kind: "length", message: "超長" }], [{ kind: "length", message: "仍超長" }], "compress"), "壓縮重試可逐輪變短且不增加完整性問題");
+assert.ok(!shouldAcceptThreadsRetry("原版", "短版", [], wordIssue, "compress"), "壓縮重試不可新增禁用詞問題");
+assert.equal(THREADS_PLATFORM_MAX_CHARS, 500, "人工發佈上限維持平台 500 字限制");
+assert.equal(prepareThreadsSource("## 開場**原句**\n\n收尾句。"), prepareThreadsSource("開場原句\n\n收尾句。"), "流水線與看板改寫用相同清理規則抽必留句");
+assert.equal(prepareThreadsOutput("【需補：資料】\n\n【保留區塊1】"), "【需補：資料】\n\n【保留區塊1】", "輸出須保留工作標記交由既有品管阻擋");
+assert.equal(prepareThreadsSource("【需補：資料】\n\n【保留區塊1】"), "", "工作標記不當成母稿必留文章句");
+const hashtagSource = prepareThreadsSource("開場原句。\n\n這幾天留意一下。\n\n真正的收尾句。\n#情緒覺察 #平衡空間");
+assert.ok(!hashtagSource.includes("#"), "來源母稿結尾的 hashtag 行不是 Threads 必留內文");
+assert.equal(threadsRequiredPassages(hashtagSource).at(-1), "真正的收尾句。", "結尾標籤行不能取代真正的收尾句");
+const taggedMaster = "開場原句。\n\n這幾天留意一下。\n\n真正的收尾句。\n#情緒覺察 #平衡空間";
+const taggedOutput = "開場原句。\n\n這幾天留意一下。\n\n真正的收尾句。\n#情緒覺察 #平衡空間";
+assert.deepEqual(checkSocialDrift(prepareThreadsSource(taggedMaster), taggedOutput, "threads", { policySource: taggedMaster }).filter((issue) => issue.kind === "cta"), [], "已存在的 hashtags 以原始母稿為基準，不可誤判成新增");
+const cleanedTaggedMaster = prepareThreadsSource(stripDashes(stripMarkdown(stripTrailingHashtags(taggedMaster))));
+assert.equal(threadsRequiredPassages(cleanedTaggedMaster).at(-1), "真正的收尾句。", "流水線先清掉尾端標籤再做 Markdown 清理時仍須抽到真正收尾");
+const multiLineTaggedMaster = "真正的收尾句。\n\n生命數字\n#a\n#b";
+assert.equal(threadsRequiredPassages(prepareThreadsSource(multiLineTaggedMaster)).at(-1), "真正的收尾句。", "多行尾端 hashtag 與標籤列標題不可變成必留收尾句");
+const markedThreadsSource = prepareThreadsSource("開場前【需補：素材】後。\n\n這幾天留意身體的訊號。\n\n收尾原句。");
+const markedThreadsOutput = "開場前【需補：素材】後。\n\n這幾天留意身體的訊號。\n\n收尾原句。";
+assert.deepEqual(checkSocialDrift(markedThreadsSource, markedThreadsOutput, "threads").filter((issue) => issue.kind === "dropped"), [], "工作標記不應讓必留句誤報走樣");
+const limitError = new ThreadsAdaptationLimitError("必留內容超限");
+assert.equal(limitError.status, 422);
+assert.equal(limitError.code, "THREADS_ADAPTATION_LIMIT");
+const passageFailure = threadsRequiredPassagesFailure([{ kind: "dropped", message: "Threads 必留原句未完整保留：收尾句" }]);
+assert.equal(passageFailure?.code, "THREADS_REQUIRED_PASSAGES_MISSING");
+assert.equal(passageFailure?.status, 422);
+assert.match(passageFailure?.message || "", /原文未更新/u);
+assert.equal(threadsRequiredPassagesFailure([{ kind: "word", message: "禁用詞提醒" }]), null, "既有其他警告不混成必留句錯誤");
 
 const ORIGINAL = `牙齒痛了很久，我才發現它早就說過了
 
@@ -130,9 +168,9 @@ const IG_DRIFTED = `${ORIGINAL.split("\n\n").slice(1, 12).join("\n\n")}
 
 // 4. 原文照用不算走樣
 assert.deepEqual(checkSocialDrift(ORIGINAL, ORIGINAL, "instagram"), []);
-assert.deepEqual(checkSocialDrift(ORIGINAL, ORIGINAL, "threads"), []);
+assert.ok(checkSocialDrift(ORIGINAL, ORIGINAL, "threads").some((issue) => issue.kind === "length"), "原文超過 480 字仍需獨立提出長度提醒");
 
-// 5. 好的 Threads 濃縮：段落變少但關鍵句與收尾還在，沒有加料，不算走樣
+// 5. 中段濃縮不再按保留比例判走樣；如果超過字數上限會另列長度提醒
 {
   const condensed = `牙齒痛了很久，我才發現它早就說過了
 
@@ -151,7 +189,9 @@ assert.deepEqual(checkSocialDrift(ORIGINAL, ORIGINAL, "threads"), []);
 你身上有沒有哪個地方，一直小小聲地在提醒你，而你還沒理它。
 
 等我真的聽懂這顆牙的時候，它已經等我很久了。`;
-  assert.deepEqual(checkSocialDrift(ORIGINAL, condensed, "threads"), [], JSON.stringify(checkSocialDrift(ORIGINAL, condensed, "threads")));
+  const condensedIssues = checkSocialDrift(ORIGINAL, condensed, "threads");
+  assert.ok(!condensedIssues.some((issue) => issue.kind === "dropped"), JSON.stringify(condensedIssues));
+  assert.ok(condensed.length <= THREADS_MAX_CHARS, "可發佈版本必須符合 480 字上限");
 }
 
 // 6. 原文本來就有行動呼籲時，改寫保留同類不算走樣；原文沒有就一個都不能加
@@ -172,33 +212,94 @@ assert.deepEqual(checkSocialDrift(ORIGINAL, ORIGINAL, "threads"), []);
   assert.ok(!checkSocialDrift(master, ORIGINAL, "threads").some((i) => i.kind === "dropped"), "Threads 不帶連結指路不算刪段落");
 }
 
-// 9. 「這幾天留意」那一段換說法可以，整個拿掉不行
+// 9. 「這幾天留意」行動句改字或拿掉都不行
 {
   const reworded = ORIGINAL.replace("這幾天留意一下。\n你身上有沒有哪個地方，一直小小聲地在提醒你，而你還沒理它。", "這幾天試試看，留意身上哪裡一直在小聲提醒你。");
-  assert.ok(!checkSocialDrift(ORIGINAL, reworded, "threads").some((i) => i.kind === "dropped"), JSON.stringify(checkSocialDrift(ORIGINAL, reworded, "threads")));
+  assert.ok(checkSocialDrift(ORIGINAL, reworded, "threads").some((i) => i.kind === "dropped"), "行動句改字必須被抓到");
   const removed = ORIGINAL.replace("這幾天留意一下。\n你身上有沒有哪個地方，一直小小聲地在提醒你，而你還沒理它。", "");
   assert.ok(checkSocialDrift(ORIGINAL, removed, "threads").some((i) => i.kind === "dropped"));
 }
 
-// 10. 出處註記、關鍵字列不算關鍵段落（2026-11-28 艾伯林 12/03、12/08 實例）
+// Threads 中段可改寫；開場、行動句、收尾要逐字保留，引用出處與 FB 收尾不列入清單
 {
-  const master = `${ORIGINAL}\n\n文中引用的觀點，出自托瓦爾特·德特雷福仁、呂迪格·達爾可所著《疾病的希望》。\n\n艾伯林量子調頻 角色盤點 負荷來源整理 內在消耗 壓力管理`;
-  const keys = keyParagraphs(master);
-  assert.ok(!keys.some((p) => p.includes("出自") || p.includes("角色盤點")), JSON.stringify(keys));
+  const required = threadsRequiredPassages(ORIGINAL);
+  assert.equal(required.length, 3);
+  assert.equal(required[0], "牙齒痛了很久，我才發現它早就說過了");
+  assert.equal(required[1], "這幾天留意一下。");
+  assert.equal(required[2], "等我真的聽懂這顆牙的時候，它已經等我很久了。");
+  const fullyRewrittenMiddle = [required[0], "中段完全改成精簡的新寫法。", required[1], required[2]].join("\n\n");
+  assert.deepEqual(checkSocialDrift(ORIGINAL, fullyRewrittenMiddle, "threads"), []);
+
+  for (const passage of required) {
+    const withoutPassage = required.filter((item) => item !== passage).join("\n\n");
+    assert.ok(checkSocialDrift(ORIGINAL, withoutPassage, "threads").some((issue) => issue.kind === "dropped"));
+  }
+
+  const tooLong = required[0] + "\n\n" + required[1] + "\n\n" + "中".repeat(THREADS_MAX_CHARS + 1) + "\n\n" + required[2];
+  const lengthIssues = checkSocialDrift(ORIGINAL, tooLong, "threads");
+  assert.ok(lengthIssues.some((issue) => issue.kind === "length"));
+  assert.ok(!lengthIssues.some((issue) => issue.kind === "dropped"), "中段內容不再計算保留比例");
+  assert.ok(driftFeedback(lengthIssues, "threads", required).includes(required[2]), "重試提示需保留完整收尾句");
+
+  const source = "文中引用的觀點，出自《示例書》。\n\n開場原句在這裡。\n\n中間內容。\n\n這幾天留意身邊的變化。\n\n結尾原句。 #主題標籤\n\n詳細資訊與連結放在留言區第一則。";
+  assert.deepEqual(threadsRequiredPassages(source), ["開場原句在這裡。", "這幾天留意身邊的變化。", "結尾原句。"]);
+  const citationInOpeningParagraph = "文中引用的觀點，出自《示例書》。開場原句在這裡。\n\n這幾天留意生活細節。\n\n結尾原句。";
+  assert.deepEqual(threadsRequiredPassages(citationInOpeningParagraph), ["開場原句在這裡。", "這幾天留意生活細節。", "結尾原句。"]);
+  const pointerBetweenOpeningSentences = "開場第一句。詳細資訊與連結放在留言區第一則。開場第二句。\n\n這幾天留意生活細節。\n\n結尾原句。";
+  assert.deepEqual(threadsRequiredPassages(pointerBetweenOpeningSentences), ["開場第一句。", "開場第二句。", "這幾天留意生活細節。", "結尾原句。"], "排除開場中的指路句時逐句保留，不能拼出母稿不存在的相連句子");
+
+  const prefixedPointer = "文中引用的觀點，出自《示例書》。\n\n開場原句在這裡。\n\n中間內容。\n\n這幾天留意身邊的變化。\n\n結尾原句。\n\n想看完整版，連結在留言區第一則。\n#主題標籤";
+  assert.deepEqual(threadsRequiredPassages(prefixedPointer), ["開場原句在這裡。", "這幾天留意身邊的變化。", "結尾原句。"], "帶引導文字的純連結指路與標籤不能取代收尾句");
+  const urlFooter = "開場原句。\n\n中間內容。\n\n這幾天留意生活細節。\n\n收尾原句。\n\n延伸閱讀：https://example.com/article?source=fb";
+  assert.deepEqual(threadsRequiredPassages(urlFooter), ["開場原句。", "這幾天留意生活細節。", "收尾原句。"], "網址內的句點與問號不可把網址切成假收尾");
+
+  const sameParagraph = "開場原句。\n\n中段內容。\n\n這幾天留意生活細節。\n\n收尾金句。詳細資訊與連結放在留言區第一則。\n#主題標籤";
+  assert.deepEqual(threadsRequiredPassages(sameParagraph), ["開場原句。", "這幾天留意生活細節。", "收尾金句。"], "CTA 與收尾同段時只排除 CTA 句，不得整段排除");
+  const mixedActionPointer = "開場原句。\n\n中段內容。\n\n詳細資訊放在留言區第一則，這幾天留意你的呼吸。\n\n收尾句。";
+  assert.deepEqual(threadsRequiredPassages(mixedActionPointer), ["開場原句。", "詳細資訊放在留言區第一則，這幾天留意你的呼吸。", "收尾句。"], "連結指路與行動句同句時仍要保留行動句原句");
+  assert.deepEqual(threadsRequiredPassages("開場原句。\n\n這幾天留意生活細節。\n\n短收尾 #主題"), ["開場原句。", "這幾天留意生活細節。", "短收尾"], "短收尾與標籤同列時仍要保留收尾句");
+  const multiSentenceOpening = "開場第一句。開場第二句。\n\n這幾天留意生活細節。\n\n收尾原句。";
+  assert.deepEqual(threadsRequiredPassages(multiSentenceOpening), ["開場第一句。開場第二句。", "這幾天留意生活細節。", "收尾原句。"]);
+  assert.deepEqual(checkSocialDrift(multiSentenceOpening, multiSentenceOpening, "threads"), [], "來源本身的多句開場必須逐字通過，不可插入額外空格");
+  const multilineOpening = "第一行開場沒有標點\n第二句開場。\n第三句開場。\n\n這幾天留意生活細節。\n\n謝謝你看到這裡";
+  assert.deepEqual(threadsRequiredPassages(multilineOpening), ["第一行開場沒有標點\n第二句開場。\n第三句開場。", "這幾天留意生活細節。", "謝謝你看到這裡"], "多行開場與無標點短收尾都要保留");
+  assert.deepEqual(checkSocialDrift(multilineOpening, multilineOpening, "threads"), [], "母稿含多行開場時照抄應通過");
+  assert.equal(hasExactThreadsPassage("收尾原句。\n下一行。", "收尾原句。"), true, "只容許換行差異，句子仍逐字比較");
+  assert.equal(hasExactThreadsPassage("第一句。第二句。", "第一句。\n第二句。"), true, "中文逐字保留不受換行是否存在影響");
+  assert.equal(hasExactThreadsPassage("收尾原句改字。", "收尾原句。"), false);
+  const keepPrompt = threadsKeepPrompt(["開場原句。", "行動原句。", "收尾原句。"]);
+  assert.ok(keepPrompt.includes("收尾原句。") && keepPrompt.includes("不能截掉結尾"));
+  const feedback = driftFeedback(droppedIssue, "threads", ["開場原句。", "收尾原句。"]);
+  assert.ok(feedback.includes("【必留原句】") && feedback.includes("【本輪檢查問題】") && !feedback.includes("3. "), "必留句和檢查問題分區標示，不混用連續編號");
+  assert.ok(keepPrompt.includes("threads 請回傳空字串"), "流水線格式需使用 threads 欄位名稱");
+  assert.ok(threadsKeepPrompt(["必留句。"], "social_copy").includes("social_copy 請回傳空字串"), "看板改寫格式需使用 social_copy 欄位名稱");
+  assert.ok(!keepPrompt.includes("回報無法完成"), "提示不得要求模型回報 JSON 格式沒有的失敗欄位");
 }
 
-// 11. Threads 超過字數：從中段拿段落，不從尾巴切
+// 句尾引號要隨完整句子保留，避免只留下「」」而讓檢查失效。
 {
-  const keys = keyParagraphs(ORIGINAL);
-  const fitted = fitKeepingKeys(ORIGINAL, 480, keys);
-  assert.ok(fitted.length <= 480, String(fitted.length));
-  assert.ok(fitted.includes("等我真的聽懂這顆牙的時候") && fitted.includes("這幾天留意一下") && fitted.includes("很多時候不是沒有提醒"), fitted);
-  assert.ok(fitted.startsWith("牙齒痛了很久"), "第一段保留");
-  assert.deepEqual(checkSocialDrift(ORIGINAL, fitted, "threads").filter((i) => i.kind === "dropped"), []);
+  const quoted = "開場原句。\n\n這幾天留意：「先停一下。」\n\n收尾是「慢一點也沒關係。」";
+  assert.deepEqual(threadsRequiredPassages(quoted), ["開場原句。", "這幾天留意：「先停一下。」", "收尾是「慢一點也沒關係。」"]);
+  assert.deepEqual(checkSocialDrift(quoted, quoted, "threads"), [], "引號結尾原句照放要通過");
+  const withoutClosing = quoted.replace("收尾是「慢一點也沒關係。」", "收尾改寫了。別的句子有引號「」");
+  assert.ok(checkSocialDrift(quoted, withoutClosing, "threads").some((issue) => issue.kind === "dropped"), "不能用孤立引號假裝收尾已保留");
 }
 
 // 7. 給模型的修改要求有寫出問題
 assert.ok(driftFeedback(checkSocialDrift(ORIGINAL, THREADS_DRIFTED, "threads")).includes("修改要求"));
 assert.ok(retention("很多時候不是沒有提醒", "很多時候不是沒有提醒，是我們") === 1);
+
+// 單換行版面沒有段落分隔時，不能把第一個句子擅自當成開場；超過上限就應 fail closed。
+{
+  const noBlankLines = `開場句完整保留。\n${"中段內容。".repeat(100)}\n這幾天留意生活裡的小變化。\n收尾金句完整保留。`;
+  const required = threadsRequiredPassages(noBlankLines);
+  assert.equal(required[0], noBlankLines, "只有單換行時，整個首段仍按原段落規則列為必留");
+  assert.ok(required[0].length > THREADS_MAX_CHARS);
+  assert.ok(threadsKeepPrompt(required).includes("回傳空字串"), "必留首段本身超限時提示必須停止排程");
+  const notTruncated = fitKeepingKeys(noBlankLines, THREADS_MAX_CHARS, required);
+  assert.ok(notTruncated.length > THREADS_MAX_CHARS, "必留首段本身超限時保留完整原句，不以尾端截斷假裝通過");
+  assert.ok(notTruncated.endsWith("收尾金句完整保留。"), "必留收尾不能被壓縮函式切掉");
+  assert.ok(checkSocialDrift(noBlankLines, "開場句完整保留。\n這幾天留意生活裡的小變化。\n收尾金句完整保留。", "threads").some((issue) => issue.kind === "dropped"));
+}
 
 console.log("social drift tests passed");

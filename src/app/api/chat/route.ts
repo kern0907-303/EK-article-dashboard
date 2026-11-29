@@ -3,6 +3,7 @@ import { callErickCOO } from "@/lib/ai-provider";
 import { isGuardBrandKey, scanChatPayload, describeMismatch, GUARD_BRAND_LABEL } from "@/lib/brand-guard";
 import { getStoryArgumentSelectionError, type StoryArgumentSelection } from "@/data/skills/story-argument";
 import { hasUsableSocialCopy } from "@/lib/expert-routing";
+import { ThreadsAdaptationLimitError, ThreadsRequiredPassagesError } from "@/lib/social-drift";
 
 export async function POST(req: NextRequest) {
   try {
@@ -56,9 +57,11 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     console.error("API Error in /api/chat:", error);
+    const message = error.message || "Internal Server Error";
+    const isThreadsAdaptationRejected = error instanceof ThreadsAdaptationLimitError || error instanceof ThreadsRequiredPassagesError;
     return NextResponse.json(
-      { error: error.message || "Internal Server Error" },
-      { status: 500 }
+      { error: message, ...(isThreadsAdaptationRejected ? { code: error.code } : {}) },
+      { status: isThreadsAdaptationRejected ? error.status : 500 }
     );
   }
 }

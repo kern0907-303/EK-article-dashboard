@@ -26,6 +26,7 @@ import { stripMarkdown } from "@/lib/plain-text";
 import { pickAlign, clippingBounds, type PopoverAlign } from "@/lib/popover-align";
 import { textHash, resolveWebContent, hasWebArticle, hasSocialCopy, isArticleStale, countChars, type WebArticleMeta } from "@/lib/web-article";
 import { checkGenreText } from "@/lib/genre-check";
+import { THREADS_MAX_CHARS, THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
 import { evaluateGuardrails, formatGuardrailBlock, formatGuardrailWarning } from "@/lib/guardrail-core";
 import { findTextMismatch, describeMismatch, GUARD_BRAND_LABEL } from "@/lib/brand-guard";
 import { GENRES, FUNNEL_LABEL, brandKeyFromId, type GenreMeta } from "@/data/skills/genres";
@@ -415,7 +416,7 @@ function WorkspaceBoardInner({ activeBrandId, aiProvider }: WorkspaceBoardProps)
 }
 
 const getPlatformLimit = (p: string) => {
-  if (p === "threads") return 500;
+  if (p === "threads") return THREADS_PLATFORM_MAX_CHARS;
   if (p === "instagram") return 2200;
   if (p === "red") return 1000;
   if (p === "tiktok") return 1000;
@@ -847,7 +848,7 @@ const SocialTabContent = memo(function SocialTabContent({
       if (!res.ok) {
         let serverMsg = "";
         try { serverMsg = (await res.json())?.error || ""; } catch {}
-        throw new Error(res.status === 409 && serverMsg ? serverMsg : "轉化改寫失敗，請檢查 API 金鑰與連線。");
+        throw new Error((res.status === 409 || res.status === 422) && serverMsg ? serverMsg : "轉化改寫失敗，請檢查 API 金鑰與連線。");
       }
 
       const responseData = await res.json();
@@ -2125,7 +2126,7 @@ const SocialTabContent = memo(function SocialTabContent({
             id: "threads", 
             name: "Threads (脆)", 
             active: true, 
-            desc: "500字限 | 禁連結 | 鉤子優先",
+            desc: `改寫目標 ${THREADS_MAX_CHARS} 字 | 平台上限 ${THREADS_PLATFORM_MAX_CHARS} | 禁連結`,
             icon: AtSign,
             activeClass: "bg-slate-900 border-slate-700 text-white shadow-lg shadow-black/40 border",
             hoverClass: "hover:bg-slate-900/40 text-slate-400 hover:text-slate-100"
@@ -2203,7 +2204,7 @@ const SocialTabContent = memo(function SocialTabContent({
                 發佈到 {platform === "threads" ? "Threads" : platform === "instagram" ? "Instagram" : "Facebook"}
               </span>
               <span className="px-2 py-0.5 rounded-md border border-slate-800 bg-slate-900 text-slate-400">
-                約 {countChars(val)} 字{platform === "threads" ? " / 上限 500" : platform === "instagram" ? " / 上限 2200" : ""}
+                約 {platform === "threads" ? val.length : countChars(val)} 字{platform === "threads" ? ` / 改寫目標 ${THREADS_MAX_CHARS}，平台上限 ${THREADS_PLATFORM_MAX_CHARS}` : platform === "instagram" ? " / 上限 2200" : ""}
               </span>
               {(genreMeta || genreIssues.length > 0) && genreIssues.some((i) => i.level === "block") && (
                 <span className="px-2 py-0.5 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-300">
