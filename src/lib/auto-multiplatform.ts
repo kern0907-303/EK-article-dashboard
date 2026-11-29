@@ -7,7 +7,7 @@
 // 只給伺服器端使用。
 
 import { callSeoOptimizer, callWebArticle } from "@/lib/ai-provider";
-import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs, prepareThreadsOutput, prepareThreadsSource, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, THREADS_MAX_CHARS } from "@/lib/social-drift";
+import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs, prepareThreadsSource, stripThreadsPlaceholderMarkers, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, THREADS_MAX_CHARS } from "@/lib/social-drift";
 import { checkText, inspectForPublish, resolveBrandContext } from "@/lib/brand-guardrail";
 import { stripDashes, stripMarkdown } from "@/lib/plain-text";
 import { buildFaqJsonLd, faqToPlainText } from "@/lib/seo-optimizer";
@@ -59,9 +59,7 @@ export function trimAtBoundary(text: string, max: number): string {
 }
 
 const clean = (text: string): string => applyMechanicalFixes(stripDashes(stripMarkdown(String(text || ""))).replace(/【[^】]*】/g, "").trim()).text;
-const cleanThreads = (text: string): string => applyMechanicalFixes(
-  prepareThreadsOutput(text).replace(/【[^】]*】/gu, (marker) => /(?:需補|保留區塊)/u.test(marker) ? marker : "").trim(),
-).text;
+const cleanThreads = (text: string): string => applyMechanicalFixes(stripThreadsPlaceholderMarkers(text)).text;
 
 const SYSTEM_DERIVE =
   "你是社群編輯。下面是一篇已定稿的 Facebook 貼文（繁體中文），請依本次輸出範圍改寫成 Threads、Instagram 說明文字和 Instagram 輪播圖卡文字；未要求的平台文字欄位留空。" +
@@ -87,8 +85,45 @@ export interface DerivedVersions {
   instagramError?: string;
 }
 
-export function shouldAdoptRetrySlides(threadsRetryAccepted: boolean, instagramAlreadyAccepted: boolean, retrySlideCount: number): boolean {
-  return threadsRetryAccepted && !instagramAlreadyAccepted && retrySlideCount >= 2;
+export function shouldAdoptRetrySlides(
+  threadsRetryAccepted: boolean,
+  instagramAlreadyAccepted: boolean,
+  retrySlideCount: number,
+  retrySlidesAreSafe = true,
+  existingSlidesAreSafe = true,
+): boolean {
+  return threadsRetryAccepted && retrySlideCount >= 2 && retrySlidesAreSafe
+    && (!instagramAlreadyAccepted || !existingSlidesAreSafe);
+}
+
+export function shouldAdoptInstagramRetrySlides(
+  threadsAlreadyAccepted: boolean,
+  retrySlideCount: number,
+  retrySlidesAreSafe = true,
+  existingSlidesAreSafe = true,
+): boolean {
+  return retrySlideCount >= 2 && retrySlidesAreSafe
+    && (!threadsAlreadyAccepted || !existingSlidesAreSafe);
+}
+
+export function platformsWithRedlineViolations(
+  source: DerivedVersions["source"],
+  threads: string[],
+  instagram: string[],
+  slides: string[] = [],
+  requested: { threads: boolean; instagram: boolean } = { threads: true, instagram: true },
+  failed: { threads: boolean; instagram: boolean } = { threads: false, instagram: false },
+): Array<"threads" | "instagram"> {
+  const hasRedlineTrigger = threads.length > 0 || instagram.length > 0 || slides.length > 0;
+  if (source !== "ai" || !hasRedlineTrigger) return [];
+  return [
+    ...(threads.length || failed.threads || (slides.length > 0 && requested.threads && !requested.instagram) ? ["threads" as const] : []),
+    ...(instagram.length || failed.instagram || (slides.length > 0 && requested.instagram) ? ["instagram" as const] : []),
+  ];
+}
+
+export function slideRedlineViolations(slides: string[], brandId: string): string[] {
+  return [...new Set(slides.flatMap((slide) => inspectForPublish(slide, brandId, "warm").blockingHits.map((hit) => hit.word)))];
 }
 
 export function derivedPlatformResult(derived: DerivedVersions, platform: "threads" | "instagram"): { content: string; error: string } {
@@ -98,6 +133,15 @@ export function derivedPlatformResult(derived: DerivedVersions, platform: "threa
   if (error) return { content: "", error };
   if (!content.trim()) return { content: "", error: `${platform === "threads" ? "Threads" : "IG"} 改寫沒有回傳內容` };
   return { content, error: "" };
+}
+
+export function shouldKeepOriginalTextWithRetrySlides(
+  originalTextIsSafe: boolean,
+  retryTextIsSafe: boolean,
+  retrySlideCount: number,
+  retrySlidesAreSafe: boolean,
+): boolean {
+  return originalTextIsSafe && !retryTextIsSafe && retrySlideCount >= 2 && retrySlidesAreSafe;
 }
 
 function parseDerived(raw: string): { threads: string; instagram: string; slides: string[] } | null {
@@ -514,10 +558,22 @@ export async function rewriteSocialPost(input: {
   if (current.error) throw new Error(`改寫沒有成功，不更新排程：${current.error}`);
   // 品牌紅線擋到就帶著被擋的詞換個說法再改寫一次
   const blocked = inspectForPublish(pick(), fullBrand, "warm").violatedWords;
-  if (blocked.length) {
-    const retried = await deriveVersions(master, blocked, [platform]);
+  const slideBlocked = platform === "instagram" ? slideRedlineViolations(derived.slides, fullBrand) : [];
+  if (blocked.length || slideBlocked.length) {
+    const retried = await deriveVersions(master, [...new Set([...blocked, ...slideBlocked])], [platform]);
     const retriedPlatform = derivedPlatformResult(retried, platform);
-    if (!retriedPlatform.error && inspectForPublish(retriedPlatform.content, fullBrand, "warm").passed) derived = retried;
+    const retryTextIsSafe = !retriedPlatform.error && inspectForPublish(retriedPlatform.content, fullBrand, "warm").passed;
+    if (platform === "instagram") {
+      const retrySlidesAreSafe = slideRedlineViolations(retried.slides, fullBrand).length === 0;
+      const retrySlidesUsable = retrySlidesAreSafe && retried.slides.length >= 2;
+      const originalTextIsSafe = !derived.instagramError && inspectForPublish(derived.instagram, fullBrand, "warm").passed;
+      if (retryTextIsSafe && retrySlidesUsable) derived = retried;
+      else if (slideBlocked.length && retrySlidesUsable && shouldKeepOriginalTextWithRetrySlides(originalTextIsSafe, retryTextIsSafe, retried.slides.length, retrySlidesAreSafe)) {
+        derived = { ...derived, slides: retried.slides };
+      }
+    } else if (blocked.length && retryTextIsSafe) {
+      derived = { ...derived, threads: retriedPlatform.content, threadsError: undefined };
+    }
   }
   // 改寫沒成功（含三次都和原文走樣）時，derived 是母稿的機械截斷，不可以寫進排程列
   const selected = derivedPlatformResult(derived, platform);
@@ -536,6 +592,9 @@ export async function rewriteSocialPost(input: {
   let imageUrls: string[] = [];
   let note = "";
   if (platform === "instagram") {
+    const slideRedlines = slideRedlineViolations(derived.slides, fullBrand);
+    // 品牌紅線不是渲染故障：不沿用舊圖配新說明，避免把疑似不合規或內容不一致的組合寫回排程。
+    if (slideRedlines.length) throw new Error(`圖卡品牌紅線未通過：${slideRedlines.slice(0, 5).join("、")}`);
     try {
       const slideBlocks = derived.slides.flatMap((slide) => gateBlockers(runQualityGate(slide, { platform: "slide" })));
       if (slideBlocks.length) throw new Error(`圖卡文字品管未通過：${gateMessage(slideBlocks)}`);
@@ -605,6 +664,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   };
 
   let derived: DerivedVersions | null = null;
+  let slideError = "";
   try {
     const requestedPlatforms = [
       ...(want("threads") ? ["threads" as const] : []),
@@ -612,37 +672,70 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
     ];
     derived = await deriveVersions(master, [], requestedPlatforms);
     // 品牌紅線擋到時，帶著被擋的詞請 AI 換個說法再改寫一次，不直接放棄這個平台
-    const fullBrandId = FULL_BRAND_IDS[brandShort];
-    const blockedWords = derived.source === "ai" ? [...new Set([
-      ...(want("instagram") ? inspectForPublish(derived.instagram, fullBrandId, "warm").violatedWords : []),
-      ...(want("threads") ? inspectForPublish(derived.threads, fullBrandId, "warm").violatedWords : []),
-    ])] : [];
-    if (blockedWords.length) {
-      const retried = await deriveVersions(master, blockedWords, requestedPlatforms);
+    const threadsBlockedWords = derived.source === "ai" && want("threads")
+      ? inspectForPublish(derived.threads, fullBrand, "warm").violatedWords
+      : [];
+    const instagramBlockedWords = derived.source === "ai" && want("instagram")
+      ? inspectForPublish(derived.instagram, fullBrand, "warm").violatedWords
+      : [];
+    const slideBlockedWords = derived.source === "ai"
+      ? slideRedlineViolations(derived.slides, fullBrand)
+      : [];
+    const blockedWords = [...new Set([...threadsBlockedWords, ...instagramBlockedWords, ...slideBlockedWords])];
+    const failedPlatforms = { threads: Boolean(derived.threadsError), instagram: Boolean(derived.instagramError) };
+    const retryPlatforms = platformsWithRedlineViolations(derived.source, threadsBlockedWords, instagramBlockedWords, slideBlockedWords, {
+        threads: want("threads"),
+        instagram: want("instagram"),
+      }, failedPlatforms);
+    if (retryPlatforms.length) {
+      const retried = await deriveVersions(master, blockedWords, retryPlatforms);
       if (retried.source === "ai") {
-        let threads = derived.source === "ai" ? derived.threads : "";
-        let instagram = derived.source === "ai" ? derived.instagram : "";
-        let slides = derived.source === "ai" ? derived.slides : [];
-        let threadsError = want("threads") ? (derived.source === "ai" ? derived.threadsError : derived.note) : undefined;
-        let instagramError = want("instagram") ? (derived.source === "ai" ? derived.instagramError : derived.note) : undefined;
-        if (want("threads") && (derived.source !== "ai" || derived.threadsError || inspectForPublish(threads, fullBrandId, "warm").violatedWords.length > 0)) {
+        let threads = derived.threads;
+        let instagram = derived.instagram;
+        const existingSlidesAreSafe = slideRedlineViolations(derived.slides, fullBrand).length === 0;
+        let slides = existingSlidesAreSafe ? derived.slides : [];
+        const retrySlidesAreSafe = slideRedlineViolations(retried.slides, fullBrand).length === 0;
+        const retrySlidesUsable = retrySlidesAreSafe && retried.slides.length >= 2;
+        let threadsError = derived.threadsError;
+        let instagramError = derived.instagramError;
+        const mergeError = (current: string | undefined, next: string) => [current, next].filter(Boolean).join("；");
+        if (slideBlockedWords.length && !retrySlidesUsable) {
+          slideError = retrySlidesAreSafe
+            ? "圖卡紅線重寫後張數不足"
+            : `圖卡紅線重寫未通過：${slideRedlineViolations(retried.slides, fullBrand).slice(0, 5).join("、") || "沒有產生安全圖卡"}`;
+          if (want("instagram")) instagramError = mergeError(instagramError, slideError);
+        }
+        if (retryPlatforms.includes("threads")) {
           const candidate = derivedPlatformResult(retried, "threads");
-          if (!candidate.error && inspectForPublish(candidate.content, fullBrandId, "warm").passed) {
+          if (!candidate.error && inspectForPublish(candidate.content, fullBrand, "warm").passed) {
             threads = candidate.content;
             threadsError = undefined;
-            const instagramAlreadyAccepted = want("instagram") && derived.source === "ai" && !derived.instagramError;
-            if (shouldAdoptRetrySlides(true, instagramAlreadyAccepted, retried.slides.length)) slides = retried.slides;
+            const instagramAlreadyAccepted = want("instagram") && !instagramBlockedWords.length && !derived.instagramError;
+            if (shouldAdoptRetrySlides(true, instagramAlreadyAccepted, retried.slides.length, retrySlidesAreSafe, existingSlidesAreSafe)) slides = retried.slides;
+          } else if (threadsBlockedWords.length || derived.threadsError) {
+            threadsError = [threadsError, candidate.error || "Threads 品牌紅線重寫未通過"].filter(Boolean).join("；");
           }
-          else if (!threads) threadsError = candidate.error || threadsError;
         }
-        if (want("instagram") && (derived.source !== "ai" || derived.instagramError || inspectForPublish(instagram, fullBrandId, "warm").violatedWords.length > 0)) {
+        if (retryPlatforms.includes("instagram")) {
           const candidate = derivedPlatformResult(retried, "instagram");
-          if (!candidate.error && inspectForPublish(candidate.content, fullBrandId, "warm").passed) {
-            instagram = candidate.content; slides = retried.slides; instagramError = undefined;
-          } else if (!instagram) instagramError = candidate.error || instagramError;
+          const candidateIsSafe = !candidate.error && inspectForPublish(candidate.content, fullBrand, "warm").passed;
+          if (candidateIsSafe && (!slideBlockedWords.length || retrySlidesUsable)) {
+            instagram = candidate.content;
+            instagramError = undefined;
+            if (retrySlidesUsable) slides = retried.slides;
+          } else if (slideBlockedWords.length && retrySlidesUsable && !instagramBlockedWords.length && !derived.instagramError) {
+            // 圖卡原本踩紅線、原說明文字合格時，安全的新圖卡可配原說明文字；重試文字未過就保留原稿。
+            instagram = derived.instagram;
+            instagramError = undefined;
+            slides = retried.slides;
+          } else if (slideBlockedWords.length && !retrySlidesUsable) {
+            instagramError = mergeError(instagramError, candidate.error || slideError);
+          } else if (instagramBlockedWords.length || derived.instagramError) {
+            instagramError = mergeError(instagramError, candidate.error || "IG 品牌紅線重寫未通過");
+          }
         }
         if (threads || instagram) {
-          const failures = [threadsError ? `Threads 未排程：${threadsError}` : "", instagramError ? `IG 未排程：${instagramError}` : ""].filter(Boolean);
+          const failures = [threadsError ? `Threads 未排程：${threadsError}` : "", instagramError ? `IG 未排程：${instagramError}` : "", slideError && !want("instagram") ? slideError : ""].filter(Boolean);
           derived = { threads, instagram, slides, source: "ai", note: failures.join("；"), ...(threadsError ? { threadsError } : {}), ...(instagramError ? { instagramError } : {}) };
         }
       }
@@ -669,6 +762,8 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   let imageUrls: string[] = [];
   let imageError = "";
   try {
+    const slideRedlines = slideRedlineViolations(derived.slides, fullBrand);
+    if (slideRedlines.length) throw new Error(`圖卡品牌紅線未通過：${slideRedlines.slice(0, 5).join("、")}`);
     const slideBlocks = derived.slides.flatMap((slide) => gateBlockers(runQualityGate(slide, { platform: "slide" })));
     if (slideBlocks.length) throw new Error(`圖卡文字品管未通過：${gateMessage(slideBlocks)}`);
     imageUrls = await renderSlideUrls(brandShort, derived.slides);

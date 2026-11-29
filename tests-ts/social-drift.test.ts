@@ -1,7 +1,7 @@
 // 社群改寫走樣：把長文改寫成 Threads 與 IG 版本時，不得加入原文沒有的行動呼籲與禁用字，不得刪掉關鍵段落。
 // 2026-11-27 艾伯林牙齒那篇的兩個改寫就是這樣走樣的，這裡用當天的原文與系統改寫實際比對。
 import assert from "node:assert/strict";
-import { checkSocialDrift, driftFeedback, fitKeepingKeys, hasExactThreadsPassage, keyParagraphs, prepareThreadsOutput, prepareThreadsSource, retention, shouldAcceptThreadsRetry, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, threadsRequiredPassagesFailure, ThreadsAdaptationLimitError, THREADS_MAX_CHARS, THREADS_PLATFORM_MAX_CHARS, type DriftIssue } from "../src/lib/social-drift";
+import { checkSocialDrift, driftFeedback, fitKeepingKeys, hasExactThreadsPassage, keyParagraphs, prepareThreadsOutput, prepareThreadsSource, retention, shouldAcceptThreadsRetry, stripThreadsPlaceholderMarkers, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, threadsRequiredPassagesFailure, ThreadsAdaptationLimitError, THREADS_MAX_CHARS, THREADS_PLATFORM_MAX_CHARS, type DriftIssue } from "../src/lib/social-drift";
 import { stripDashes, stripMarkdown } from "../src/lib/plain-text";
 
 assert.equal(threadsRequiredMinimumLength(["甲乙丙", "丙丁戊"]), 5, "相鄰必留句重疊時只計一次重疊文字，不以可選段落空白誤擋");
@@ -18,7 +18,20 @@ assert.ok(!shouldAcceptThreadsRetry("原版", "短版", [], wordIssue, "compress
 assert.equal(THREADS_PLATFORM_MAX_CHARS, 500, "人工發佈上限維持平台 500 字限制");
 assert.equal(prepareThreadsSource("## 開場**原句**\n\n收尾句。"), prepareThreadsSource("開場原句\n\n收尾句。"), "流水線與看板改寫用相同清理規則抽必留句");
 assert.equal(prepareThreadsOutput("【需補：資料】\n\n【保留區塊1】"), "【需補：資料】\n\n【保留區塊1】", "輸出須保留工作標記交由既有品管阻擋");
+assert.equal(stripThreadsPlaceholderMarkers("正文【保留區塊1】\n【待確認：資料】\n【需補：素材】"), "正文\n【待確認：資料】\n【需補：素材】", "排程前移除圖表佔位符，但保留所有品管會擋下的標記");
+assert.equal(stripThreadsPlaceholderMarkers("請看下圖：\n\n【保留區塊1】"), "", "移除圖卡佔位符時一併移除懸空的看圖引導句");
 assert.equal(prepareThreadsSource("【需補：資料】\n\n【保留區塊1】"), "", "工作標記不當成母稿必留文章句");
+assert.equal(stripThreadsPlaceholderMarkers("數據如下圖：【保留區塊1】"), "", "看圖佔位符所在的整句都要移除，不可留下句子碎片");
+assert.equal(stripThreadsPlaceholderMarkers("正文【需補：素材】"), "正文【需補：素材】", "品質閘門認得的需補標記要留下來讓閘門擋下");
+assert.equal(stripThreadsPlaceholderMarkers(`正文【${"甲".repeat(31)}需補：素材】`), "正文", "超出品質閘門 30 字範圍的文字不可被當成有效需補標記保留");
+assert.equal(stripThreadsPlaceholderMarkers("第一句。第二句。\n第三句。"), "第一句。第二句。\n第三句。", "沒有看圖佔位符時不重排原有句子與換行");
+assert.equal(stripThreadsPlaceholderMarkers("正文\n\n【保留區塊1】\n\n\n下一段"), "正文\n\n下一段", "清除非視覺佔位符後將多餘空行收斂為一個空行");
+assert.equal(stripThreadsPlaceholderMarkers("請看下圖：\n\n中間說明。\n\n【保留區塊1】"), "中間說明。", "佔位符不相鄰時也清除純看圖指引");
+assert.equal(stripThreadsPlaceholderMarkers("數據如下圖：\n\n【保留區塊1】"), "", "佔位符前含普通引導文字時整句也要移除");
+assert.equal(stripThreadsPlaceholderMarkers("如下圖【需補：圖表來源】顯示睡眠下降。"), "如下圖【需補：圖表來源】顯示睡眠下降。", "有實質內容的句子保留原句與需補標記，交由原品質閘門擋下");
+assert.equal(stripThreadsPlaceholderMarkers("請看下圖：【需補：圖表來源】"), "請看下圖：【需補：圖表來源】", "純看圖句中的需補標記仍保留給品管擋下");
+assert.equal(stripThreadsPlaceholderMarkers("如下圖所示。\n\n【保留區塊1】"), "", "移除佔位符時一併清除只剩所示的懸空看圖句");
+assert.equal(stripThreadsPlaceholderMarkers("請看下圖，你也可以重新開始。\n\n【保留區塊1】"), "請看下圖，你也可以重新開始。", "含實質收尾內容的視覺提示不得整句刪除");
 const hashtagSource = prepareThreadsSource("開場原句。\n\n這幾天留意一下。\n\n真正的收尾句。\n#情緒覺察 #平衡空間");
 assert.ok(!hashtagSource.includes("#"), "來源母稿結尾的 hashtag 行不是 Threads 必留內文");
 assert.equal(threadsRequiredPassages(hashtagSource).at(-1), "真正的收尾句。", "結尾標籤行不能取代真正的收尾句");
@@ -250,6 +263,8 @@ assert.ok(checkSocialDrift(ORIGINAL, ORIGINAL, "threads").some((issue) => issue.
 
   const prefixedPointer = "文中引用的觀點，出自《示例書》。\n\n開場原句在這裡。\n\n中間內容。\n\n這幾天留意身邊的變化。\n\n結尾原句。\n\n想看完整版，連結在留言區第一則。\n#主題標籤";
   assert.deepEqual(threadsRequiredPassages(prefixedPointer), ["開場原句在這裡。", "這幾天留意身邊的變化。", "結尾原句。"], "帶引導文字的純連結指路與標籤不能取代收尾句");
+  assert.deepEqual(threadsRequiredPassages("開場原句。\n\n這幾天留意生活細節。\n\n請看下圖："), ["開場原句。", "這幾天留意生活細節。"], "來源末尾單獨的看圖指引不是必留收尾");
+  assert.deepEqual(threadsRequiredPassages("開場原句。\n\n這幾天留意生活細節。\n\n請看下圖，你也可以重新開始。"), ["開場原句。", "這幾天留意生活細節。", "請看下圖，你也可以重新開始。"], "帶有實質收尾內容的句子不因出現看圖字樣而被排除");
   const urlFooter = "開場原句。\n\n中間內容。\n\n這幾天留意生活細節。\n\n收尾原句。\n\n延伸閱讀：https://example.com/article?source=fb";
   assert.deepEqual(threadsRequiredPassages(urlFooter), ["開場原句。", "這幾天留意生活細節。", "收尾原句。"], "網址內的句點與問號不可把網址切成假收尾");
 
@@ -300,6 +315,20 @@ assert.ok(retention("很多時候不是沒有提醒", "很多時候不是沒有�
   assert.ok(notTruncated.length > THREADS_MAX_CHARS, "必留首段本身超限時保留完整原句，不以尾端截斷假裝通過");
   assert.ok(notTruncated.endsWith("收尾金句完整保留。"), "必留收尾不能被壓縮函式切掉");
   assert.ok(checkSocialDrift(noBlankLines, "開場句完整保留。\n這幾天留意生活裡的小變化。\n收尾金句完整保留。", "threads").some((issue) => issue.kind === "dropped"));
+}
+
+// 模型依允許的斷行把必留開場拆成兩段時，壓縮也必須保留兩段原句片段。
+{
+  const splitOpening = fitKeepingKeys("開場句必須保留\n\n原句不能拆改\n\n可刪除的中段\n\n收尾原句", 8, ["開場句必須保留原句不能拆改", "收尾原句"]);
+  assert.ok(splitOpening.includes("開場句必須保留") && splitOpening.includes("原句不能拆改"), splitOpening);
+  assert.ok(splitOpening.endsWith("收尾原句"), "分段壓縮後收尾仍須完整");
+  const prefixedSplitAction = fitKeepingKeys(`開場原句\n\n行動前綴：這幾天留意生活裡\n\n的變化並且照原句保留\n\n${"中間可以刪除。".repeat(100)}\n\n收尾原句`, 30, ["開場原句", "這幾天留意生活裡的變化並且照原句保留", "收尾原句"]);
+  assert.ok(prefixedSplitAction.includes("行動前綴：這幾天留意生活裡") && prefixedSplitAction.includes("的變化並且照原句保留"), "必留句從段落中途開始並跨段時，即使需要超限 fail closed 也不能刪掉前半或後半");
+  assert.ok(prefixedSplitAction.endsWith("收尾原句") && prefixedSplitAction.length > 30, "必留句加上開場收尾仍超限時回傳完整內容，不能刪必留段落");
+  const shortFragment = fitKeepingKeys("開場原句\n\n留意\n\n這段中間內容可以刪除\n\n這幾天留意生活細節\n\n收尾原句", 24, ["開場原句", "這幾天留意生活細節", "收尾原句"]);
+  assert.ok(!shortFragment.split("\n\n").includes("留意"), "只碰巧是必留句片段的短中段仍可移除");
+  const adjacentFragment = fitKeepingKeys("開場原句\n\n留意\n\n這幾天留意生活細節\n\n收尾原句", 20, ["開場原句", "這幾天留意生活細節", "收尾原句"]);
+  assert.ok(!adjacentFragment.split("\n\n").includes("留意"), "緊鄰必留句之前的短片語不可因合併後命中而被誤標為必留");
 }
 
 console.log("social drift tests passed");

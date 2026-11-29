@@ -1,12 +1,32 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { derivedPlatformResult, deriveVersions, isMultiplatformEnabled, linkArticleToFacebookQueue, platformTimes, shouldAdoptRetrySlides, summarize, THREADS_MAX, trimAtBoundary } from "../src/lib/auto-multiplatform";
+import { derivedPlatformResult, deriveVersions, isMultiplatformEnabled, linkArticleToFacebookQueue, platformsWithRedlineViolations, platformTimes, shouldAdoptInstagramRetrySlides, shouldAdoptRetrySlides, shouldKeepOriginalTextWithRetrySlides, slideRedlineViolations, summarize, THREADS_MAX, trimAtBoundary } from "../src/lib/auto-multiplatform";
 
 async function main() {
 
   assert.equal(shouldAdoptRetrySlides(true, false, 2), true, "Threads 通過且 IG 尚未接受時採用新輪播");
   assert.equal(shouldAdoptRetrySlides(true, true, 2), false, "IG 已通過時 Threads 重試不可覆寫它的輪播");
   assert.equal(shouldAdoptRetrySlides(true, false, 1), false, "少於兩張的 Threads 重試輪播不可採用");
+  assert.equal(shouldAdoptRetrySlides(true, true, 3, true, false), true, "原輪播有紅線時以安全重試輪播替換，即使 IG 文字已通過");
+  assert.equal(shouldAdoptRetrySlides(true, false, 3, false, true), false, "重試輪播有紅線時不可採用");
+  assert.deepEqual(platformsWithRedlineViolations("ai", ["禁詞"], []), ["threads"], "只有 Threads 命中紅線時只重寫 Threads");
+  assert.deepEqual(platformsWithRedlineViolations("ai", [], ["禁詞"]), ["instagram"], "只有 IG 命中紅線時只重寫 IG");
+  assert.deepEqual(platformsWithRedlineViolations("ai", ["禁詞"], ["另一禁詞"]), ["threads", "instagram"]);
+  assert.deepEqual(platformsWithRedlineViolations("ai", [], [], ["禁詞"], { threads: false, instagram: true }), ["instagram"], "只有輪播圖卡命中時重寫 IG 圖卡版本");
+  assert.deepEqual(platformsWithRedlineViolations("ai", [], [], ["禁詞"], { threads: true, instagram: true }), ["instagram"], "Threads 與 IG 都要做時，圖卡紅線只重寫 IG 一次即可取得共用輪播");
+  assert.deepEqual(platformsWithRedlineViolations("ai", [], [], ["禁詞"], { threads: true, instagram: false }), ["threads"], "只補 Threads 時圖卡命中要重寫 Threads 的圖卡來源");
+  assert.deepEqual(platformsWithRedlineViolations("ai", [], [], [], { threads: true, instagram: true }, { threads: true, instagram: false }), [], "只有改寫失敗、沒有紅線時不可增加一輪重複模型呼叫");
+  assert.deepEqual(platformsWithRedlineViolations("ai", [], ["禁詞"], [], { threads: true, instagram: true }, { threads: true, instagram: false }), ["threads", "instagram"], "另一平台命中紅線時，原本失敗的平台仍保留重試機會");
+  assert.deepEqual(platformsWithRedlineViolations("fallback", ["禁詞"], ["禁詞"]), [], "機械備援不可觸發紅線重寫模型呼叫");
+  assert.equal(shouldAdoptInstagramRetrySlides(true, 3), false, "IG 重寫不得覆蓋已通過 Threads 的圖卡");
+  assert.equal(shouldAdoptInstagramRetrySlides(false, 2), true, "Threads 未通過時可採用 IG 重試圖卡");
+  assert.equal(shouldAdoptInstagramRetrySlides(false, 1), false, "IG 重試圖卡不足兩張時不採用");
+  assert.equal(shouldAdoptInstagramRetrySlides(true, 3, true, false), true, "原輪播有紅線時以安全 IG 重試輪播替換");
+  assert.equal(shouldAdoptInstagramRetrySlides(false, 3, false, true), false, "不能採用含品牌紅線的 IG 重試輪播");
+  assert.equal(shouldKeepOriginalTextWithRetrySlides(true, false, 2, true), true, "只有圖卡踩紅線時保留合格的原說明文字並採安全重試圖卡");
+  assert.equal(shouldKeepOriginalTextWithRetrySlides(false, false, 2, true), false, "原說明文字踩紅線時不可用它搭配重試圖卡");
+  assert.deepEqual(slideRedlineViolations(["一般管理觀點"], "brand_b_nas"), []);
+  assert.ok(slideRedlineViolations(["這能根治失眠"], "brand_b_nas").includes("根治"), "圖卡文字必須沿用發布品牌紅線檢查");
 
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.OPENAI_API_KEY;
@@ -111,7 +131,8 @@ async function main() {
   assert.ok(!multiSource.includes('if (slides.length >= 2) bestSlides = slides'), "失敗重試不可覆寫先前成功平台對應的輪播圖卡");
   assert.ok(multiSource.includes("if (needThreads && !threadsError && !bestSlides.length && slides.length >= 2)"), "Threads 通過且尚無圖卡時才可採用該次輪播");
   assert.ok(multiSource.includes("threadsRequiredMinimumLength(threadsKeep)"), "必留內容超限要在呼叫模型前檢查");
-  assert.ok(multiSource.includes('derived.source === "ai" ? [...new Set(['), "機械備援內容不可再觸發品牌禁字重寫模型呼叫");
+  assert.ok(multiSource.includes("slideRedlineViolations(derived.slides, fullBrand)"), "圖卡渲染前也要執行品牌發布紅線檢查");
+  assert.ok(multiSource.includes('derived.source === "ai" && want("threads")'), "機械備援不得進入品牌紅線重寫分支");
 
   const mixedFailure = summarize({
     derived: { source: "ai", note: "Threads 未排程：必留句缺失；IG 未排程：輪播張數不足" },

@@ -39,6 +39,28 @@ export function prepareThreadsOutput(input: string): string {
   return stripDashes(stripMarkdown(String(input || ""))).trim();
 }
 
+const THREADS_VISUAL_CUE = /(?:請)?(?:看下圖|見下圖|參考下圖|如下圖|看圖表|對照圖表)/u;
+const THREADS_PLACEHOLDER = /【[^】]{0,30}(?:需補|待補|待確認|請補|補上|填入|範例|示例|XX)[^】]{0,30}】/iu;
+const THREADS_PLACEHOLDER_MARKER = /【[^】]*】/gu;
+const THREADS_PLACEHOLDER_MARKER_TEST = /【[^】]*】/u;
+
+/** Threads 不得把視覺佔位符帶到排程；【需補】保留給既有品管明確擋下。 */
+export function stripThreadsPlaceholderMarkers(input: string): string {
+  const prepared = prepareThreadsOutput(input);
+  const cleanMarkers = (text: string) => text.replace(THREADS_PLACEHOLDER_MARKER, (marker) => THREADS_PLACEHOLDER.test(marker) ? marker : "");
+  // 文章沒有「看圖提示＋佔位符」時只移除佔位標記，原樣保留原有換行、空格與標點。
+  if (!THREADS_VISUAL_CUE.test(prepared) || !THREADS_PLACEHOLDER_MARKER_TEST.test(prepared)) {
+    return cleanMarkers(prepared).replace(/\n{3,}/gu, "\n\n").trim();
+  }
+  // 逐行移除佔位符與純指路句，保留其餘原始分段；非相鄰的「請看下圖」也不能懸空。
+  return cleanMarkers(prepared)
+    .split("\n")
+    .map((line) => line.split(/(?<=[。！？!?；])/u).filter((sentence) => !isThreadsVisualPointerSentence(sentence)).join(""))
+    .join("\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
 /** 母稿清理規則：抽必留句時不把未處理標記當成文章內容。 */
 export function prepareThreadsSource(input: string): string {
   return prepareThreadsOutput(stripTrailingHashtags(String(input || ""))).replace(/【[^】]*】/g, "").trim();
@@ -141,6 +163,16 @@ function sentencesOf(text: string): string[] {
 }
 
 const isCitationAttribution = (sentence: string): boolean => /^文中引用的觀點，出自/u.test(sentence.trim());
+const isThreadsVisualPointerSentence = (sentence: string): boolean => {
+  if (!THREADS_VISUAL_CUE.test(sentence)) return false;
+  // 【需補】類標記必須保留交由既有品管攔截，不可被當成純看圖指路一起刪除。
+  if (THREADS_PLACEHOLDER.test(sentence)) return false;
+  const withoutCueOrMarker = sentence
+    .replace(THREADS_VISUAL_CUE, "")
+    .replace(/【[^】]*】/gu, "")
+    .replace(/[\s：:，,。！？!?；;、]/gu, "");
+  return /^(?:數據|圖表|圖片|示意圖|內容|資料|結果|如上|如下|所示)?$/u.test(withoutCueOrMarker);
+};
 export const stripTrailingHashtags = (text: string): string => {
   const value = String(text || "").trim();
   const originalLines = value.split("\n");
@@ -161,6 +193,7 @@ const isThreadsPointerSentence = (sentence: string): boolean => {
   const text = stripTrailingHashtags(sentence);
   if (!text || isCitationAttribution(text)) return true;
   if (/^#[\p{L}\p{N}_\s]+$/u.test(text)) return true;
+  if (isThreadsVisualPointerSentence(text)) return true;
   // 外部網址本身是指路內容，不可成為 Threads 必留收尾句；句子切分會保護網址內的標點。
   if (/https?:\/\//iu.test(text)) return true;
   // 排除留言區第一則的純指路句，即使前面有「想看完整版」等引導；逐句判斷可保留同段收尾。
@@ -317,10 +350,32 @@ export function fitKeepingKeys(text: string, max: number, keys: string[]): strin
   if (clean.length <= max) return clean;
   const paras = clean.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   const normalizeWhitespace = (value: string) => value.replace(/\s+/gu, "");
-  const isKey = (p: string) => keys.some((k) => normalizeWhitespace(p).includes(normalizeWhitespace(k)));
+  const required = keys.map(normalizeWhitespace).filter(Boolean);
+  const keyParagraphs = new Set<number>();
+  // 模型可以把一句必留內容拆成多段；只有連續段落合起來確實含有完整原句時，才保留這組段落。
+  for (const passage of required) {
+    for (let start = 0; start < paras.length; start += 1) {
+      let combined = "";
+      const firstParagraph = normalizeWhitespace(paras[start]);
+      for (let end = start; end < paras.length; end += 1) {
+        combined += normalizeWhitespace(paras[end]);
+        const passageStart = combined.indexOf(passage);
+        // 不可因「留意」這類片語碰巧出現在必留句前，就把該中段誤標成必留段。
+        if (passageStart >= 0 && passageStart < firstParagraph.length) {
+          for (let index = start; index <= end; index += 1) keyParagraphs.add(index);
+          break;
+        }
+        let canContinue = false;
+        for (let size = Math.min(combined.length, passage.length); size > 0; size -= 1) {
+          if (passage.startsWith(combined.slice(-size))) { canContinue = true; break; }
+        }
+        if (!canContinue) break;
+      }
+    }
+  }
   const kept = [...paras];
   for (let i = kept.length - 1; i >= 1 && kept.join("\n\n").length > max; i -= 1) {
-    if (!isKey(kept[i])) kept.splice(i, 1);
+    if (!keyParagraphs.has(i)) kept.splice(i, 1);
   }
   return kept.join("\n\n");
 }
