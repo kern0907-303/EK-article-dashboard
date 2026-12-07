@@ -11,7 +11,7 @@
 // 否則兩邊會無限互打，把 AI 額度燒光。
 
 import { pipelineDb } from "@/lib/auto-pipeline-server";
-import { isMultiplatformEnabled, runMultiplatform } from "@/lib/auto-multiplatform";
+import { isInstagramEnabled, isMultiplatformEnabled, runMultiplatform } from "@/lib/auto-multiplatform";
 import { readFunnelFromPrompt } from "@/data/brands/conversion";
 
 export type RedoPlatform = "instagram" | "threads";
@@ -103,7 +103,7 @@ export async function runAutoRedo(env: { url: string; key: string }): Promise<Re
       `job_id=eq.${encodeURIComponent(jobId)}&select=platform,status,error`
     );
     const previous = job.social_results && typeof job.social_results === "object" ? job.social_results : {};
-    const platforms = planRedo(rows, previous.auto_redo);
+    const platforms = planRedo(rows, previous.auto_redo).filter((platform) => platform !== "instagram" || isInstagramEnabled());
     if (!platforms.length) continue;
 
     const queueRows = await pipelineDb<any[]>(

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { derivedPlatformResult, deriveVersions, isMultiplatformEnabled, linkArticleToFacebookQueue, platformsWithRedlineViolations, platformTimes, shouldAdoptInstagramRetrySlides, shouldAdoptRetrySlides, shouldKeepOriginalTextWithRetrySlides, slideRedlineViolations, summarize, THREADS_MAX, trimAtBoundary } from "../src/lib/auto-multiplatform";
+import { derivedPlatformResult, deriveVersions, isInstagramEnabled, isMultiplatformEnabled, linkArticleToFacebookQueue, platformsWithRedlineViolations, platformTimes, shouldAdoptInstagramRetrySlides, shouldAdoptRetrySlides, shouldKeepOriginalTextWithRetrySlides, slideRedlineViolations, summarize, THREADS_MAX, trimAtBoundary } from "../src/lib/auto-multiplatform";
 
 async function main() {
 
@@ -37,6 +37,13 @@ async function main() {
   process.env.AUTO_MULTIPLATFORM_ENABLED = "true";
   assert.equal(isMultiplatformEnabled(), true);
 
+  delete process.env.AUTO_IG_ENABLED;
+  assert.equal(isInstagramEnabled(), true, "未設定 IG 開關時維持既有行為");
+  process.env.AUTO_IG_ENABLED = "false";
+  assert.equal(isInstagramEnabled(), false);
+  process.env.AUTO_IG_ENABLED = "true";
+  assert.equal(isInstagramEnabled(), true);
+
   // 時間錯開：預設 IG +2 小時、Threads +10 小時
   const fb = "2026-10-20T02:10:00.000Z";
   delete process.env.AUTO_IG_OFFSET_MIN;
@@ -66,6 +73,12 @@ async function main() {
   assert.ok(derived.note.includes("停止排程"));
   assert.ok(derived.note.includes("機械式"));
 
+  process.env.AUTO_IG_ENABLED = "false";
+  const noIg = await deriveVersions(master, [], ["threads"]);
+  assert.equal(noIg.instagram, "", "只要求 Threads 時不產生 IG 說明稿");
+  assert.deepEqual(noIg.slides, [], "IG 關閉時只要求 Threads 不產生 IG 輪播圖卡");
+  process.env.AUTO_IG_ENABLED = "true";
+
   const impossibleThreads = await deriveVersions(
     `開場原句${"中".repeat(THREADS_MAX + 10)}。\n\n這幾天留意一下。\n\n收尾原句。`,
     [],
@@ -93,6 +106,9 @@ async function main() {
   assert.equal(summarize({ derived: { source: "ai", note: "" }, instagram: ok, threads: ok, website: ok }).problems.length, 0);
   const partial = summarize({ derived: { source: "ai", note: "" }, instagram: { ok: false, error: "圖卡失敗" }, threads: ok, website: ok });
   assert.ok(partial.step.includes("IG失敗") && partial.problems.some((p) => p.includes("圖卡失敗")));
+  const skipped = summarize({ derived: { source: "ai", note: "" }, instagram: { ok: false, skipped: true }, threads: ok, website: ok });
+  assert.ok(skipped.step.includes("IG已依設定略過"));
+  assert.equal(skipped.problems.length, 0);
   const noDuplicate = summarize({ derived: { source: "ai", note: "Threads 未排程：必留句缺失" }, instagram: ok, threads: { ok: false, error: "必留句缺失" }, website: ok });
   assert.equal(noDuplicate.problems.filter((p) => p.includes("必留句缺失")).length, 1, "衍生摘要與平台錯誤不可重複顯示同一原因");
   const wrappedFailure = summarize({
@@ -122,6 +138,10 @@ async function main() {
   assert.equal(semicolonDuplicate.problems.filter((p) => p.includes("Threads 超過 480 字")).length, 1, "錯誤含分號時摘要仍不可重複");
 
   const multiSource = readFileSync(new URL("../src/lib/auto-multiplatform.ts", import.meta.url), "utf8");
+  const redoSource = readFileSync(new URL("../src/lib/auto-redo.ts", import.meta.url), "utf8");
+  assert.ok(multiSource.includes('(platform !== "instagram" || isInstagramEnabled())'), "IG 關閉時流水線不會要求 IG 平台");
+  assert.ok(multiSource.includes('if (want("instagram") || (want("threads") && isInstagramEnabled()))'), "IG 關閉且只發 Threads 時不產生或渲染輪播圖卡");
+  assert.ok(redoSource.includes('.filter((platform) => platform !== "instagram" || isInstagramEnabled())'), "IG 關閉後自動補稿不會重新產生 IG");
   assert.ok(multiSource.includes("const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)))"), "尾端 hashtag 必須在 Markdown 清理前移除，避免標籤詞被當成收尾句");
   assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: master })'), "CTA、禁用字與 hashtag 比對要保留原始母稿基準");
   assert.ok(multiSource.includes("const threadsFull = cleanThreads(parsed.threads)"), "Threads 輸出清理須保留未處理工作標記供既有品管阻擋");

@@ -34,6 +34,11 @@ export function isMultiplatformEnabled(): boolean {
   return process.env.AUTO_MULTIPLATFORM_ENABLED === "true";
 }
 
+/** 預設維持既有行為；Render 設 AUTO_IG_ENABLED=false 時停用自動 IG 衍生與排程。 */
+export function isInstagramEnabled(): boolean {
+  return String(process.env.AUTO_IG_ENABLED || "").trim().toLowerCase() !== "false";
+}
+
 function offsetMs(envName: string, fallbackMinutes: number): number {
   const parsed = Number.parseInt(process.env[envName] || "", 10);
   const minutes = Number.isFinite(parsed) && parsed >= 0 && parsed <= 24 * 60 ? parsed : fallbackMinutes;
@@ -62,7 +67,7 @@ const clean = (text: string): string => applyMechanicalFixes(stripDashes(stripMa
 const cleanThreads = (text: string): string => applyMechanicalFixes(stripThreadsPlaceholderMarkers(text)).text;
 
 const SYSTEM_DERIVE =
-  "你是社群編輯。下面是一篇已定稿的 Facebook 貼文（繁體中文），請依本次輸出範圍改寫成 Threads、Instagram 說明文字和 Instagram 輪播圖卡文字；未要求的平台文字欄位留空。" +
+  "你是社群編輯。下面是一篇已定稿的 Facebook 貼文（繁體中文），請依本次輸出範圍改寫；未要求的平台不得產生文字或圖卡，對應欄位留空。" +
   "原則：三個版本必須和原文是同一個觀點、同一組事實，只改格式與長度，不可新增原文沒有的觀點、數字、案例或承諾，不可改變原文立場。" +
   `Threads 版：單則總長 ${THREADS_MAX_CHARS} 字以內，建議 400 到 460 字，口語，一口氣讀完。開場第一段、「這幾天留意」句與收尾句必須照提示詞原句保留；只濃縮中間段落，超過 ${THREADS_MAX_CHARS} 字時繼續縮短中間內容，不可截斷或改寫結尾。` +
   "Instagram 說明版：約 900 到 1500 字，第一行是鉤子（會被截斷預覽，要在前面就吸引人），段落短，保留原文的故事與論點。" +
@@ -144,7 +149,7 @@ export function shouldKeepOriginalTextWithRetrySlides(
   return originalTextIsSafe && !retryTextIsSafe && retrySlideCount >= 2 && retrySlidesAreSafe;
 }
 
-function parseDerived(raw: string): { threads: string; instagram: string; slides: string[] } | null {
+function parseDerived(raw: string, includeInstagram: boolean, includeSlides: boolean): { threads: string; instagram: string; slides: string[] } | null {
   // 用共用的寬鬆解析，不要自己切括號。
   // 模型常見的回法是包一層 ```json 或在 JSON 後面多寫一句說明，
   // 原本的 indexOf/lastIndexOf 加 JSON.parse 一碰到就整個失敗，
@@ -155,8 +160,14 @@ function parseDerived(raw: string): { threads: string; instagram: string; slides
   } catch {
     return null;
   }
-  if (typeof json.threads !== "string" || typeof json.instagram !== "string" || !Array.isArray(json.slides)) return null;
-  return { threads: json.threads, instagram: json.instagram, slides: json.slides.map(String) };
+  if (typeof json.threads !== "string") return null;
+  if (includeInstagram && typeof json.instagram !== "string") return null;
+  if (includeSlides && !Array.isArray(json.slides)) return null;
+  return {
+    threads: json.threads,
+    instagram: includeInstagram ? String(json.instagram) : "",
+    slides: includeSlides ? (json.slides as unknown[]).map(String) : [],
+  };
 }
 
 /** 從母稿改寫 Threads、IG 與輪播文字；改寫未通過時不排程失敗平台。 */
@@ -167,6 +178,7 @@ export async function deriveVersions(
 ): Promise<DerivedVersions> {
   const wantsThreads = requestedPlatforms.includes("threads");
   const wantsInstagram = requestedPlatforms.includes("instagram");
+  const wantsSlides = wantsInstagram || (wantsThreads && isInstagramEnabled());
   let lastError = "";
   let bestThreads = "";
   let bestInstagram = "";
@@ -198,7 +210,7 @@ export async function deriveVersions(
     try {
       const needThreads = wantsThreads && !bestThreads && !threadsPreflightError;
       const needInstagram = wantsInstagram && !bestInstagram;
-      const note = (avoidWords.length ? `\n\n【修改要求，不是原文】上一版出現了不可使用的詞：${avoidWords.slice(0, 8).join("、")}。三個版本都不可出現這些詞，也不可用同義的說法硬帶過，請換個角度表達同一個意思。` : "") + (driftNote ? `\n\n${driftNote}` : "");
+      const note = (avoidWords.length ? `\n\n【修改要求，不是原文】上一版出現了不可使用的詞：${avoidWords.slice(0, 8).join("、")}。本次要求的版本都不可出現這些詞，也不可用同義的說法硬帶過，請換個角度表達同一個意思。` : "") + (driftNote ? `\n\n${driftNote}` : "");
       // 2026-10-31：這裡原本給 3000，OpenAI 與 Gemini 都回報被輸出上限切斷，
       // 半截的 JSON 解析必定失敗，於是退回機械式截斷，IG 直接貼了整篇 FB 原文。
       // 規格要求的輸出是 Threads 最多 480 字、IG 900 到 1500 字、輪播 5 到 7 張各 40 字，
@@ -211,10 +223,12 @@ export async function deriveVersions(
       const outputScope = needThreads && needInstagram
         ? "本次需要 Threads 與 Instagram 說明文字，並需要輪播圖卡。"
         : needThreads
-          ? "本次只需要 Threads 文字與可供 Threads 使用的輪播圖卡；instagram 欄位請回傳空字串。"
+          ? wantsSlides
+            ? "本次只需要 Threads 文字與可供 Threads 使用的輪播圖卡；不要產生 Instagram 說明文字，instagram 欄位請回傳空字串。"
+            : "本次只需要 Threads 文字；不要產生 Instagram 說明文字或輪播圖卡，instagram 欄位請回傳空字串、slides 回傳空陣列。"
           : "本次只需要 Instagram 說明文字與輪播圖卡；threads 欄位請回傳空字串。";
-      const raw = await completeText(`${SYSTEM_DERIVE}\n\n【本次輸出範圍】${outputScope}`, master.slice(0, 6000) + keepNote + note, 8000);
-      const parsed = parseDerived(raw);
+      const raw = await completeText(`${SYSTEM_DERIVE}\n\n【本次輸出範圍】${outputScope}`, master.slice(0, 6000) + keepNote + note, wantsInstagram || wantsSlides ? 8000 : 1800);
+      const parsed = parseDerived(raw, needInstagram, wantsSlides);
       if (!parsed) {
         // 2026-11-02：又出現一次「格式無法解析」，但失敗當下沒有留下模型究竟回了什麼，
         // 只剩這一句話，無從查起。把回傳的開頭記下來並帶進通知，下次直接看得出來是
@@ -228,7 +242,7 @@ export async function deriveVersions(
       // 只從非必留的中段移除段落；若必留內容仍超過 480 字，保留完整原句讓檢查拒絕，絕不從尾端截斷。
       const threads = needThreads ? fitKeepingKeys(threadsFull, THREADS_MAX_CHARS, threadsKeep) : threadsFull;
       const instagram = trimAtBoundary(clean(parsed.instagram), INSTAGRAM_MAX - 100);
-      const slides = sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX);
+      const slides = wantsSlides ? sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX) : [];
       const threadsDrift = needThreads ? checkSocialDrift(threadsSource, threads, "threads", { policySource: master }) : [];
       const instagramDrift = needInstagram ? checkSocialDrift(master, instagram, "instagram") : [];
       const shortThreads = needThreads && threads.length < 40;
@@ -303,8 +317,8 @@ export async function deriveVersions(
   const requestedLabel = [wantsThreads ? "Threads" : "", wantsInstagram ? "IG" : ""].filter(Boolean).join(" 與 ");
   return {
     threads: "",
-    instagram: trimAtBoundary(base, INSTAGRAM_TARGET),
-    slides: splitArticleToSlides(base, CAROUSEL_TARGET_MAX),
+    instagram: wantsInstagram ? trimAtBoundary(base, INSTAGRAM_TARGET) : "",
+    slides: wantsSlides ? splitArticleToSlides(base, CAROUSEL_TARGET_MAX) : [],
     source: "fallback",
     threadsError: finalThreadsError,
     instagramError: finalInstagramError,
@@ -387,7 +401,7 @@ async function enqueueSocial(env: SupabaseEnv, row: Record<string, unknown>): Pr
   return String(id);
 }
 
-export interface PlatformOutcome { ok: boolean; id?: string; error?: string; scheduledAt?: string; slides?: number }
+export interface PlatformOutcome { ok: boolean; skipped?: boolean; id?: string; error?: string; scheduledAt?: string; slides?: number }
 
 export interface MultiplatformInput {
   env: SupabaseEnv;
@@ -638,10 +652,12 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   const times = platformTimes(fbScheduledAt);
   const result: MultiplatformResult = {
     derived: { source: "none", note: "" },
-    instagram: { ok: false }, threads: { ok: false }, website: { ok: false },
+    instagram: isInstagramEnabled() ? { ok: false } : { ok: false, skipped: true },
+    threads: { ok: false }, website: { ok: false },
   };
 
-  const want = (platform: "website" | "instagram" | "threads") => !input.only || input.only.includes(platform);
+  const want = (platform: "website" | "instagram" | "threads") =>
+    (!input.only || input.only.includes(platform)) && (platform !== "instagram" || isInstagramEnabled());
   let articleId: string | undefined = input.existingArticleId;
   if (want("website")) {
     articleId = undefined;
@@ -754,7 +770,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
     }
   } catch (error) {
     const message = safe(error);
-    result.instagram = { ok: false, error: `改寫失敗：${message}` };
+    if (want("instagram")) result.instagram = { ok: false, error: `改寫失敗：${message}` };
     result.threads = { ok: false, error: `改寫失敗：${message}` };
     return result;
   }
@@ -762,11 +778,13 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   let imageUrls: string[] = [];
   let imageError = "";
   try {
+    if (want("instagram") || (want("threads") && isInstagramEnabled())) {
     const slideRedlines = slideRedlineViolations(derived.slides, fullBrand);
     if (slideRedlines.length) throw new Error(`圖卡品牌紅線未通過：${slideRedlines.slice(0, 5).join("、")}`);
     const slideBlocks = derived.slides.flatMap((slide) => gateBlockers(runQualityGate(slide, { platform: "slide" })));
     if (slideBlocks.length) throw new Error(`圖卡文字品管未通過：${gateMessage(slideBlocks)}`);
     imageUrls = await renderSlideUrls(brandShort, derived.slides);
+    }
   } catch (error) {
     imageError = safe(error);
   }
@@ -816,7 +834,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
       ...(input.experiment ? { experiment_json: input.experiment } : {}),
     });
     result.threads = { ok: true, id, scheduledAt: times.threads, slides: withImages ? imageUrls.length : 0 };
-    if (!withImages) result.threads.error = `Threads 改為純文字：${imageError || "圖卡不足"}`;
+    if (!withImages && isInstagramEnabled()) result.threads.error = `Threads 改為純文字：${imageError || "圖卡不足"}`;
   } catch (error) {
     result.threads = { ok: false, error: safe(error) };
   }
@@ -827,6 +845,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
 export function summarize(result: MultiplatformResult): { step: string; problems: string[] } {
   const problems: string[] = [];
   const label = (name: string, outcome: PlatformOutcome) => {
+    if (outcome.skipped) return `${name}已依設定略過`;
     if (!outcome.ok) { problems.push(`${name}：${outcome.error || "失敗"}`); return `${name}失敗`; }
     if (outcome.error) problems.push(`${name}：${outcome.error}`);
     return `${name}已排程`;
