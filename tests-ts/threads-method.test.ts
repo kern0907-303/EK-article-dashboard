@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {
   THREADS_EXAMPLE_QUESTIONS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
   THREADS_STRUCTURE_IDS, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings,
-  sanitizeTopicSummary, threadsStructureSkeleton,
+  sanitizeTopicSummary, threadsLengthRewriteReason, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
@@ -22,7 +22,13 @@ for (const id of THREADS_STRUCTURE_IDS) {
   assert.ok(prompt.includes(source.name));
   assert.ok(!/標題型|開場型|標題強化|書名|免責句/u.test(prompt), `${id} 提示詞不帶停用規則`);
   assert.ok(prompt.includes("150 到 250 字"));
+  assert.ok(prompt.includes("180 到 210 字為目標"));
 }
+
+assert.equal(threadsLengthRewriteReason(149)?.includes("精簡至 180 到 210 字"), true);
+assert.equal(threadsLengthRewriteReason(150), null);
+assert.equal(threadsLengthRewriteReason(250), null);
+assert.equal(threadsLengthRewriteReason(251)?.includes("超出 150 到 250 字限制"), true);
 
 const selection = buildThreadsSelectionPrompt("nas", "她在工作與備考之間反覆失利");
 assert.ok(selection.includes("只能選 J1、J3、D2、J4、D1、C7、C5"));

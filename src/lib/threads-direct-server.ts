@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_STRUCTURE_IDS, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_STRUCTURE_IDS, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
@@ -124,7 +124,9 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const first = extractPost(await askAi(basePrompt));
   const firstWarnings = checkThreadsWarnings(first.post);
   const examplePass = first.exampleAnswers.length === 3 && first.exampleAnswers.every(Boolean);
+  const lengthRewriteReason = threadsLengthRewriteReason(countCharacters(first.post));
   const rewriteReasons = [
+    ...(lengthRewriteReason ? [lengthRewriteReason] : []),
     ...(!examplePass ? ["例子三問有未通過或未回答的題目"] : []),
     ...(!firstWarnings.stancePresent ? ["全文找不到『我』的判斷句"] : []),
   ];

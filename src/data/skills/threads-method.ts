@@ -130,13 +130,18 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
     "例子三問：",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
     "說話的人：第一人稱使用「我」，像本人直接對讀者說話；立場講事情，不講成品牌代表發言。",
-    "只寫 150 到 250 字的 Threads 正文，不另加標題。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
+    "只寫 150 到 250 字的 Threads 正文，以 180 到 210 字為目標，不另加標題。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
     '只回 JSON：{"post":"正文","exampleAnswers":[true,true,true]}。exampleAnswers 須依序回答例子三問，任一題不確定就填 false。',
   ].join("\n");
 }
 
 export function buildThreadsRewritePrompt(input: { basePrompt: string; draft: string; reason: string }): string {
   return `${input.basePrompt}\n\n請根據以下檢查結果重寫一次，只修正指出的項目，仍須符合原提示詞的所有內容與字數要求。\n需修正：${input.reason}\n上一版正文：${input.draft}`;
+}
+
+export function threadsLengthRewriteReason(length: number): string | null {
+  if (length >= 150 && length <= 250) return null;
+  return `正文目前 ${length} 字，超出 150 到 250 字限制。請保留一個場景、一個核心判斷和必要收尾，精簡至 180 到 210 字；不得靠刪除標點或拆字規避。`;
 }
 
 export function checkThreadsWarnings(text: string): {
