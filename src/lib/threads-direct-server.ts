@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_STRUCTURE_IDS, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_STRUCTURE_IDS, buildThreadsLengthRewritePrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
@@ -135,6 +135,11 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   if (rewriteReasons.length) {
     rewriteAttempted = true;
     final = extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: rewriteReasons.join("；") })));
+  }
+  const finalLengthReason = threadsLengthRewriteReason(countCharacters(final.post));
+  if (finalLengthReason) {
+    rewriteAttempted = true;
+    final = extractPost(await askAi(buildThreadsLengthRewritePrompt({ basePrompt, draft: final.post, length: countCharacters(final.post) })));
   }
   const warningChecks = checkThreadsWarnings(final.post);
   if (countCharacters(final.post) < 150 || countCharacters(final.post) > 250) {

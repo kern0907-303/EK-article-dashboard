@@ -130,13 +130,23 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
     "例子三問：",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
     "說話的人：第一人稱使用「我」，像本人直接對讀者說話；立場講事情，不講成品牌代表發言。",
-    "只寫 150 到 250 字的 Threads 正文，以 180 到 210 字為目標，不另加標題。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
+    "只寫 150 到 250 字的 Threads 正文，以 160 到 190 個 Unicode 字元為目標（包含標點與空格），輸出前自行計數，不另加標題。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
     '只回 JSON：{"post":"正文","exampleAnswers":[true,true,true]}。exampleAnswers 須依序回答例子三問，任一題不確定就填 false。',
   ].join("\n");
 }
 
 export function buildThreadsRewritePrompt(input: { basePrompt: string; draft: string; reason: string }): string {
   return `${input.basePrompt}\n\n請根據以下檢查結果重寫一次，只修正指出的項目，仍須符合原提示詞的所有內容與字數要求。\n需修正：${input.reason}\n上一版正文：${input.draft}`;
+}
+
+export function buildThreadsLengthRewritePrompt(input: { basePrompt: string; draft: string; length: number }): string {
+  return [
+    input.basePrompt,
+    `字數檢查：上一版有 ${input.length} 個 Unicode 字元，包含標點與空格；需重寫。`,
+    "只輸出 JSON，不要解釋或附加字數。正文必須落在 150 到 250 個 Unicode 字元內，目標 160 到 190 個字元。",
+    "只保留一個場景、一個第一人稱判斷、一個該型關鍵句和一個收尾；刪掉重複解釋與次要細節，不添加事實。保留例子三問答案欄位。",
+    `上一版正文：${input.draft}`,
+  ].join("\n\n");
 }
 
 export function threadsLengthRewriteReason(length: number): string | null {
