@@ -256,13 +256,30 @@ export async function generateSeedFixtureDraft(input: {
     sourcePostId: input.sourcePostId,
     readerReplies: input.readerReplies ?? null,
   });
-  const generated = await generateFacebookDraft({
+  let history = await recentStyleHistory(input.brand, `fixture:${input.sourcePostId}`);
+  let generated = await generateFacebookDraft({
     brandId: input.brand,
     prompt,
     seed: `threads-seed-fixture:${input.brand}:${input.structureType}`,
-    history: await recentStyleHistory(input.brand, `fixture:${input.sourcePostId}`),
+    history,
     retry: retryOnce,
   });
-  const structureCheck = await callFlowStructureCheck(generated.draft, input.structureType);
-  return { draft: generated.draft, structureCheck, warnings: structureCheckWarnings(structureCheck) };
+  let structureCheck = await callFlowStructureCheck(generated.draft, input.structureType);
+  let warnings = structureCheckWarnings(structureCheck);
+  if (warnings.length) {
+    const structure = FLOW_STRUCTURES[input.structureType];
+    const missing = structure.checkpoints.filter((item) => structureCheck.checkpoints.find((hit) => hit.id === item.id)?.hit !== "yes");
+    const rewritePrompt = `${prompt}\n\n【結構補正】上一版尚未完整做到以下檢查點，請只依原文主張與允許素材補齊後重寫；每一點都要明確出現在正文：\n${missing.map((item) => `- ${item.id} ${item.label}：${item.look}`).join("\n")}`;
+    history = await recentStyleHistory(input.brand, `fixture:${input.sourcePostId}:retry`);
+    generated = await generateFacebookDraft({
+      brandId: input.brand,
+      prompt: rewritePrompt,
+      seed: `threads-seed-fixture:${input.brand}:${input.structureType}:retry`,
+      history,
+      retry: retryOnce,
+    });
+    structureCheck = await callFlowStructureCheck(generated.draft, input.structureType);
+    warnings = structureCheckWarnings(structureCheck);
+  }
+  return { draft: generated.draft, structureCheck, warnings };
 }
