@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_STRUCTURE_IDS, buildThreadsLengthRewritePrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
@@ -112,8 +112,13 @@ async function selectTopic(brand: ThreadsBrand): Promise<{ topic: TopicRow | nul
 }
 
 function countCharacters(text: string): number { return Array.from(text.trim()).length; }
-function extractPost(text: string): { post: string; exampleAnswers: boolean[] } {
-  const result = parseObject(text);
+async function extractPost(text: string, basePrompt: string): Promise<{ post: string; exampleAnswers: boolean[] }> {
+  let result: Record<string, any>;
+  try {
+    result = parseObject(text);
+  } catch {
+    result = parseObject(await askAi(buildThreadsJsonRepairPrompt({ basePrompt, response: text.slice(0, 4000) })));
+  }
   const post = String(result.post || "").trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
   const exampleAnswers = Array.isArray(result.exampleAnswers) ? result.exampleAnswers.slice(0, 3).map(jsonFlag) : [];
   return { post, exampleAnswers };
@@ -121,12 +126,14 @@ function extractPost(text: string): { post: string; exampleAnswers: boolean[] } 
 
 async function writePost(brand: ThreadsBrand, sceneSummary: string, structureType: ThreadsStructureId) {
   const basePrompt = buildThreadsWritingPrompt({ brand, sceneSummary, structureType });
-  const first = extractPost(await askAi(basePrompt));
+  const first = await extractPost(await askAi(basePrompt), basePrompt);
   const firstWarnings = checkThreadsWarnings(first.post);
   const examplePass = first.exampleAnswers.length === 3 && first.exampleAnswers.every(Boolean);
   const lengthRewriteReason = threadsLengthRewriteReason(countCharacters(first.post));
+  const hasForbiddenFormat = (text: string) => /[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(text);
   const rewriteReasons = [
     ...(lengthRewriteReason ? [lengthRewriteReason] : []),
+    ...(hasForbiddenFormat(first.post) ? ["正文含破折號或 Markdown 格式符號，改用純文字標點"] : []),
     ...(!examplePass ? ["例子三問有未通過或未回答的題目"] : []),
     ...(!firstWarnings.stancePresent ? ["全文找不到『我』的判斷句"] : []),
   ];
@@ -134,12 +141,12 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   let rewriteAttempted = false;
   if (rewriteReasons.length) {
     rewriteAttempted = true;
-    final = extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: rewriteReasons.join("；") })));
+    final = await extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: rewriteReasons.join("；") })), basePrompt);
   }
   const finalLengthReason = threadsLengthRewriteReason(countCharacters(final.post));
   if (finalLengthReason) {
     rewriteAttempted = true;
-    final = extractPost(await askAi(buildThreadsLengthRewritePrompt({ basePrompt, draft: final.post, length: countCharacters(final.post) })));
+    final = await extractPost(await askAi(buildThreadsLengthRewritePrompt({ basePrompt, draft: final.post, length: countCharacters(final.post) })), basePrompt);
   }
   const warningChecks = checkThreadsWarnings(final.post);
   if (countCharacters(final.post) < 150 || countCharacters(final.post) > 250) {

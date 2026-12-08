@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   THREADS_EXAMPLE_QUESTIONS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
-  THREADS_STRUCTURE_IDS, buildThreadsLengthRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings,
+  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings,
   sanitizeTopicSummary, threadsLengthRewriteReason, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
@@ -23,6 +23,8 @@ for (const id of THREADS_STRUCTURE_IDS) {
   assert.ok(!/標題型|開場型|標題強化|書名|免責句/u.test(prompt), `${id} 提示詞不帶停用規則`);
   assert.ok(prompt.includes("150 到 250 字"));
   assert.ok(prompt.includes("160 到 190 個 Unicode 字元為目標"));
+  assert.ok(prompt.includes("不得使用破折號"));
+  assert.ok(prompt.includes("語法正確的 JSON 物件"));
 }
 
 assert.equal(threadsLengthRewriteReason(149)?.includes("精簡至 180 到 210 字"), true);
@@ -32,6 +34,9 @@ assert.equal(threadsLengthRewriteReason(251)?.includes("超出 150 到 250 字�
 const lengthRewrite = buildThreadsLengthRewritePrompt({ basePrompt: "原寫作規則", draft: "長文", length: 280 });
 assert.ok(lengthRewrite.includes("目標 160 到 190 個字元"));
 assert.ok(lengthRewrite.includes("需重寫"));
+const jsonRepair = buildThreadsJsonRepairPrompt({ basePrompt: "原寫作規則", response: "未閉合 JSON" });
+assert.ok(jsonRepair.includes("只修正格式"));
+assert.ok(jsonRepair.includes("<previous_response>"));
 
 const selection = buildThreadsSelectionPrompt("nas", "她在工作與備考之間反覆失利");
 assert.ok(selection.includes("只能選 J1、J3、D2、J4、D1、C7、C5"));
