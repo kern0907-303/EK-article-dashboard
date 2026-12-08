@@ -16,10 +16,14 @@ import {
 
 let pass = 0, fail = 0;
 const t = (name: string, ok: boolean) => { ok ? pass++ : fail++; console.log(`${ok ? "✓" : "✗"} ${name}`); };
-const parsed = parsePipelineBatch("品牌：NAS\n日期：2026-12-01 10:00\n第一篇提示詞\n=====\n品牌：ABL\n第二篇提示詞");
+const futureDateParts = new Intl.DateTimeFormat("en", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" })
+  .formatToParts(new Date(Date.now() + 7 * 86400000));
+const futureScheduleDate = `${futureDateParts.find((part) => part.type === "year")!.value}-${futureDateParts.find((part) => part.type === "month")!.value}-${futureDateParts.find((part) => part.type === "day")!.value}`;
+const futureSchedule = `${futureScheduleDate} 10:00`;
+const parsed = parsePipelineBatch(`品牌：NAS\n日期：${futureSchedule}\n第一篇提示詞\n=====\n品牌：ABL\n第二篇提示詞`);
 t("解析品牌、日期與提示詞", parsed.entries.length === 2 && parsed.entries[0].brandId === "nas" && parsed.entries[0].scheduledAt !== null && parsed.entries[1].brandId === "abl");
 t("缺日期可以預覽並顯示警示", parsed.entries[1].scheduledAt === null && parsed.entries[1].warning.includes("缺少日期"));
-t("缺品牌保留警示", parsePipelineBatch("日期：2026-12-01 10:00\n提示詞").entries[0].warning.includes("缺少品牌"));
+t("缺品牌保留警示", parsePipelineBatch(`日期：${futureSchedule}\n提示詞`).entries[0].warning.includes("缺少品牌"));
 t("超過 21 篇拒絕", parsePipelineBatch(Array.from({ length: 22 }, (_, i) => `品牌：NAS\n文案${i}`).join("\n=====\n")).error?.includes("最多 21 篇") === true);
 const marked = parsePipelineBatch("【初八信息顧問 I8｜批次提示詞】\n\n品牌：初八信息顧問（I8）。發文平台：Facebook。\n共同規則內容\n\n【第一階段｜被懂得（第 1 到 2 篇）】\n這一段只寫處境。\n\n===第1篇===\n主題：甲\n\n===第2篇===\n主題：乙\n\n【第二階段｜被信任（第 3 篇）】\n這一段談方式。\n\n===第3篇===\n主題：丙");
 t("===第N篇=== 格式切成 3 篇並帶入共同規則與品牌", marked.entries.length === 3 && marked.entries.every((e) => e.brandId === "i8" && e.prompt.includes("共同規則內容")) && marked.entries[0].prompt.includes("主題：甲") && !marked.entries[0].prompt.includes("主題：乙"));
