@@ -27,6 +27,8 @@ export const THREADS_EXAMPLE_QUESTIONS = [
   "會不會被吐槽？普通人讀了會不會說「哪有可能」？會的話就換。",
 ] as const;
 
+export const THREADS_STANCE_RULE = "立場尺度：對事表態，不對人下判決。可以直接反對常見說法、說某個做法沒用並講理由、在衝突裡選邊並理解另一方感受、點出盲點；不保證有效、不批評當事人、不一竿子打翻一群人、不診斷、不預言。";
+
 const BRAND_RULES: Record<ThreadsBrand, { identity: string; audience: string; redlines: string }> = {
   abl: {
     identity: "艾伯林量子調頻，情緒與頻率支持品牌。",
@@ -124,7 +126,7 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
     `開場步：${skeleton.opening}`,
     `關鍵句：${skeleton.keySentence}`,
     `收尾步：${skeleton.closing}`,
-    "立場尺度：對事表態，不對人下判決。可以直接反對常見說法、說某個做法沒用並講理由、在衝突裡選邊並理解另一方感受、點出盲點；不保證有效、不批評當事人、不一竿子打翻一群人、不診斷、不預言。",
+    THREADS_STANCE_RULE,
     "例子三問：",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
     "說話的人：第一人稱使用「我」，像本人直接對讀者說話；立場講事情，不講成品牌代表發言。",

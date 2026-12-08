@@ -312,7 +312,7 @@ export interface SyncLogLike {
 export function latestSyncTime(logs: SyncLogLike[], platform: string | null, accountLabel: string | null, accountId: string | null): string | null {
   let best: string | null = null;
   for (const log of logs) {
-    if (log.platform !== platform || !log.run_at) continue;
+    if (log.platform?.toLowerCase() !== platform?.toLowerCase() || !log.run_at) continue;
     if (log.account_id !== accountLabel && log.account_id !== accountId) continue;
     if (log.status !== "ok" && log.status !== "partial") continue;
     if (Number.isNaN(Date.parse(log.run_at))) continue;

@@ -45,6 +45,9 @@ interface QueueRow {
   id: string; platform: Platform; brand: ExperimentBrand; content: string | null; result: { postId?: string } | null;
   post_url: string | null; sent_at: string | null; experiment_json: { experiment_id?: string; arm?: string; variable?: string } | null;
 }
+interface FacebookQueueRow {
+  id: string; brand_id: ExperimentBrand; results: Array<{ ok?: boolean; fbPostId?: string }> | null; sent_at: string | null;
+}
 interface SnapshotRow {
   queue_id: string | null; platform: Platform; post_id: string; brand: ExperimentBrand; published_at: string; source_synced_at: string;
   views: number | null; reach: number | null; likes: number | null; comments: number | null; shares: number | null; saves: number | null;
@@ -93,17 +96,25 @@ export async function resolveExperimentArm(brand: string, scheduledAtIso: string
 // ───────────── 快照：每天一次，把 n8n 已同步的成效對回我們發出的貼文 ─────────────
 
 export interface SnapshotSummary {
-  queueRowsChecked: number; matched: number; unmatched: number; noSyncTime: number; inserted: number; note: string;
+  queueRowsChecked: number; matched: number; unmatched: number; noSyncTime: number;
+  fbQueueRowsChecked: number; fbMatched: number; fbNoSyncTime: number; inserted: number; note: string;
 }
 
 export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary> {
   const metrics = await getSocialMetrics(false);
   if (!metrics.ok) throw new Error(`讀取成效資料失敗：${metrics.error}`);
   const since = new Date(now.getTime() - 30 * DAY_MS).toISOString();
-  const queue = await pipelineDb<QueueRow[]>(
-    "social_publish_queue",
-    `status=eq.sent&sent_at=gte.${encodeURIComponent(since)}&select=id,platform,brand,result,post_url,sent_at,experiment_json&limit=1000`,
-  );
+  const facebookSince = new Date(now.getTime() - 7 * DAY_MS).toISOString();
+  const [queue, facebookQueue] = await Promise.all([
+    pipelineDb<QueueRow[]>(
+      "social_publish_queue",
+      `status=eq.sent&sent_at=gte.${encodeURIComponent(since)}&select=id,platform,brand,result,post_url,sent_at,experiment_json&limit=1000`,
+    ),
+    pipelineDb<FacebookQueueRow[]>(
+      "publish_queue",
+      `status=eq.sent&is_test=eq.false&sent_at=gte.${encodeURIComponent(facebookSince)}&select=id,brand_id,results,sent_at&limit=1000`,
+    ),
+  ]);
   const posts = metrics.data.posts.filter((p) => p.platform === "threads" || p.platform === "instagram");
   const byId = new Map<string, SocialPost>();
   const byUrl = new Map<string, SocialPost>();
@@ -125,7 +136,33 @@ export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary
       queue_id: q.id, platform: q.platform, post_id: post.post_id, brand: q.brand, published_at: new Date(post.published_at).toISOString(),
       source_synced_at: new Date(syncedAt).toISOString(), observed_at: now.toISOString(),
       views: post.views, reach: post.reach, likes: post.likes, comments: post.comments, shares: post.shares, saves: post.saves,
+      reader_replies: post.reader_replies,
     });
+  }
+  const facebookPosts = new Map<string, SocialPost>();
+  for (const post of metrics.data.posts) {
+    if (post.platform?.toLowerCase() === "facebook" && post.post_id) facebookPosts.set(post.post_id, post);
+  }
+  let fbMatched = 0;
+  let fbNoSyncTime = 0;
+  for (const q of facebookQueue) {
+    for (const result of Array.isArray(q.results) ? q.results : []) {
+      const postId = result?.ok && result.fbPostId ? String(result.fbPostId) : "";
+      const post = postId ? facebookPosts.get(postId) : undefined;
+      if (!post || !post.post_id) continue;
+      fbMatched += 1;
+      const syncedAt = latestSyncTime(metrics.data.sync_log, "facebook", post.account_label, post.account_id);
+      if (!syncedAt) { fbNoSyncTime += 1; continue; }
+      const publishedAt = post.published_at || q.sent_at;
+      if (!publishedAt) continue;
+      rows.push({
+        queue_id: q.id, platform: "facebook", post_id: post.post_id, brand: q.brand_id,
+        published_at: new Date(publishedAt).toISOString(), source_synced_at: new Date(syncedAt).toISOString(),
+        observed_at: now.toISOString(), views: post.views, reach: post.reach, likes: post.likes,
+        comments: post.comments, shares: post.shares, saves: post.saves,
+        reader_replies: post.reader_replies,
+      });
+    }
   }
   let inserted = 0;
   if (rows.length) {
@@ -134,7 +171,11 @@ export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary
     });
     inserted = Array.isArray(result) ? result.length : 0;
   }
-  return { queueRowsChecked: queue.length, matched, unmatched, noSyncTime, inserted, note: "同一份同步資料重複讀取不會重複寫入（以貼文加同步時間去重）" };
+  return {
+    queueRowsChecked: queue.length, matched, unmatched, noSyncTime,
+    fbQueueRowsChecked: facebookQueue.length, fbMatched, fbNoSyncTime, inserted,
+    note: "Threads／IG 與 Facebook 依原始貼文 ID 對回各自發文佇列；同一份同步資料不會重複寫入。",
+  };
 }
 
 // ───────────── 報告 ─────────────

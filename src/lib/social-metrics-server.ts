@@ -25,6 +25,7 @@ export interface SocialPost {
   views: number | null;
   likes: number | null;
   comments: number | null;
+  reader_replies?: number | null;
   shares: number | null;
   saves: number | null;
   reach: number | null;

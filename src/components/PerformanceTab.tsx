@@ -10,6 +10,7 @@ import type {
   SocialPost,
   SocialSyncLog,
 } from "@/lib/social-metrics-server";
+import ThreadsSeedPerformance from "@/components/ThreadsSeedPerformance";
 
 interface ApiOk {
   success: true;
@@ -386,6 +387,8 @@ export default function PerformanceTab({ brandId }: { brandId: string }) {
           「—」代表平台沒有提供該數字（例如 Threads 不提供觸及與收藏、IG 貼文不提供瀏覽），不是 0。
         </p>
       </section>
+
+      <ThreadsSeedPerformance brand={brandKey as "abl" | "nas" | "i8"} />
 
       {/* 同步狀態 */}
       <section>

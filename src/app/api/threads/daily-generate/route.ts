@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { generateThreadsForTomorrow } from "@/lib/threads-direct-server";
+import { runDailyThreadsSeedProcess } from "@/lib/threads-fb-seed-server";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 function authorized(req: NextRequest): boolean {
   const secret = process.env.AUTO_PIPELINE_CRON_SECRET || "";
@@ -16,8 +18,9 @@ export async function POST(req: NextRequest) {
   let body: Record<string, unknown> = {};
   try { body = await req.json(); } catch { /* 排程器可送空 body */ }
   try {
-    const result = await generateThreadsForTomorrow(new Date(), body.force === true);
-    return NextResponse.json({ success: true, ...result });
+    const threads = await generateThreadsForTomorrow(new Date(), body.force === true);
+    const seeds = await runDailyThreadsSeedProcess();
+    return NextResponse.json({ success: true, ...threads, seedProcess: seeds });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Threads 產稿失敗";
     console.error("[threads-direct] daily generation failed:", message.replace(/Bearer\s+\S+/gi, "Bearer [已遮蔽]"));

@@ -19,7 +19,7 @@ export interface QueueItem {
   content: string;
   image_url: string | null;
   article_id: string | null;
-  source: "manual" | "auto_pipeline";
+  source: "manual" | "auto_pipeline" | "threads_seed";
   is_test: boolean;
   scheduled_at: string;
   status: QueueStatus;

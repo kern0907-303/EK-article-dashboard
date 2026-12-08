@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ingestSnapshots, isCronAuthorized, isExperimentEnabled, sendCalibrationAlerts } from "@/lib/experiment-server";
+import { runDailyThreadsSeedProcess } from "@/lib/threads-fb-seed-server";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 300;
 
 /**
  * 每天一次由 Supabase pg_cron 呼叫（Bearer EXPERIMENT_CRON_SECRET）。
- * 讀取 n8n 已經同步好的成效資料，對回我們發出的 Threads / IG 貼文後寫入 post_snapshots。
+ * 讀取 n8n 已經同步好的成效資料，對回已發出的 Threads / IG / FB 貼文並寫入 post_snapshots；之後建立符合條件的 Threads 種子草稿。
  * 不會觸發任何額外的 n8n 同步，只讀一次成效資料出口。
  */
 export async function POST(req: NextRequest) {
@@ -13,9 +15,11 @@ export async function POST(req: NextRequest) {
   if (!isCronAuthorized(req)) return NextResponse.json({ error: "未授權" }, { status: 401 });
   try {
     const snapshot = await ingestSnapshots();
+    // 同一個每日排程在寫入指標後選 Threads 種子並建立 FB 草稿；不重複匯入快照。
+    const seedProcess = await runDailyThreadsSeedProcess(new Date(), { snapshotsAlreadySynced: true });
     // 校正警示（停滯、對照組勝出、組合用完）；失敗只記錄，不影響快照結果
     const calibration = await sendCalibrationAlerts();
-    return NextResponse.json({ success: true, ...snapshot, calibration });
+    return NextResponse.json({ success: true, ...snapshot, seedProcess, calibration });
   } catch (error) {
     const message = error instanceof Error ? error.message : "快照失敗";
     console.error("[experiment] snapshot failed:", message);

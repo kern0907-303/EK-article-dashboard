@@ -113,6 +113,11 @@ export default function PublishQueuePanel({
                             自動流水線
                           </span>
                         )}
+                        {item.source === "threads_seed" && !item.is_test && (
+                          <span className="px-1.5 py-0.5 rounded border bg-fuchsia-500/10 text-fuchsia-300 border-fuchsia-500/20">
+                            Threads 種子
+                          </span>
+                        )}
                         <span>{formatTaipei(item.scheduled_at)}</span>
                         <span>
                           {item.target_pages.map((id) => getFacebookPageById(id)?.badge || id).join("、")}
