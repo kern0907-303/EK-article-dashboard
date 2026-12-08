@@ -8,6 +8,7 @@
 
 import { callSeoOptimizer, callWebArticle } from "@/lib/ai-provider";
 import { checkSocialDrift, driftFeedback, fitKeepingKeys, keyParagraphs, prepareThreadsSource, stripThreadsPlaceholderMarkers, stripTrailingHashtags, threadsKeepPrompt, threadsRequiredMinimumLength, threadsRequiredPassages, THREADS_MAX_CHARS } from "@/lib/social-drift";
+import { addWebsiteCampaignUtm } from "@/lib/utm-attribution";
 import { checkText, inspectForPublish, resolveBrandContext } from "@/lib/brand-guardrail";
 import { stripDashes, stripMarkdown } from "@/lib/plain-text";
 import { buildFaqJsonLd, faqToPlainText } from "@/lib/seo-optimizer";
@@ -803,7 +804,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
     if (imageUrls.length < 2) throw new Error(`輪播圖卡失敗：${imageError || "張數不足"}`);
     // IG 的留言與說明欄連結都不能點，個人簡介也帶不了每篇不同的追蹤參數。
     // 指路一律改成「留關鍵字，我私訊給你」，由 n8n 的 instagram_comment_dm 送出可點的連結。
-    const content = pointIgLinkToDm(derived.instagram);
+    const content = addWebsiteCampaignUtm(pointIgLinkToDm(derived.instagram), "instagram", jobId);
     if (content.length > INSTAGRAM_MAX) throw new Error("IG 說明超過 2200 字");
     const guard = inspectForPublish(content, fullBrand, "warm");
     if (!guard.passed) throw new Error(`未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);
@@ -825,7 +826,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   if (want("threads")) try {
     const selected = derivedPlatformResult(derived, "threads");
     if (selected.error) throw new Error(selected.error);
-    const content = selected.content;
+    const content = addWebsiteCampaignUtm(selected.content, "threads", jobId);
     if (content.length > THREADS_MAX) throw new Error(`Threads 超過 ${THREADS_MAX} 字`);
     const guard = inspectForPublish(content, fullBrand, "warm");
     if (!guard.passed) throw new Error(`未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);

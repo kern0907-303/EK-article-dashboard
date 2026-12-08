@@ -7,7 +7,7 @@ export const maxDuration = 300;
 
 /**
  * 每天一次由 Supabase pg_cron 呼叫（Bearer EXPERIMENT_CRON_SECRET）。
- * 讀取 n8n 已經同步好的成效資料，對回已發出的 Threads / IG / FB 貼文並寫入 post_snapshots；之後建立符合條件的 Threads 種子草稿。
+ * 讀取 n8n 已同步的成效資料，將發文後 7 天內 Threads / IG / FB 貼文對回佇列並寫入 post_snapshots，之後建立符合條件的 Threads 種子草稿。
  * 不會觸發任何額外的 n8n 同步，只讀一次成效資料出口。
  */
 export async function POST(req: NextRequest) {

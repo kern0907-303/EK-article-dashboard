@@ -3,7 +3,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
-import { getSocialMetrics, type SocialPost } from "@/lib/social-metrics-server";
+import { getSocialMetrics, readerReplyCount, type SocialPost } from "@/lib/social-metrics-server";
 import {
   VARIABLE_ORDER, brandName, brandTrendStatus, buildAlerts, controlVsTreated, groupAlertsForNotice, isControlDay, nextCandidate, trendFor,
   type BrandTrendStatus, type CalibrationAlert, type RewardPost,
@@ -48,9 +48,23 @@ interface QueueRow {
 interface FacebookQueueRow {
   id: string; brand_id: ExperimentBrand; results: Array<{ ok?: boolean; fbPostId?: string }> | null; sent_at: string | null;
 }
+export type SnapshotPlatform = Platform | "facebook";
 interface SnapshotRow {
-  queue_id: string | null; platform: Platform; post_id: string; brand: ExperimentBrand; published_at: string; source_synced_at: string;
+  queue_id: string | null; platform: SnapshotPlatform; post_id: string; brand: ExperimentBrand; published_at: string; source_synced_at: string;
   views: number | null; reach: number | null; likes: number | null; comments: number | null; shares: number | null; saves: number | null;
+  reader_replies: number | null;
+}
+type ExperimentSnapshotRow = SnapshotRow & { queue_id: string; platform: Platform };
+
+export function isExperimentPlatform(platform: SnapshotPlatform): platform is Platform {
+  return platform === "threads" || platform === "instagram";
+}
+
+export function filterExperimentSnapshots<T extends Pick<SnapshotRow, "queue_id" | "platform">>(
+  rows: readonly T[],
+): Array<T & { queue_id: string; platform: Platform }> {
+  return rows.filter((row): row is T & { queue_id: string; platform: Platform } =>
+    typeof row.queue_id === "string" && row.queue_id.length > 0 && isExperimentPlatform(row.platform));
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -103,8 +117,7 @@ export interface SnapshotSummary {
 export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary> {
   const metrics = await getSocialMetrics(false);
   if (!metrics.ok) throw new Error(`讀取成效資料失敗：${metrics.error}`);
-  const since = new Date(now.getTime() - 30 * DAY_MS).toISOString();
-  const facebookSince = new Date(now.getTime() - 7 * DAY_MS).toISOString();
+  const since = new Date(now.getTime() - 7 * DAY_MS).toISOString();
   const [queue, facebookQueue] = await Promise.all([
     pipelineDb<QueueRow[]>(
       "social_publish_queue",
@@ -112,7 +125,7 @@ export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary
     ),
     pipelineDb<FacebookQueueRow[]>(
       "publish_queue",
-      `status=eq.sent&is_test=eq.false&sent_at=gte.${encodeURIComponent(facebookSince)}&select=id,brand_id,results,sent_at&limit=1000`,
+      `status=in.(sent,partial)&is_test=eq.false&sent_at=gte.${encodeURIComponent(since)}&select=id,brand_id,results,sent_at&limit=1000`,
     ),
   ]);
   const posts = metrics.data.posts.filter((p) => p.platform === "threads" || p.platform === "instagram");
@@ -123,12 +136,14 @@ export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary
     if (p.url) byUrl.set(`${p.platform}:${p.url}`, p);
   }
 
-  const rows: Record<string, unknown>[] = [];
+  const rows: Array<SnapshotRow & { queue_id: string; observed_at: string }> = [];
   let matched = 0; let unmatched = 0; let noSyncTime = 0;
   for (const q of queue) {
     const postId = q.result?.postId ? String(q.result.postId) : "";
     const post = (postId && byId.get(`${q.platform}:${postId}`)) || (q.post_url ? byUrl.get(`${q.platform}:${q.post_url}`) : undefined);
     if (!post || !post.post_id || !post.published_at) { unmatched += 1; continue; }
+    const publishedMs = Date.parse(post.published_at);
+    if (!Number.isFinite(publishedMs) || publishedMs > now.getTime() || publishedMs < now.getTime() - 7 * DAY_MS) continue;
     matched += 1;
     const syncedAt = latestSyncTime(metrics.data.sync_log, post.platform, post.account_label, post.account_id);
     if (!syncedAt) { noSyncTime += 1; continue; }
@@ -136,7 +151,7 @@ export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary
       queue_id: q.id, platform: q.platform, post_id: post.post_id, brand: q.brand, published_at: new Date(post.published_at).toISOString(),
       source_synced_at: new Date(syncedAt).toISOString(), observed_at: now.toISOString(),
       views: post.views, reach: post.reach, likes: post.likes, comments: post.comments, shares: post.shares, saves: post.saves,
-      reader_replies: post.reader_replies,
+      reader_replies: readerReplyCount(post),
     });
   }
   const facebookPosts = new Map<string, SocialPost>();
@@ -150,17 +165,19 @@ export async function ingestSnapshots(now = new Date()): Promise<SnapshotSummary
       const postId = result?.ok && result.fbPostId ? String(result.fbPostId) : "";
       const post = postId ? facebookPosts.get(postId) : undefined;
       if (!post || !post.post_id) continue;
+      const publishedAt = post.published_at || q.sent_at;
+      if (!publishedAt) continue;
+      const publishedMs = Date.parse(publishedAt);
+      if (!Number.isFinite(publishedMs) || publishedMs > now.getTime() || publishedMs < now.getTime() - 7 * DAY_MS) continue;
       fbMatched += 1;
       const syncedAt = latestSyncTime(metrics.data.sync_log, "facebook", post.account_label, post.account_id);
       if (!syncedAt) { fbNoSyncTime += 1; continue; }
-      const publishedAt = post.published_at || q.sent_at;
-      if (!publishedAt) continue;
       rows.push({
         queue_id: q.id, platform: "facebook", post_id: post.post_id, brand: q.brand_id,
         published_at: new Date(publishedAt).toISOString(), source_synced_at: new Date(syncedAt).toISOString(),
         observed_at: now.toISOString(), views: post.views, reach: post.reach, likes: post.likes,
         comments: post.comments, shares: post.shares, saves: post.saves,
-        reader_replies: post.reader_replies,
+        reader_replies: readerReplyCount(post),
       });
     }
   }
@@ -198,25 +215,27 @@ async function loadState(now: Date) {
   const topicByQueue = new Map(topicRows.map((t) => [t.queue_id, t.topic]));
   const queueById = new Map(queue.map((q) => [q.id, q]));
   // 每篇取「發文後至少 MATURE_HOURS 小時才讀到」的最新一筆；沒有就是還沒成熟
-  const matureByQueue = new Map<string, SnapshotRow>();
-  const lastReadByQueue = new Map<string, SnapshotRow>();
-  for (const s of snaps) {
-    if (!s.queue_id) continue;
+  const experimentSnaps = filterExperimentSnapshots(snaps);
+  const matureByQueue = new Map<string, ExperimentSnapshotRow>();
+  const lastReadByQueue = new Map<string, ExperimentSnapshotRow>();
+  for (const s of experimentSnaps) {
+    if (!isExperimentPlatform(s.platform)) continue;
     if (!lastReadByQueue.has(s.queue_id)) lastReadByQueue.set(s.queue_id, s);
     const ageMs = Date.parse(s.source_synced_at) - Date.parse(s.published_at);
     if (ageMs >= MATURE_HOURS * 3600 * 1000 && !matureByQueue.has(s.queue_id)) matureByQueue.set(s.queue_id, s);
   }
   const base = new Map<string, number[]>();
-  const raw: { snap: SnapshotRow; q: QueueRow; reward: number }[] = [];
+  const raw: { snap: ExperimentSnapshotRow; q: QueueRow; reward: number }[] = [];
   for (const [queueId, snap] of matureByQueue) {
+    if (!isExperimentPlatform(snap.platform)) continue;
     const q = queueById.get(queueId);
-    if (!q) continue;
+    if (!q || q.platform !== snap.platform) continue;
     const reward = rewardOf(snap.platform, snap);
     raw.push({ snap, q, reward });
     const key = `${snap.brand}:${snap.platform}`;
     base.set(key, [...(base.get(key) || []), reward]);
   }
-  const mature: MaturePost[] = raw.map(({ snap, q, reward }) => ({
+  const mature: MaturePost[] = raw.filter(({ snap }) => isExperimentPlatform(snap.platform)).map(({ snap, q, reward }) => ({
     treated: !!q.experiment_json?.experiment_id, queueId: q.id, brand: snap.brand, platform: snap.platform, experimentId: q.experiment_json?.experiment_id || null, arm: q.experiment_json?.arm || null,
     title: String(q.content || "").split("\n")[0].replace(/^【|】$/g, "").slice(0, 40),
     snippet: String(q.content || "").replace(/\s+/g, " ").trim().slice(0, 160), topic: topicByQueue.get(q.id) || null, publishedAt: snap.published_at,

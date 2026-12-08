@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
@@ -132,6 +132,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const lengthRewriteReason = threadsLengthRewriteReason(countCharacters(first.post));
   const hasForbiddenFormat = (text: string) => /[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(text);
   const rewriteReasons = [
+    ...threadsStyleRewriteReasons(first.post),
     ...(lengthRewriteReason ? [lengthRewriteReason] : []),
     ...(hasForbiddenFormat(first.post) ? ["正文含破折號或 Markdown 格式符號，改用純文字標點"] : []),
     ...(!examplePass ? ["例子三問有未通過或未回答的題目"] : []),
@@ -149,6 +150,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
     final = await extractPost(await askAi(buildThreadsLengthRewritePrompt({ basePrompt, draft: final.post, length: countCharacters(final.post) })), basePrompt);
   }
   const warningChecks = checkThreadsWarnings(final.post);
+  const paragraphChecks = checkThreadsParagraphs(final.post);
   if (countCharacters(final.post) < 150 || countCharacters(final.post) > 250) {
     throw new Error(`Threads 正文 ${countCharacters(final.post)} 字，須在 150 到 250 字之間`);
   }
@@ -169,7 +171,14 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
         starts_invented_person: warningChecks.startsInventedPerson,
       },
       stance_present: warningChecks.stancePresent,
-      warning_hits: warningChecks.hits,
+      warning_hits: [...warningChecks.hits, ...paragraphChecks.hits],
+      paragraphs: {
+        count: paragraphChecks.count,
+        lengths: paragraphChecks.lengths,
+        max_char_count: paragraphChecks.maxLength,
+        blank_line_separated: paragraphChecks.blankLineSeparated,
+        passed: paragraphChecks.valid,
+      },
       char_count: countCharacters(final.post),
     },
   };

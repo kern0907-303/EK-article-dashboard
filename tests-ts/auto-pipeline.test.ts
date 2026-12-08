@@ -43,7 +43,10 @@ t("已有佇列或本次成功排程才標為已審", reviewedAfterPipelineEdit(
 
 const run = async () => {
   const order: string[] = [];
-  const runnerEntries = [parsed.entries[0], { ...parsed.entries[1], scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString() }];
+  const runnerEntries = [
+    { ...parsed.entries[0], scheduledAt: new Date(Date.now() + 60 * 60_000).toISOString() },
+    { ...parsed.entries[1], scheduledAt: new Date(Date.now() + 2 * 60 * 60_000).toISOString() },
+  ];
   let generationCalls = 0;
   let retryNotifications: string[][] = [];
   const results = await runPipelineSequentially(runnerEntries, {

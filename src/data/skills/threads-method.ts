@@ -130,7 +130,7 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
     "例子三問：",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
     "說話的人：第一人稱使用「我」，像本人直接對讀者說話；立場講事情，不講成品牌代表發言。",
-    "只寫 150 到 250 字的 Threads 正文，以 160 到 190 個 Unicode 字元為目標（包含標點與空格），輸出前自行計數，不另加標題。使用純文字，不得使用破折號、Markdown 或標題符號。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
+    "只寫 150 到 250 字的 Threads 正文，以 160 到 190 個 Unicode 字元為目標（包含標點與空格），輸出前自行計數，不另加標題。正文分成 3 到 5 段，段落之間空一行；每段最多 80 個 Unicode 字元。使用純文字，不得使用破折號、Markdown 或標題符號。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
     '只回一個語法正確的 JSON 物件，不要 Markdown code fence 或前後說明；物件只含 post（字串）與 exampleAnswers（三個 boolean）：{"post":"正文","exampleAnswers":[true,true,true]}。exampleAnswers 須依序回答例子三問，任一題不確定就填 false。',
   ].join("\n");
 }
@@ -144,7 +144,7 @@ export function buildThreadsLengthRewritePrompt(input: { basePrompt: string; dra
     input.basePrompt,
     `字數檢查：上一版有 ${input.length} 個 Unicode 字元，包含標點與空格；需重寫。`,
     '只輸出一個語法正確的 JSON 物件，不要 Markdown code fence、解釋或附加字數。物件只含 post 與 exampleAnswers 兩欄。',
-    "正文必須落在 150 到 250 個 Unicode 字元內，目標 160 到 190 個字元；使用純文字，不得使用破折號、Markdown 或標題符號。",
+    "正文必須落在 150 到 250 個 Unicode 字元內，目標 160 到 190 個字元；分成 3 到 5 段，段間空一行，每段最多 80 個 Unicode 字元；使用純文字，不得使用破折號、Markdown 或標題符號。",
     "只保留一個場景、一個第一人稱判斷、一個該型關鍵句和一個收尾；刪掉重複解釋與次要細節，不添加事實。保留例子三問答案欄位。",
     `上一版正文：${input.draft}`,
   ].join("\n\n");
@@ -155,7 +155,7 @@ export function buildThreadsJsonRepairPrompt(input: { basePrompt: string; respon
     input.basePrompt,
     "前一次回覆不是有效 JSON。只修正格式並保留符合規則的正文，不要說明。",
     '只輸出一個語法正確的 JSON 物件，不得使用 Markdown code fence 或前後文字。物件只含 post（字串）與 exampleAnswers（三個 boolean），例如：{"post":"正文","exampleAnswers":[true,true,true]}。',
-    "post 必須是純文字，150 到 250 個 Unicode 字元，不使用破折號、Markdown 或標題符號。",
+    "post 必須是純文字，150 到 250 個 Unicode 字元，分成 3 到 5 段、段間空一行、每段最多 80 個 Unicode 字元，不使用破折號、Markdown 或標題符號。",
     `<previous_response>\n${input.response}\n</previous_response>`,
   ].join("\n\n");
 }
@@ -163,6 +163,30 @@ export function buildThreadsJsonRepairPrompt(input: { basePrompt: string; respon
 export function threadsLengthRewriteReason(length: number): string | null {
   if (length >= 150 && length <= 250) return null;
   return `正文目前 ${length} 字，超出 150 到 250 字限制。請保留一個場景、一個核心判斷和必要收尾，精簡至 180 到 210 字；不得靠刪除標點或拆字規避。`;
+}
+
+export function checkThreadsParagraphs(text: string): {
+  count: number;
+  lengths: number[];
+  maxLength: number;
+  blankLineSeparated: boolean;
+  valid: boolean;
+  hits: string[];
+} {
+  const body = String(text || "").trim();
+  const paragraphs = body ? body.split(/\n[ \t]*\n+/u).map((paragraph) => paragraph.trim()).filter(Boolean) : [];
+  const lengths = paragraphs.map((paragraph) => Array.from(paragraph).length);
+  const count = paragraphs.length;
+  const maxLength = lengths.length ? Math.max(...lengths) : 0;
+  const blankLineSeparated = count > 1 && /\n[ \t]*\n/u.test(body);
+  const countValid = count >= 3 && count <= 5;
+  const paragraphsPresent = count >= 3 && blankLineSeparated;
+  const hits = [
+    ...(!paragraphsPresent ? ["missing_paragraphs"] : []),
+    ...(!countValid ? ["paragraph_count_out_of_range"] : []),
+    ...(maxLength > 80 ? ["paragraph_over_80_chars"] : []),
+  ];
+  return { count, lengths, maxLength, blankLineSeparated, valid: hits.length === 0, hits };
 }
 
 export function checkThreadsWarnings(text: string): {
@@ -185,4 +209,13 @@ export function checkThreadsWarnings(text: string): {
     ...(!stancePresent ? ["missing_first_person_stance"] : []),
   ];
   return { notButIsCount, startsManyPeople, startsInventedPerson, stancePresent, hits };
+}
+
+export function threadsStyleRewriteReasons(text: string): string[] {
+  const warnings = checkThreadsWarnings(text);
+  const paragraphs = checkThreadsParagraphs(text);
+  return [
+    ...(warnings.notButIsCount > 1 ? ["『不是……是……』句型每篇最多一次，請刪減到一次以內"] : []),
+    ...(!paragraphs.valid ? ["Threads 沒分段或段落不符規格：正文需 3 到 5 段、段間空一行、每段最多 80 字"] : []),
+  ];
 }

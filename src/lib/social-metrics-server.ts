@@ -25,10 +25,18 @@ export interface SocialPost {
   views: number | null;
   likes: number | null;
   comments: number | null;
-  reader_replies?: number | null;
   shares: number | null;
   saves: number | null;
   reach: number | null;
+  /** 讀者留言總數，排除帳號／粉專自己的回覆；舊同步資料可能沒有此值。 */
+  reader_replies?: number | null;
+  extra_json?: Record<string, unknown> | string | null;
+}
+
+/** Return the reader-only count supplied by the platform sync, including FB's Page-filtered comments. */
+export function readerReplyCount(post: Pick<SocialPost, "platform" | "reader_replies" | "comments">): number | null {
+  if (typeof post.reader_replies === "number") return post.reader_replies;
+  return post.platform === "facebook" && typeof post.comments === "number" ? post.comments : null;
 }
 
 export interface SocialSyncLog {

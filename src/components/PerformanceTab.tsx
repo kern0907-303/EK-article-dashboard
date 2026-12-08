@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, RefreshCw, ExternalLink, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { brandKeyFromId } from "@/data/skills/genres";
 import { resolveEffectiveBrandId } from "@/lib/projects-store";
+import type { SnapshotPlatform } from "@/lib/experiment-server";
 import type {
   SocialMetrics,
   SocialAccountDaily,
@@ -29,6 +30,7 @@ type SortKey = "published_at" | "views" | "likes" | "comments";
 const PLATFORM_NAME: Record<string, string> = {
   threads: "Threads",
   instagram: "Instagram",
+  facebook: "Facebook",
   youtube: "YouTube",
   tiktok: "TikTok",
   red: "小紅書",
@@ -68,6 +70,97 @@ function fmtDateTime(ms: number | string | null): string {
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
+}
+
+interface PostPerformanceRow {
+  queueId: string;
+  postId: string;
+  brand: string;
+  platform: SnapshotPlatform;
+  publishedAt: string;
+  structureType: string;
+  views72h: number | null;
+  views7d: number | null;
+  readerReplies: number | null;
+  websiteClicks: number | null;
+}
+
+const BRAND_NAME: Record<string, string> = { abl: "ABL", nas: "NAS", i8: "I8", erick: "Erick" };
+
+function PostPerformanceSection({ initialBrandKey }: { initialBrandKey: string | null }) {
+  const [rows, setRows] = useState<PostPerformanceRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [brandFilter, setBrandFilter] = useState(initialBrandKey && initialBrandKey !== "erick" ? initialBrandKey : "all");
+  const [platformFilter, setPlatformFilter] = useState<SnapshotPlatform | "all">("all");
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/post-performance", { cache: "no-store" })
+      .then(async (response) => {
+        const data = await response.json() as { success?: boolean; posts?: PostPerformanceRow[]; error?: string };
+        if (!response.ok || !data.success) throw new Error(data.error || `讀取失敗（${response.status}）`);
+        if (active) { setRows(Array.isArray(data.posts) ? data.posts : []); setError(null); }
+      })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : "逐篇成效讀取失敗");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const platforms = useMemo(() => Array.from(new Set(rows.map((row) => row.platform))).sort(), [rows]);
+  const filtered = useMemo(() => rows.filter((row) =>
+    (brandFilter === "all" || row.brand === brandFilter)
+    && (platformFilter === "all" || row.platform === platformFilter)
+  ), [rows, brandFilter, platformFilter]);
+
+  return (
+    <section>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div>
+          <h4 className="text-xs font-bold text-slate-300">每篇成效（{filtered.length}）</h4>
+          <p className="text-[10px] text-slate-600 mt-0.5">72 小時與 7 天採最接近目標時間的每日快照（±36 小時）；官網點擊以 Insights page_view 計。</p>
+        </div>
+        <div className="flex items-center gap-2 text-[11px]">
+          <select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-200">
+            <option value="all">全部品牌</option>
+            {Object.entries(BRAND_NAME).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+          </select>
+          <select value={platformFilter} onChange={(e) => {
+            const value = e.target.value;
+            if (value === "all" || value === "threads" || value === "instagram" || value === "facebook") setPlatformFilter(value);
+          }} className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-200">
+            <option value="all">全部平台</option>
+            {platforms.map((platform) => <option key={platform} value={platform}>{platformName(platform)}</option>)}
+          </select>
+        </div>
+      </div>
+      {loading ? <div className="text-xs text-slate-500 py-4">讀取逐篇快照中…</div>
+        : error ? <div className="text-xs text-amber-300 py-3">逐篇成效暫時無法讀取：{error}</div>
+          : filtered.length === 0 ? <div className="text-xs text-slate-500 py-3">目前沒有符合條件的已發貼文。</div>
+            : <div className="overflow-x-auto rounded-xl border border-slate-800">
+              <table className="w-full text-[11px] text-slate-300">
+                <thead className="bg-slate-900/70 text-slate-500"><tr>
+                  <th className="text-left px-3 py-2">品牌</th><th className="text-left px-3 py-2">平台</th>
+                  <th className="text-left px-3 py-2 whitespace-nowrap">發文時間</th><th className="text-left px-3 py-2">結構型</th>
+                  <th className="text-right px-3 py-2 whitespace-nowrap">72 小時觀看</th><th className="text-right px-3 py-2 whitespace-nowrap">7 天觀看</th>
+                  <th className="text-right px-3 py-2 whitespace-nowrap">讀者留言</th><th className="text-right px-3 py-2 whitespace-nowrap">官網點擊</th>
+                </tr></thead>
+                <tbody>{filtered.map((row) => <tr key={`${row.platform}|${row.postId}`} className="border-t border-slate-800/70 align-top">
+                  <td className="px-3 py-1.5 whitespace-nowrap">{BRAND_NAME[row.brand] || row.brand}</td>
+                  <td className="px-3 py-1.5 whitespace-nowrap">{platformName(row.platform)}</td>
+                  <td className="px-3 py-1.5 whitespace-nowrap">{fmtDateTime(row.publishedAt)}</td>
+                  <td className="px-3 py-1.5">{row.structureType || "未指定"}</td>
+                  <td className="px-3 py-1.5 text-right">{fmt(row.views72h)}</td>
+                  <td className="px-3 py-1.5 text-right">{fmt(row.views7d)}</td>
+                  <td className="px-3 py-1.5 text-right">{fmt(row.readerReplies)}</td>
+                  <td className="px-3 py-1.5 text-right">{fmt(row.websiteClicks)}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
+    </section>
+  );
 }
 
 export default function PerformanceTab({ brandId }: { brandId: string }) {
@@ -170,7 +263,7 @@ export default function PerformanceTab({ brandId }: { brandId: string }) {
       <div>
         <h3 className="text-sm font-bold text-slate-100">社群成效</h3>
         <p className="text-[11px] text-slate-500 mt-0.5">
-          資料由 n8n 每 3 天自動同步一次
+          資料由 n8n 每天自動同步一次
           {fetchedAt ? `；頁面資料更新於 ${fmtDateTime(fetchedAt)}` : ""}
           {stale ? "（目前連不上資料出口，顯示的是先前的快取）" : ""}
         </p>
@@ -188,8 +281,11 @@ export default function PerformanceTab({ brandId }: { brandId: string }) {
 
   if (loading && !metrics) {
     return (
-      <div className="flex-1 flex items-center justify-center text-slate-400 text-xs gap-2">
-        <Loader2 className="w-4 h-4 animate-spin" /> 讀取成效資料中…
+      <div className="space-y-6">
+        <div className="flex items-center justify-center text-slate-400 text-xs gap-2">
+          <Loader2 className="w-4 h-4 animate-spin" /> 讀取成效資料中…
+        </div>
+        <PostPerformanceSection initialBrandKey={brandKey} />
       </div>
     );
   }
@@ -205,6 +301,7 @@ export default function PerformanceTab({ brandId }: { brandId: string }) {
             <div className="text-rose-300/80">{error}</div>
           </div>
         </div>
+        <div className="mt-6"><PostPerformanceSection initialBrandKey={brandKey} /></div>
       </div>
     );
   }
@@ -213,6 +310,7 @@ export default function PerformanceTab({ brandId }: { brandId: string }) {
     return (
       <div>
         {header}
+        <div className="mb-6"><PostPerformanceSection initialBrandKey={brandKey} /></div>
         <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/40 text-xs text-slate-400 leading-relaxed">
           Erick 個人品牌的社群帳號尚未串接，目前沒有成效資料。請切換到 ABL、NAS 或 I8 查看。
         </div>
@@ -223,6 +321,7 @@ export default function PerformanceTab({ brandId }: { brandId: string }) {
   return (
     <div className="space-y-6">
       {header}
+      <PostPerformanceSection initialBrandKey={brandKey} />
       {error && (
         <div className="text-[11px] text-amber-300 bg-amber-500/5 border border-amber-500/30 rounded-lg px-3 py-2">
           重新整理失敗：{error}（先顯示舊資料）

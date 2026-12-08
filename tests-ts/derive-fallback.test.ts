@@ -38,6 +38,13 @@ assert.ok(directRoute.includes("generateThreadsForTomorrow(new Date(), body.forc
 assert.ok(directWriter.includes("buildThreadsSelectionPrompt") && directWriter.includes("buildThreadsWritingPrompt"), "Threads 要依新方法先選題再直接寫短文");
 assert.ok(!directWriter.includes("deriveVersions"), "Threads 直寫不可再從 FB 長文衍生");
 assert.ok(multi.includes("wantsInstagram || wantsSlides ? 8000 : 1800"), "IG 與輪播長文仍需保留足夠輸出空間");
+// 2026-10-31 第二輪：補上三家回退之後，重跑那四篇仍然失敗。
+// 新埋的診斷紀錄直接給出答案：
+//   anthropic HTTP 400 額度不足；openai 回傳被長度上限截斷；gemini 回傳被 maxOutputTokens 截斷。
+// 也就是輸出上限本身就不夠。規格要求 Threads 400-460 字、IG 900-1500 字、
+// 輪播 5-7 張各 40 字，合計約 1500 到 2240 個中文字，3000 tokens 裝不下。
+assert.match(multi, /wantsInstagram \|\| wantsSlides \? 8000 : 1800\)/, "IG／圖卡衍生稿的輸出上限要夠裝下規格要求的字數");
+assert.doesNotMatch(multi, /wantsInstagram \|\| wantsSlides \? 3000/, "3000 會被截斷，不可以退回去");
 
 const carousel = readFileSync(new URL("../src/app/api/carousel-slides/route.ts", import.meta.url), "utf8");
 assert.ok(!carousel.includes("article.slice(0, 6000), 900)"), "輪播 900 太緊，同樣會被截斷");
