@@ -22,6 +22,8 @@ const PUBLIC_PATHS = [
   "/api/quality-gate",
   // n8n 日常排程以 Bearer secret 呼叫，route handler 會檢查。
   "/api/threads/daily-generate",
+  // 審稿表單以 queue ID 搭配單次 token 驗證，不依賴儀表板登入 cookie。
+  "/api/threads/review",
   "/api/threads/seeds/daily",
   // 寫作規則唯讀：給 n8n 海巡批次以 Bearer secret 呼叫，route handler 會驗證。
   "/api/rules",
