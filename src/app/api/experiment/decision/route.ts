@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { applyDecision, isAnalystAuthorized, isExperimentEnabled } from "@/lib/experiment-server";
+import { applyDecision, isAnalystAuthorized, isExperimentAnalystDecisionEnabled } from "@/lib/experiment-server";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
  * 任何一項不符就整份拒絕（422），什麼都不寫入，原因逐條回傳。
  */
 export async function POST(req: NextRequest) {
-  if (!isExperimentEnabled()) return NextResponse.json({ error: "成效回流未啟用" }, { status: 404 });
+  if (!isExperimentAnalystDecisionEnabled()) return NextResponse.json({ error: "分析員每日決策已暫停" }, { status: 404 });
   if (!isAnalystAuthorized(req)) return NextResponse.json({ error: "未授權" }, { status: 401 });
   let body: unknown;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "請求內容不是 JSON" }, { status: 400 }); }

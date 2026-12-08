@@ -21,6 +21,11 @@ export function isExperimentEnabled(): boolean {
   return process.env.EXPERIMENT_ENABLED === "true";
 }
 
+/** 暫停分析員提交每日決策時，仍保留 post_snapshots 與報表讀取。 */
+export function isExperimentAnalystDecisionEnabled(): boolean {
+  return isExperimentEnabled() && String(process.env.EXPERIMENT_ANALYST_DECISIONS_ENABLED || "true").trim().toLowerCase() !== "false";
+}
+
 function bearerMatches(req: NextRequest, secretName: "EXPERIMENT_CRON_SECRET" | "EXPERIMENT_ANALYST_SECRET"): boolean {
   const secret = process.env[secretName] || "";
   const received = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";

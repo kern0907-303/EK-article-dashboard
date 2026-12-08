@@ -39,6 +39,11 @@ export function isInstagramEnabled(): boolean {
   return String(process.env.AUTO_IG_ENABLED || "").trim().toLowerCase() !== "false";
 }
 
+/** 舊版 Facebook 長文衍生 Threads 可獨立停用；新直寫流程不經過這個開關。 */
+export function isLegacyThreadsDerivedEnabled(): boolean {
+  return String(process.env.AUTO_THREADS_DERIVED_ENABLED || "").trim().toLowerCase() !== "false";
+}
+
 function offsetMs(envName: string, fallbackMinutes: number): number {
   const parsed = Number.parseInt(process.env[envName] || "", 10);
   const minutes = Number.isFinite(parsed) && parsed >= 0 && parsed <= 24 * 60 ? parsed : fallbackMinutes;
@@ -653,11 +658,13 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   const result: MultiplatformResult = {
     derived: { source: "none", note: "" },
     instagram: isInstagramEnabled() ? { ok: false } : { ok: false, skipped: true },
-    threads: { ok: false }, website: { ok: false },
+    threads: isLegacyThreadsDerivedEnabled() ? { ok: false } : { ok: false, skipped: true }, website: { ok: false },
   };
 
   const want = (platform: "website" | "instagram" | "threads") =>
-    (!input.only || input.only.includes(platform)) && (platform !== "instagram" || isInstagramEnabled());
+    (!input.only || input.only.includes(platform))
+      && (platform !== "instagram" || isInstagramEnabled())
+      && (platform !== "threads" || isLegacyThreadsDerivedEnabled());
   let articleId: string | undefined = input.existingArticleId;
   if (want("website")) {
     articleId = undefined;
