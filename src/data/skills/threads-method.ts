@@ -1,7 +1,10 @@
 import { FLOW_STRUCTURES } from "@/data/skills/flow-structures";
+import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId } from "@/data/skills/opening-styles";
 
 /** Threads 直寫規格的唯一文字來源。修改這裡的定案規則，不另在路由複製提示詞。 */
-export const THREADS_METHOD_VERSION = "threads-direct-v1";
+export const THREADS_METHOD_VERSION = "threads-direct-v2";
+export const THREADS_HOOK_IDS = THREADS_OPENING_STYLE_IDS;
+export type ThreadsHookId = ThreadsOpeningStyleId;
 
 export const THREADS_STRUCTURE_IDS = ["J1", "J3", "D2", "J4", "D1", "C7", "C5"] as const;
 export type ThreadsStructureId = (typeof THREADS_STRUCTURE_IDS)[number];
@@ -14,12 +17,34 @@ export const THREADS_SELECTION_QUESTIONS = [
 ] as const;
 
 export const THREADS_REPLY_STEPS = [
-  "場面：一句話重現那個熱門場面，講大意，不貼原文、不點名。",
-  "表態：我怎麼看，一句話講完；對事表態，不評斷人。",
-  "拆一刀：用意識結構切一層別人沒講到的角度，不出現框架名稱；「事實」「感受」等生活用語可以用。",
-  "落地：給一個讀者今天就能拿來對照自己的問題。",
-  "留口：收在一句讓人想回答、或想選邊的話。",
+  "鉤子：第一句單獨成段，25 個字以內（建議 10 到 20 字）。固定用 challenge（挑戰讀者）、you（你開場）、freeinfo（開頭就給東西）其中一型；不交代背景，不以「很多人／最近／有個人／在這個時代」開頭。",
+  "場面加表態：第二段才概括熱門場面的意思，不貼原文、不點名，並用一句話說清楚立場。",
+  "拆一刀：用意識結構切出別人沒講到的一層角度，但正文不寫框架名稱；每段結尾留下讓人想讀下一段的理由。",
+  "給好處：給讀者今天就能照做的動作或判斷方法，至少有明確動詞和具體做法；讓人覺得做得到、很快、不費力，不能只丟問題。",
+  "留口：用一句讓人想回應或選邊的話收尾，可省略。",
 ] as const;
+
+/**
+ * 大師規則來源代號：book_notes:B21aef1d6#067、B9987e9b0#040、B7a40953a#084、
+ * Bed6e5256#016、B7a40953a#080、B700d2329#053、B21aef1d6#046、B2920a974#028、
+ * B0dd5367e#058、B1af0e480#032、B91216b5a（$100M Offers 價值公式）、Bf025c2b8#058。
+ * 提示詞只放規則正文，不帶來源代號。
+ */
+export const THREADS_MASTER_RULES = [
+  "第一句就是標題：標題的效果差距可達 400%，內文只差約 50%。",
+  "不要空泛開場；用具體的人、事、數字開頭，不寫「度假是人人期待的樂事」這類廢話。",
+  "第一句要一句點出全文重點。",
+  "清楚勝過聰明，不用雙關；開頭承諾的事，內文一定要兌現。",
+  "用讀者自己會在意的字眼和具體數字。",
+  "具體、讓人好奇的情境或新聞性，能讓讀者停下來。",
+  "讓讀者知道這跟他有關、有新東西，而且看得懂怎麼做。",
+  "好處要讓讀者覺得結果是自己要的、做得到、很快、不費力。",
+  "短段落、舒服的版面，讓眼睛放鬆。",
+] as const;
+
+export const THREADS_FRAMEWORK_NAMES = ["意識結構", "生命數字", "生命靈數", "靈數命盤", "信息場", "資訊場", "量子調頻"] as const;
+const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|先問自己|問自己|先問|問一件|問他|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|記錄|圈出|試著|試一次|選出|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
+const THREADS_BANNED_HOOK = /^[\s「【（(]*(?:很多人|最近|有個人|有個女生|有個男生|在這個時代)/u;
 
 export const THREADS_EXAMPLE_QUESTIONS = [
   "做過嗎？讀者一定親身做過，或天天看得到。",
@@ -110,16 +135,22 @@ export function buildThreadsSelectionPrompt(brand: ThreadsBrand, sceneSummary: s
     "題目樣子對應型：",
     ...TYPE_GUIDE,
     `只能選 ${THREADS_STRUCTURE_IDS.join("、")}。若三問未全過或題目樣子無法清楚對應，structureType 回 null。`,
+    "固定鉤子：只能依題目選一種，不輪換、不隨機：",
+    ...THREADS_HOOK_IDS.map((id) => `${id}（${OPENING_STYLES[id].name}）：${OPENING_STYLES[id].rule}`),
+    "第一段必須符合所選鉤子，hookId 只能是 challenge、you、freeinfo。",
     `題目場面摘要（已去除原句與帳號）：${sceneSummary}`,
-    '只回 JSON：{"answers":[true,false,true],"structureType":"J1","reason":"簡短理由"}。answers 必須依序對應三問，structureType 只能是允許型或 null。',
+    '只回 JSON：{"answers":[true,false,true],"structureType":"J1","hookId":"challenge","reason":"簡短理由"}。answers 必須依序對應三問，structureType 只能是允許型或 null，hookId 只能是三種固定鉤子之一。',
   ].join("\n");
 }
 
-export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSummary: string; structureType: ThreadsStructureId }): string {
+export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSummary: string; structureType: ThreadsStructureId; hookId: ThreadsHookId }): string {
   const skeleton = threadsStructureSkeleton(input.structureType);
+  const hook = OPENING_STYLES[input.hookId];
   return [
-    `題目場面摘要：${input.sceneSummary}`,
+    `題目場面摘要（只轉述場面，不帶原文帳號或原句）：${input.sceneSummary}`,
     `品牌與受眾：${threadsBrandContext(input.brand)}`,
+    `本篇固定鉤子：${input.hookId}（${hook.name}）。第一段依這個鉤子寫，規則：${hook.rule}`,
+    `鉤子語感參考（不可照抄）：${hook.examples.join("｜")}`,
     "接話五步：",
     ...THREADS_REPLY_STEPS.map((step, index) => `${index + 1}. ${step}`),
     `該型 Threads 骨幹（三步，${input.structureType} ${skeleton.name}；每步只保留一個動作）：`,
@@ -127,25 +158,34 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
     `關鍵句：${skeleton.keySentence}`,
     `收尾步：${skeleton.closing}`,
     THREADS_STANCE_RULE,
+    "大師規則：",
+    ...THREADS_MASTER_RULES,
     "例子三問：",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
     "說話的人：第一人稱使用「我」，像本人直接對讀者說話；立場講事情，不講成品牌代表發言。",
-    "只寫 150 到 250 字的 Threads 正文，以 160 到 190 個 Unicode 字元為目標（包含標點與空格），輸出前自行計數，不另加標題。正文分成 3 到 5 段，段落之間空一行；每段最多 80 個 Unicode 字元。使用純文字，不得使用破折號、Markdown 或標題符號。不要出現原文帳號、逐字引句或摘要裡沒有的事實。",
-    '只回一個語法正確的 JSON 物件，不要 Markdown code fence 或前後說明；物件只含 post（字串）與 exampleAnswers（三個 boolean）：{"post":"正文","exampleAnswers":[true,true,true]}。exampleAnswers 須依序回答例子三問，任一題不確定就填 false。',
+    "只寫 150 到 250 個 Unicode 字元的 Threads 正文，包含標點與空格，目標 180 到 210 字，輸出前自行計數，不另加標題。正文分成 3 到 5 段，段落之間空一行；每段最多 80 個字。建議用 4 到 5 段，每段約 35 到 60 字，總長仍須在 150 到 250 字。第一句獨立成段、只寫一句、不超過 25 個字（建議 10 到 20 字）。好處段放在倒數第一或第二段。『不是……是……／不是……而是……』句型整篇最多一次。全文必須有「我」的明確判斷句。使用純文字，不得使用破折號、Markdown 或標題符號。不要出現原文帳號、逐字引句、品牌框架名稱或摘要裡沒有的事實。",
+    "例子三問都要自評；另回答「讀者看完能做什麼」，必須寫一個明確、簡單的動作，答不出來就將 readerAction 留空，程式會要求重寫。",
+    '只回一個語法正確的 JSON 物件，不要 Markdown code fence 或前後說明；物件只含 post（字串）、exampleAnswers（三個 boolean）和 readerAction（字串）：{"post":"正文","exampleAnswers":[true,true,true],"readerAction":"讀者今天可以寫下……"}。exampleAnswers 須依序回答例子三問，任一題不確定就填 false。',
   ].join("\n");
 }
 
 export function buildThreadsRewritePrompt(input: { basePrompt: string; draft: string; reason: string }): string {
-  return `${input.basePrompt}\n\n請根據以下檢查結果重寫一次，只修正指出的項目，仍須符合原提示詞的所有內容與字數要求。\n需修正：${input.reason}\n上一版正文：${input.draft}`;
+  return [
+    input.basePrompt,
+    "這是唯一一次重寫。逐項修正檢查命中，不保留錯誤版本的句子；輸出前重新核對全部條件。",
+    "硬條件：全文 150 到 250 個 Unicode 字元，目標 180 到 210 字；3 到 5 段、段間空一行、每段最多 80 字；第一段是所選鉤子的單一句，最多 25 字；『不是……是／而是……』最多一次；好處段在最後或倒數第二段，明確寫一個讀者現在能做的動作；正文有一句「我」的判斷；不出現框架名稱；例子三問全答是；readerAction 寫出具體做法。",
+    `需修正：${input.reason}`,
+    `上一版正文：${input.draft}`,
+  ].join("\n\n");
 }
 
 export function buildThreadsLengthRewritePrompt(input: { basePrompt: string; draft: string; length: number }): string {
   return [
     input.basePrompt,
     `字數檢查：上一版有 ${input.length} 個 Unicode 字元，包含標點與空格；需重寫。`,
-    '只輸出一個語法正確的 JSON 物件，不要 Markdown code fence、解釋或附加字數。物件只含 post 與 exampleAnswers 兩欄。',
-    "正文必須落在 150 到 250 個 Unicode 字元內，目標 160 到 190 個字元；分成 3 到 5 段，段間空一行，每段最多 80 個 Unicode 字元；使用純文字，不得使用破折號、Markdown 或標題符號。",
-    "只保留一個場景、一個第一人稱判斷、一個該型關鍵句和一個收尾；刪掉重複解釋與次要細節，不添加事實。保留例子三問答案欄位。",
+    '只輸出一個語法正確的 JSON 物件，不要 Markdown code fence、解釋或附加字數。物件只含 post、exampleAnswers、readerAction 三欄。',
+    "正文必須落在 150 到 250 個 Unicode 字元內；分成 3 到 5 段，段間空一行，每段最多 80 字；第一段是單一句鉤子且最多 25 字。保留好處段的明確動作。",
+    "只保留一個場景、一個第一人稱判斷、一個該型關鍵句、一個明確可做的動作和一個收尾；刪掉重複解釋與次要細節，不添加事實。保留例子三問答案及讀者行動自評。",
     `上一版正文：${input.draft}`,
   ].join("\n\n");
 }
@@ -154,8 +194,8 @@ export function buildThreadsJsonRepairPrompt(input: { basePrompt: string; respon
   return [
     input.basePrompt,
     "前一次回覆不是有效 JSON。只修正格式並保留符合規則的正文，不要說明。",
-    '只輸出一個語法正確的 JSON 物件，不得使用 Markdown code fence 或前後文字。物件只含 post（字串）與 exampleAnswers（三個 boolean），例如：{"post":"正文","exampleAnswers":[true,true,true]}。',
-    "post 必須是純文字，150 到 250 個 Unicode 字元，分成 3 到 5 段、段間空一行、每段最多 80 個 Unicode 字元，不使用破折號、Markdown 或標題符號。",
+    '只輸出一個語法正確的 JSON 物件，不得使用 Markdown code fence 或前後文字。物件只含 post（字串）、exampleAnswers（三個 boolean）及 readerAction（字串），例如：{"post":"正文","exampleAnswers":[true,true,true],"readerAction":"寫下……"}。',
+    "post 必須是純文字，150 到 250 個 Unicode 字元，分成 3 到 5 段、段間空一行、每段最多 80 字，第一段是單一句 25 字內的鉤子；不得使用破折號、Markdown 或標題符號。",
     `<previous_response>\n${input.response}\n</previous_response>`,
   ].join("\n\n");
 }
@@ -200,7 +240,7 @@ export function checkThreadsWarnings(text: string): {
   const notButIsCount = (body.match(/不是[^。！？\n]{0,50}是/gu) || []).length;
   const startsManyPeople = /^很多人/u.test(body);
   const startsInventedPerson = /^有個(?:女生|人)/u.test(body);
-  const stancePresent = /(?:^|[。！？\n])\s*我(?:認為|覺得|不認為|不會|會選擇|更在意|主張|不接受|的判斷是|選擇)/u.test(body)
+  const stancePresent = /我(?:認為|覺得|不認為|不同意|反對|不贊成|更傾向|傾向|不會|會選擇|更在意|主張|不接受|的判斷是|選擇)/u.test(body)
     || /我[^。！？\n]{1,45}(?:不該|應該|值得|才是|不是|不等於|不能|要先|更重要)/u.test(body);
   const hits = [
     ...(notButIsCount > 1 ? ["not_but_is_over_once"] : []),
@@ -218,4 +258,38 @@ export function threadsStyleRewriteReasons(text: string): string[] {
     ...(warnings.notButIsCount > 1 ? ["『不是……是……』句型每篇最多一次，請刪減到一次以內"] : []),
     ...(!paragraphs.valid ? ["Threads 沒分段或段落不符規格：正文需 3 到 5 段、段間空一行、每段最多 80 字"] : []),
   ];
+}
+
+export function checkThreadsV2HardRules(text: string): {
+  paragraphCount: number;
+  paragraphLengths: number[];
+  hookLength: number;
+  hookSingleSentence: boolean;
+  bannedHook: boolean;
+  notButIsCount: number;
+  benefitActionFound: boolean;
+  forbiddenFrameworks: string[];
+  hits: string[];
+} {
+  const body = String(text || "").trim();
+  const paragraphs = body ? body.split(/\n[ \t]*\n+/u).map((item) => item.trim()).filter(Boolean) : [];
+  const hook = paragraphs[0] || "";
+  const hookLength = Array.from(hook).length;
+  const hookSentenceCount = (hook.match(/[。！？!?]/gu) || []).length;
+  const hookSingleSentence = hookLength > 0 && hookSentenceCount <= 1;
+  const bannedHook = THREADS_BANNED_HOOK.test(hook);
+  const notButIsCount = (body.match(/不是[^。！？\n]{0,60}是/gu) || []).length;
+  const benefitActionFound = paragraphs.slice(-2).some((paragraph) => THREADS_ACTION_VERB.test(paragraph));
+  const forbiddenFrameworks = THREADS_FRAMEWORK_NAMES.filter((term) => body.includes(term));
+  const paragraphCheck = checkThreadsParagraphs(body);
+  const hits = [
+    ...paragraphCheck.hits,
+    ...(hookLength > 25 ? ["hook_over_25_chars"] : []),
+    ...(!hookSingleSentence ? ["hook_not_single_sentence"] : []),
+    ...(bannedHook ? ["banned_hook_opening"] : []),
+    ...(notButIsCount > 1 ? ["not_but_is_over_once"] : []),
+    ...(!benefitActionFound ? ["benefit_action_missing"] : []),
+    ...(forbiddenFrameworks.length ? ["framework_name_present"] : []),
+  ];
+  return { paragraphCount: paragraphs.length, paragraphLengths: paragraphCheck.lengths, hookLength, hookSingleSentence, bannedHook, notButIsCount, benefitActionFound, forbiddenFrameworks: [...forbiddenFrameworks], hits: [...new Set(hits)] };
 }

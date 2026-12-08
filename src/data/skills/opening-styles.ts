@@ -11,6 +11,10 @@ export type OpeningStyleId =
   | "continue" | "authority" | "challenge" | "firstperson"
   | "freeinfo" | "witness" | "editorial" | "you" | "story";
 
+/** Threads 直寫只開放固定鉤子；其餘開場型仍供其他平台使用。 */
+export const THREADS_OPENING_STYLE_IDS = ["challenge", "you", "freeinfo"] as const satisfies readonly OpeningStyleId[];
+export type ThreadsOpeningStyleId = (typeof THREADS_OPENING_STYLE_IDS)[number];
+
 export interface OpeningStyle {
   id: OpeningStyleId;
   name: string;

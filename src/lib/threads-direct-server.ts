@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
@@ -91,7 +91,22 @@ function parseObject(text: string): Record<string, any> {
 }
 
 interface TopicRow { id: string; summary: string | null; }
-interface Selection { answers: boolean[]; structureType: ThreadsStructureId; reason: string; }
+interface Selection { answers: boolean[]; structureType: ThreadsStructureId; hookId: ThreadsHookId; reason: string; }
+
+async function selectScene(brand: ThreadsBrand, sceneSummary: string): Promise<{ selection: Selection | null; attempt: Record<string, unknown> }> {
+  let result: Record<string, any>;
+  try { result = parseObject(await askAi(buildThreadsSelectionPrompt(brand, sceneSummary))); }
+  catch (error) { throw new Error(`選題判斷失敗：${safeError(error)}`); }
+  const answers = Array.isArray(result.answers) ? result.answers.slice(0, 3).map(jsonFlag) : [];
+  const structureType = THREADS_STRUCTURE_IDS.find((id) => id === result.structureType);
+  const hookId = THREADS_HOOK_IDS.find((id) => id === result.hookId);
+  const accepted = answers.length === 3 && answers.every(Boolean) && Boolean(structureType) && Boolean(hookId);
+  const reason = String(result.reason || "").slice(0, 160);
+  return {
+    selection: accepted && structureType && hookId ? { answers, structureType, hookId, reason } : null,
+    attempt: { answers, structureType: structureType || null, hookId: hookId || null, accepted, reason },
+  };
+}
 
 async function selectTopic(brand: ThreadsBrand): Promise<{ topic: TopicRow | null; selection: Selection | null; attempts: Record<string, unknown>[] }> {
   const topics = await pipelineDb<TopicRow[]>("topic_ledger", `brand=eq.${brand}&status=eq.available&select=id,summary&order=created_at.desc`);
@@ -99,20 +114,15 @@ async function selectTopic(brand: ThreadsBrand): Promise<{ topic: TopicRow | nul
   for (const [index, topic] of topics.entries()) {
     const sceneSummary = sanitizeTopicSummary(topic.summary);
     if (!sceneSummary) { attempts.push({ topicId: topic.id, rank: index + 1, answers: [], structureType: null, accepted: false, reason: "empty_summary" }); continue; }
-    let result: Record<string, any>;
-    try { result = parseObject(await askAi(buildThreadsSelectionPrompt(brand, sceneSummary))); }
-    catch (error) { throw new Error(`選題判斷失敗：${safeError(error)}`); }
-    const answers = Array.isArray(result.answers) ? result.answers.slice(0, 3).map(jsonFlag) : [];
-    const structureType = THREADS_STRUCTURE_IDS.find((id) => id === result.structureType);
-    const accepted = answers.length === 3 && answers.every(Boolean) && Boolean(structureType);
-    attempts.push({ topicId: topic.id, rank: index + 1, answers, structureType: structureType || null, accepted, reason: String(result.reason || "").slice(0, 160) });
-    if (accepted && structureType) return { topic, selection: { answers, structureType, reason: String(result.reason || "").slice(0, 160) }, attempts };
+    const decision = await selectScene(brand, sceneSummary);
+    attempts.push({ topicId: topic.id, rank: index + 1, ...decision.attempt });
+    if (decision.selection) return { topic, selection: decision.selection, attempts };
   }
   return { topic: null, selection: null, attempts };
 }
 
 function countCharacters(text: string): number { return Array.from(text.trim()).length; }
-async function extractPost(text: string, basePrompt: string): Promise<{ post: string; exampleAnswers: boolean[] }> {
+async function extractPost(text: string, basePrompt: string): Promise<{ post: string; exampleAnswers: boolean[]; readerAction: string }> {
   let result: Record<string, any>;
   try {
     result = parseObject(text);
@@ -121,57 +131,62 @@ async function extractPost(text: string, basePrompt: string): Promise<{ post: st
   }
   const post = String(result.post || "").trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
   const exampleAnswers = Array.isArray(result.exampleAnswers) ? result.exampleAnswers.slice(0, 3).map(jsonFlag) : [];
-  return { post, exampleAnswers };
+  return { post, exampleAnswers, readerAction: String(result.readerAction || "").trim() };
 }
 
-async function writePost(brand: ThreadsBrand, sceneSummary: string, structureType: ThreadsStructureId) {
-  const basePrompt = buildThreadsWritingPrompt({ brand, sceneSummary, structureType });
+function threadsQualityReasons(post: { post: string; exampleAnswers: boolean[]; readerAction: string }, brand: ThreadsBrand): string[] {
+  const length = countCharacters(post.post);
+  const hardChecks = checkThreadsV2HardRules(post.post);
+  const warningChecks = checkThreadsWarnings(post.post);
+  const formatHit = /[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(post.post);
+  const publishCheck = inspectForPublish(post.post, brand, "warm");
+  return [
+    ...hardChecks.hits.map((hit) => `硬性檢查：${hit}`),
+    ...(threadsLengthRewriteReason(length) ? [threadsLengthRewriteReason(length) as string] : []),
+    ...(post.exampleAnswers.length !== 3 || !post.exampleAnswers.every(Boolean) ? ["例子三問有未通過或未回答的題目"] : []),
+    ...(!post.readerAction ? ["讀者看完能做什麼自評無法回答，需提供明確動作"] : []),
+    ...(!warningChecks.stancePresent ? ["全文找不到『我』的判斷句"] : []),
+    ...threadsStyleRewriteReasons(post.post),
+    ...(formatHit ? ["正文含破折號或 Markdown 格式符號，改用純文字標點"] : []),
+    ...(!publishCheck.passed ? [`品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`] : []),
+  ].filter((reason, index, all) => all.indexOf(reason) === index);
+}
+
+async function writePost(brand: ThreadsBrand, sceneSummary: string, structureType: ThreadsStructureId, hookId: ThreadsHookId) {
+  const basePrompt = buildThreadsWritingPrompt({ brand, sceneSummary, structureType, hookId });
   const first = await extractPost(await askAi(basePrompt), basePrompt);
-  const firstWarnings = checkThreadsWarnings(first.post);
-  const examplePass = first.exampleAnswers.length === 3 && first.exampleAnswers.every(Boolean);
-  const lengthRewriteReason = threadsLengthRewriteReason(countCharacters(first.post));
-  const hasForbiddenFormat = (text: string) => /[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(text);
-  const rewriteReasons = [
-    ...threadsStyleRewriteReasons(first.post),
-    ...(lengthRewriteReason ? [lengthRewriteReason] : []),
-    ...(hasForbiddenFormat(first.post) ? ["正文含破折號或 Markdown 格式符號，改用純文字標點"] : []),
-    ...(!examplePass ? ["例子三問有未通過或未回答的題目"] : []),
-    ...(!firstWarnings.stancePresent ? ["全文找不到『我』的判斷句"] : []),
-  ];
+  const firstReasons = threadsQualityReasons(first, brand);
   let final = first;
-  let rewriteAttempted = false;
-  if (rewriteReasons.length) {
-    rewriteAttempted = true;
-    final = await extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: rewriteReasons.join("；") })), basePrompt);
-  }
-  const finalLengthReason = threadsLengthRewriteReason(countCharacters(final.post));
-  if (finalLengthReason) {
-    rewriteAttempted = true;
-    final = await extractPost(await askAi(buildThreadsLengthRewritePrompt({ basePrompt, draft: final.post, length: countCharacters(final.post) })), basePrompt);
-  }
+  const rewriteAttempted = firstReasons.length > 0;
+  if (rewriteAttempted) final = await extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: firstReasons.join("；") })), basePrompt);
+  const finalReasons = threadsQualityReasons(final, brand);
   const warningChecks = checkThreadsWarnings(final.post);
   const paragraphChecks = checkThreadsParagraphs(final.post);
-  if (countCharacters(final.post) < 150 || countCharacters(final.post) > 250) {
-    throw new Error(`Threads 正文 ${countCharacters(final.post)} 字，須在 150 到 250 字之間`);
-  }
+  const hardChecks = checkThreadsV2HardRules(final.post);
+  const charCount = countCharacters(final.post);
+  if (!final.post || charCount > 500) throw new Error(`Threads 正文長度 ${charCount}，需大於 0 且不超過 500 字`);
   const publishCheck = inspectForPublish(final.post, brand, "warm");
   if (!publishCheck.passed) throw new Error(`品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`);
-  if (/[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(final.post)) throw new Error("正文包含格式符號或破折號");
   return {
     post: final.post,
     exampleAnswers: final.exampleAnswers,
     qa: {
+      hook_id: hookId,
       example_answers: final.exampleAnswers,
       example_all_passed: final.exampleAnswers.length === 3 && final.exampleAnswers.every(Boolean),
+      reader_action: final.readerAction,
       rewrite_attempted: rewriteAttempted,
-      rewrite_reasons: rewriteReasons,
+      rewrite_attempt_count: rewriteAttempted ? 1 : 0,
+      rewrite_reasons: firstReasons,
+      needs_manual_review: finalReasons.length > 0,
+      manual_review_hits: finalReasons,
       ai_cliche: {
         not_but_is_count: warningChecks.notButIsCount,
         starts_many_people: warningChecks.startsManyPeople,
         starts_invented_person: warningChecks.startsInventedPerson,
       },
       stance_present: warningChecks.stancePresent,
-      warning_hits: [...warningChecks.hits, ...paragraphChecks.hits],
+      warning_hits: [...new Set([...warningChecks.hits, ...paragraphChecks.hits, ...hardChecks.hits, ...finalReasons])],
       paragraphs: {
         count: paragraphChecks.count,
         lengths: paragraphChecks.lengths,
@@ -179,9 +194,19 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
         blank_line_separated: paragraphChecks.blankLineSeparated,
         passed: paragraphChecks.valid,
       },
-      char_count: countCharacters(final.post),
+      char_count: charCount,
     },
   };
+}
+
+/** 無副作用試稿入口：只呼叫模型，不讀寫 Supabase、排程佇列或 Telegram。 */
+export async function previewThreadsDraft(input: { brand: ThreadsBrand; sceneSummary: string }): Promise<{ post: string; structureType: ThreadsStructureId; hookId: ThreadsHookId; qa: Record<string, any> }> {
+  const sceneSummary = sanitizeTopicSummary(input.sceneSummary);
+  if (!sceneSummary) throw new Error("題目場面摘要為空");
+  const decision = await selectScene(input.brand, sceneSummary);
+  if (!decision.selection) throw new Error(`題目未通過選題三問或型別／鉤子無效：${JSON.stringify(decision.attempt)}`);
+  const written = await writePost(input.brand, sceneSummary, decision.selection.structureType, decision.selection.hookId);
+  return { ...written, structureType: decision.selection.structureType, hookId: decision.selection.hookId };
 }
 
 async function updateRun(id: string, fields: Record<string, unknown>, status?: string) {
@@ -223,7 +248,7 @@ async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsBrand; structure_type: string; original_content: string }, formBaseUrl: string, rawToken: string): Promise<void> {
+async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsBrand; structure_type: string; original_content: string; needs_manual_review?: boolean; manual_review_hits?: string[] }, formBaseUrl: string, rawToken: string): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) throw new Error("Telegram 通知未設定");
@@ -238,6 +263,7 @@ async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsB
     `Threads 隔日稿｜${brandName}`,
     `品牌：${brandName}`,
     `結構型：${row.structure_type}`,
+    ...(row.needs_manual_review ? ["⚠️ 需人工看", ...(row.manual_review_hits || []).map((hit) => `- ${hit}`)] : []),
     "全文：",
     row.original_content,
     "選擇：通過／擋下／修改後通過",
@@ -303,8 +329,8 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
         continue;
       }
       const sceneSummary = sanitizeTopicSummary(selected.topic.summary);
-      const written = await writePost(brand, sceneSummary, selected.selection.structureType);
-      const qa: Record<string, any> = { ...written.qa, selection_all_questions_passed: true, selection_attempt_count: selected.attempts.length };
+      const written = await writePost(brand, sceneSummary, selected.selection.structureType, selected.selection.hookId);
+      const qa: Record<string, any> = { ...written.qa, hook_id: selected.selection.hookId, selection_all_questions_passed: true, selection_attempt_count: selected.attempts.length };
       qa.warning_hit_rates = await getHistoricalHitRates(brand, qa);
       const rawToken = reviewEnabled ? randomBytes(24).toString("base64url") : "";
       const queueId = await rpc<string>("threads_enqueue_direct_post", {
@@ -315,7 +341,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
       });
       result.generated.push(brand);
       if (reviewEnabled) {
-        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post };
+        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[] };
         try {
           await notifyReview(row, formBaseUrl, rawToken);
           result.notified.push(brand);
