@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   THREADS_EXAMPLE_QUESTIONS, THREADS_HOOK_IDS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
-  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings,
+  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, countComparisonPhrases,
   checkThreadsParagraphs, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 
-assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.1");
+assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.2");
 assert.deepEqual([...THREADS_HOOK_IDS], ["challenge", "you", "freeinfo"]);
 assert.deepEqual([...THREADS_STRUCTURE_IDS], ["J1", "J3", "D2", "J4", "D1", "C7", "C5"]);
 assert.equal(THREADS_SELECTION_QUESTIONS.length, 3);
@@ -84,6 +84,12 @@ assert.equal(checkThreadsV2HardRules(twoNotIs).comparisonPhraseCount, 2);
 assert.ok(checkThreadsV2HardRules(twoNotIs).hits.includes("comparison_phrase_over_once"));
 const allComparisonForms = "沒有說錯，只是漏了重點。不一定是準備不足。說的是忙，但更難的是沒人接手。與其硬撐，不如先分工。不只省時間，更減少重工。";
 assert.equal(checkThreadsWarnings(allComparisonForms).comparisonPhraseCount, 5);
+assert.equal(countComparisonPhrases("我沒有選今天。\n只是先把資料整理好。"), 1, "否定與肯定轉折可以出現在相鄰兩句");
+const v21Regression = JSON.parse(readFileSync("tests-fixtures/writing-review-regressions-v2_1.json", "utf8")) as Record<string, string>;
+assert.equal(countComparisonPhrases(v21Regression.nas_threads_v2_1_final), 3, "NAS v2.1 最終稿必須算出三次");
+assert.equal(countComparisonPhrases(v21Regression.nas_threads_2026_12_08), 3, "12/8 NAS 試稿必須算出三次");
+assert.ok(countComparisonPhrases(v21Regression.facebook_i8_1897_v2_1) >= 5, "FB 1897 稿必須算出至少五次");
+assert.equal(countComparisonPhrases(v21Regression.i8_threads_v2_1), 1, "I8 v2.1 最終稿必須算出一次");
 const bannedMiddle = ["第一段有場景。", "最近忙到很晚。", "有個男生說他很累。"].join("\n\n");
 assert.deepEqual(checkThreadsV2HardRules(bannedMiddle).bannedHookParagraphs, [2, 3]);
 const noBenefitAction = ["分潤爭議很少只關於錢。", "我認為雙方要先說清楚各自期待。", "真正難談的，是彼此怎麼看公平。", "你會怎麼選？"].join("\n\n");

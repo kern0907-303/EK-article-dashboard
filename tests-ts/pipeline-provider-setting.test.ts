@@ -22,8 +22,8 @@ const generate = readFileSync(new URL("../src/lib/auto-generate.ts", import.meta
 // 不可以再有硬寫的環境變數，否則頁面上的選擇又管不到自動發文
 assert.ok(!generate.includes("process.env.AI_PROVIDER"), "auto-generate 不該再直接讀 AI_PROVIDER");
 assert.ok(generate.includes("getPipelineProvider()"), "改成讀資料庫設定");
-// 五個呼叫點都要換到，不能只改一個
-assert.equal(generate.split("await getPipelineProvider()").length - 1, 5, "五個呼叫點都要讀同一份設定");
+// 原有五個呼叫點加上內容審稿與重寫兩個新呼叫點，都要讀同一份設定
+assert.equal(generate.split("await getPipelineProvider()").length - 1, 7, "七個呼叫點都要讀同一份設定");
 
 const setting = readFileSync(new URL("../src/lib/ai-setting-server.ts", import.meta.url), "utf8");
 // 讀不到設定不該讓整篇生成失敗

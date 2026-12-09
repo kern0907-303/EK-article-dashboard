@@ -3,7 +3,7 @@ import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId }
 import { buildWritingRulesPrompt, WRITING_RULES_VERSION } from "@/data/skills/writing-rules";
 
 /** Threads 直寫規格的唯一文字來源。修改這裡的定案規則，不另在路由複製提示詞。 */
-export const THREADS_METHOD_VERSION = "threads-direct-v2.1";
+export const THREADS_METHOD_VERSION = "threads-direct-v2.2";
 export { WRITING_RULES_VERSION };
 export const THREADS_HOOK_IDS = THREADS_OPENING_STYLE_IDS;
 export type ThreadsHookId = ThreadsOpeningStyleId;
@@ -30,21 +30,46 @@ export const THREADS_FRAMEWORK_NAMES = ["意識結構", "生命數字", "生命�
 const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|先問自己|問自己|先問|問一件|問他|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
 const THREADS_BANNED_HOOK = /^[\s「【（(]*(?:很多人|最近|有個人|有個女生|有個男生|在這個時代)/u;
 
-const THREADS_COMPARISON_PATTERNS = [
-  /不是[^。！？\n]{0,60}?(?:而是|是)/gu,
-  /沒有[^。！？\n]{0,60}?只是/gu,
-  /不一定/gu,
-  /說的是[^\n]{0,100}?更[^。！？\n]{0,30}?的[，、\s]*是/gu,
-  /與其[^。！？\n]{0,60}?不如/gu,
-  /不只[^。！？\n]{0,60}?更/gu,
-] as const;
-export const THREADS_COMPARISON_RULE = "對比句型（不是……是／而是、沒有……只是、不一定……、說的是……更……的是、與其……不如、不只……更）全文合計最多一次。";
+const COMPARISON_NEGATIONS = ["並不是", "不是", "不在", "沒有錯", "沒有", "不需要", "不代表", "不一定", "不只", "與其"] as const;
+const COMPARISON_TURNS = ["而是", "只是", "在於", "更是", "不如", "是", "更"] as const;
+export const THREADS_COMPARISON_RULE = "全篇最多一次對比句：同一句或相鄰兩句中，前句出現「不是、並不是、不在、沒有錯、沒有、不需要、不代表、不一定、不只、與其」等否定詞，後面接「是、而是、只是、在於、更是、不如」等肯定轉折，就算一次；也計入「不只……更」與「說的是……更……的是」；Threads 與 Facebook 共用此規則。";
 
-function countComparisonPhrases(text: string): number {
-  return THREADS_COMPARISON_PATTERNS.reduce((count, pattern) => {
-    pattern.lastIndex = 0;
-    return count + (text.match(pattern) || []).length;
-  }, 0);
+function termMatches(text: string, terms: readonly string[]): Array<{ start: number; end: number }> {
+  const pattern = new RegExp(terms.slice().sort((a, b) => b.length - a.length).join("|"), "gu");
+  return Array.from(text.matchAll(pattern), (match) => ({ start: match.index || 0, end: (match.index || 0) + match[0].length }));
+}
+
+/** 同句及相鄰句否定接肯定的通用對比計數，供 Threads 與 Facebook 共用。 */
+export function countComparisonPhrases(text: string): number {
+  const sentences = String(text || "").split(/[。！？!?\n]+/u).map((part) => part.trim()).filter(Boolean);
+  let count = 0;
+  for (let index = 0; index < sentences.length; index += 1) {
+    const negations = termMatches(sentences[index], COMPARISON_NEGATIONS);
+    const turns = termMatches(sentences[index], COMPARISON_TURNS);
+    const usedTurns = new Set<number>();
+    let unmatchedNegations = 0;
+    let localMatches = 0;
+    for (const negation of negations) {
+      const turnIndex = turns.findIndex((turn, turnIdx) => turn.start >= negation.end && !usedTurns.has(turnIdx));
+      if (turnIndex >= 0) {
+        usedTurns.add(turnIndex);
+        count += 1;
+        localMatches += 1;
+      } else {
+        unmatchedNegations += 1;
+      }
+    }
+    if (unmatchedNegations && localMatches === 0 && sentences[index + 1]) {
+      const nextTurns = termMatches(sentences[index + 1], COMPARISON_TURNS);
+      const nextNegations = termMatches(sentences[index + 1], COMPARISON_NEGATIONS);
+      const leadingTurns = nextTurns.filter((turn) => !nextNegations.some((negation) => negation.start < turn.start));
+      count += Math.min(unmatchedNegations, leadingTurns.length);
+    }
+    const legacySpokenContrast = /說的是[^。！？\n]{0,100}?更[^。！？\n]{0,30}?的[，、\s]*是/gu;
+    count += (sentences[index].match(legacySpokenContrast) || []).length;
+    if (sentences[index].includes("說的是") && sentences[index + 1] && /更[^。！？\n]{0,30}?的[，、\s]*是/u.test(sentences[index + 1])) count += 1;
+  }
+  return count;
 }
 
 export const THREADS_EXAMPLE_QUESTIONS = [
@@ -177,7 +202,7 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
 export function buildThreadsRewritePrompt(input: { basePrompt: string; draft: string; reason: string }): string {
   return [
     input.basePrompt,
-    "這是唯一一次重寫。逐項修正檢查命中，不保留錯誤版本的句子；輸出前重新核對全部條件。",
+    "這是本流程中的一次確定性格式重寫；格式與內容重寫合計最多兩次。逐項修正檢查命中，不保留錯誤版本的句子，不新增對比句，也不新增題目沒有的事實；輸出前重新核對全部條件。",
     `硬條件：全文 150 到 250 個 Unicode 字元，目標 180 到 210 字；3 到 5 段、段間空一行、每段最多 80 字；第一段是所選鉤子的單一句，最多 25 字；${THREADS_COMPARISON_RULE} 好處段在最後或倒數第二段，明確寫一個讀者現在能做的動作；正文有一句「我」的判斷；不出現框架名稱；例子三問全答是；readerAction 寫出具體做法。`,
     `需修正：${input.reason}`,
     `上一版正文：${input.draft}`,

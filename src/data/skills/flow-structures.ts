@@ -473,7 +473,7 @@ export function readFlowStructureFromPrompt(prompt: string): string | null {
 export const FLOW_DIRECTIVE_MARK = "【本篇流量結構：";
 
 /** 送給 Maya 的結構指令 */
-export function buildFlowStructureDirective(id: string, brandValue = "", opts: { keepOpening?: boolean } = {}): string {
+export function buildFlowStructureDirective(id: string, brandValue = "", opts: { keepOpening?: boolean; noCitationStory?: boolean } = {}): string {
   const s = FLOW_STRUCTURES[id];
   if (!s) return "";
   const brand = flowBrandFrom(brandValue);
@@ -496,6 +496,7 @@ export function buildFlowStructureDirective(id: string, brandValue = "", opts: {
     `- 源頭招牌句：${signatures}。`,
     `【品牌語氣】${BRAND_TONE[brand]}`,
     "【紅線】不編數字、成效、見證；虛構人物可以用，但不說成真實客戶；文章裡不寫「故事情境為示意」這類聲明；不預告下一篇；不用破折號與 Markdown。",
+    opts.noCitationStory ? "【題目含不引用的故事限制】結構要求故事或案例時，題目未提供素材就省略故事步驟，改用讀者自己的處境；若必須舉例，只能明確標示為「假設」情境。不得把虛構情境或一般比喻寫成真實事件，不得寫成「許多企業／老闆都如此」等未提供依據的統計或經驗斷言；不得新增題目沒有的年份、人名、公司或機構名、數字、統計與歷史事件。此限制優先於骨架中的故事步驟。" : "",
   ].filter(Boolean).join("\n");
 }
 
