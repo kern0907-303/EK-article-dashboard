@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  THREADS_EXAMPLE_QUESTIONS, THREADS_HOOK_IDS, THREADS_MASTER_RULES, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
+  THREADS_EXAMPLE_QUESTIONS, THREADS_HOOK_IDS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
   THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings,
   checkThreadsParagraphs, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 
-assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2");
+assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.1");
 assert.deepEqual([...THREADS_HOOK_IDS], ["challenge", "you", "freeinfo"]);
 assert.deepEqual([...THREADS_STRUCTURE_IDS], ["J1", "J3", "D2", "J4", "D1", "C7", "C5"]);
 assert.equal(THREADS_SELECTION_QUESTIONS.length, 3);
@@ -31,11 +31,12 @@ for (const id of THREADS_STRUCTURE_IDS) {
   assert.ok(prompt.includes("語法正確的 JSON 物件"));
   assert.ok(prompt.includes("challenge（挑戰讀者）"));
   assert.ok(prompt.includes("讀者看完能做什麼"));
-  assert.ok(prompt.includes("大師規則"));
+  assert.ok(prompt.includes("寫作規則（依接話五步分組"));
+  assert.ok(prompt.includes("H1 "));
+  assert.ok(prompt.includes("X1 "));
   assert.ok(!/book_notes:/u.test(prompt));
 }
 
-assert.equal(THREADS_MASTER_RULES.length, 9);
 const hookMigration = readFileSync("docs/sql/2026-12-08_threads_hook_metadata.sql", "utf8");
 assert.ok(hookMigration.includes("jsonb_build_object('threads_hook_id', v_hook_id)"));
 assert.ok(hookMigration.includes("not between 1 and 500"), "品質警示不阻擋、仍保留 Threads 平台字數上限");
@@ -58,8 +59,18 @@ const warnings = checkThreadsWarnings("很多人不是沒努力，是沒停下�
 assert.equal(warnings.notButIsCount, 2);
 assert.equal(warnings.startsManyPeople, true);
 assert.equal(warnings.stancePresent, true);
-assert.deepEqual(warnings.hits, ["not_but_is_over_once", "many_people_opening"]);
+assert.deepEqual(warnings.hits, ["comparison_phrase_over_once", "many_people_opening"]);
 assert.equal(checkThreadsWarnings("有個女生後來換了工作").startsInventedPerson, true);
+const nasDec8 = [
+  "你說了幾次話，發現他回應的方式換了一個人。",
+  "很多人談到孩子離家，說的是捨不得。但我覺得更難的，是他還在，卻用一套你不熟悉的方式和你說話。",
+  "不是他疏遠你，是他在用成人的位置站回來。而你還拿著媽媽的接球方式，接了一個不一樣的球。",
+  "今天可以試一件事：他說完一句話，先不給建議，說「你是怎麼想的？」就停在那裡，聽他講完。這一步比調整語氣快，也更讓他覺得被當成人看。",
+  "關係沒有壞，只是換了一個階段，你們都在重新找位置。",
+].join("\n\n");
+assert.equal(checkThreadsWarnings(nasDec8).comparisonPhraseCount, 3, "12/8 NAS 試稿的六類對比句型合計要算出三次");
+assert.equal(checkThreadsWarnings(nasDec8).startsManyPeople, true, "段落開頭禁用詞要檢查全文");
+assert.deepEqual(checkThreadsV2HardRules(nasDec8).bannedHookParagraphs, [2]);
 assert.equal(checkThreadsParagraphs("第一段。\n\n第二段。\n\n第三段。").valid, true);
 assert.ok(checkThreadsParagraphs("單一段落沒有空行分隔。").hits.includes("missing_paragraphs"));
 assert.ok(checkThreadsParagraphs(["甲".repeat(81), "第二段", "第三段"].join("\n\n")).hits.includes("paragraph_over_80_chars"));
@@ -69,11 +80,17 @@ assert.ok(checkThreadsV2HardRules("沒分段的長文，第一句很短。".padE
 const longHook = ["這個開場句超過了規定的二十五個字而且還在繼續說明細節。", "我看過很多這樣的情況。", "寫下今天要做的第一個小步驟。"].join("\n\n");
 assert.ok(checkThreadsV2HardRules(longHook).hits.includes("hook_over_25_chars"));
 const twoNotIs = ["工作分潤先談清楚。", "不是出資少就沒貢獻，是分工沒有對齊。", "不是合約寫錯，是權責還沒談完。", "列出雙方各自負責的項目。"].join("\n\n");
-assert.ok(checkThreadsV2HardRules(twoNotIs).hits.includes("not_but_is_over_once"));
+assert.equal(checkThreadsV2HardRules(twoNotIs).comparisonPhraseCount, 2);
+assert.ok(checkThreadsV2HardRules(twoNotIs).hits.includes("comparison_phrase_over_once"));
+const allComparisonForms = "沒有說錯，只是漏了重點。不一定是準備不足。說的是忙，但更難的是沒人接手。與其硬撐，不如先分工。不只省時間，更減少重工。";
+assert.equal(checkThreadsWarnings(allComparisonForms).comparisonPhraseCount, 5);
+const bannedMiddle = ["第一段有場景。", "最近忙到很晚。", "有個男生說他很累。"].join("\n\n");
+assert.deepEqual(checkThreadsV2HardRules(bannedMiddle).bannedHookParagraphs, [2, 3]);
 const noBenefitAction = ["分潤爭議很少只關於錢。", "我認為雙方要先說清楚各自期待。", "真正難談的，是彼此怎麼看公平。", "你會怎麼選？"].join("\n\n");
 assert.ok(checkThreadsV2HardRules(noBenefitAction).hits.includes("benefit_action_missing"));
 const explicitBenefitAction = ["你把他送出門，回頭發現家裡安靜。", "我覺得關係變了，溝通也得跟著調整。", "下次他傳訊息，換成問一件他最近在意的事，問完等他回。", "你最近一次和孩子好好說話是什麼時候？"].join("\n\n");
 assert.equal(checkThreadsV2HardRules(explicitBenefitAction).benefitActionFound, true);
+assert.equal(checkThreadsV2HardRules("今晚選五題你確定會的，不翻書，把解題過程大聲說出來。").benefitActionFound, true);
 assert.equal(checkThreadsWarnings("我不同意這種分潤方式。").stancePresent, true);
 assert.equal(normalizeThreadsReviewAction("通過"), "approve");
 assert.equal(normalizeThreadsReviewAction("擋下"), "block");

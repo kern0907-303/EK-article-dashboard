@@ -1,6 +1,8 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { buildThreadsContentReviewPrompt, buildThreadsContentRewritePrompt, parseThreadsContentReview, reviewAndRewriteThreadsContent } from "@/data/skills/threads-content-review";
+import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
@@ -157,9 +159,49 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const first = await extractPost(await askAi(basePrompt), basePrompt);
   const firstReasons = threadsQualityReasons(first, brand);
   let final = first;
-  const rewriteAttempted = firstReasons.length > 0;
-  if (rewriteAttempted) final = await extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: firstReasons.join("；") })), basePrompt);
-  const finalReasons = threadsQualityReasons(final, brand);
+  let rewriteCount = 0;
+  const formatRewriteAttempted = firstReasons.length > 0;
+  if (formatRewriteAttempted) {
+    final = await extractPost(await askAi(buildThreadsRewritePrompt({ basePrompt, draft: first.post, reason: firstReasons.join("；") })), basePrompt);
+    rewriteCount += 1;
+  }
+
+  let reviewPass: boolean | null = null;
+  let reviewFailedRuleIds: string[] = [];
+  let finalFailedRuleIds: string[] = [];
+  let reviewFix = "";
+  let contentRewriteAttempted = false;
+  let finalReasons = threadsQualityReasons(final, brand);
+  if (!finalReasons.length) {
+    const reviewResult = await reviewAndRewriteThreadsContent({
+      post: final,
+      review: async (post) => {
+        try {
+          return parseThreadsContentReview(await askAi(buildThreadsContentReviewPrompt({ brand, sceneSummary, post: post.post })));
+        } catch {
+          return parseThreadsContentReview("");
+        }
+      },
+      rewrite: async (review) => {
+        const prompt = buildThreadsContentRewritePrompt({ basePrompt, post: final.post, review });
+        try {
+          return await extractPost(await askAi(prompt), basePrompt);
+        } catch {
+          return final;
+        }
+      },
+    });
+    reviewPass = reviewResult.reviewPass;
+    reviewFailedRuleIds = reviewResult.reviewFailedRuleIds;
+    finalFailedRuleIds = reviewResult.finalFailedRuleIds;
+    reviewFix = reviewResult.review.fix;
+    contentRewriteAttempted = reviewResult.rewriteAttempted;
+    if (contentRewriteAttempted) {
+      final = reviewResult.post;
+      rewriteCount += 1;
+      finalReasons = threadsQualityReasons(final, brand);
+    }
+  }
   const warningChecks = checkThreadsWarnings(final.post);
   const paragraphChecks = checkThreadsParagraphs(final.post);
   const hardChecks = checkThreadsV2HardRules(final.post);
@@ -167,26 +209,39 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   if (!final.post || charCount > 500) throw new Error(`Threads 正文長度 ${charCount}，需大於 0 且不超過 500 字`);
   const publishCheck = inspectForPublish(final.post, brand, "warm");
   if (!publishCheck.passed) throw new Error(`品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`);
+  const contentReviewHits = finalFailedRuleIds.map((id) => {
+    const rule = WRITING_RULES.find((item) => item.id === id);
+    return `內容審稿 ${id}｜${rule?.title || "未知規則"}（重寫後未再次模型審稿）：${reviewFix}`;
+  });
   return {
     post: final.post,
     exampleAnswers: final.exampleAnswers,
     qa: {
+      writing_rules_version: WRITING_RULES_VERSION,
+      threads_method_version: THREADS_METHOD_VERSION,
+      review_pass: reviewPass,
+      review_failed_rule_ids: reviewFailedRuleIds,
+      final_failed_rule_ids: finalFailedRuleIds,
+      rewrite_count: rewriteCount,
       hook_id: hookId,
       example_answers: final.exampleAnswers,
       example_all_passed: final.exampleAnswers.length === 3 && final.exampleAnswers.every(Boolean),
       reader_action: final.readerAction,
-      rewrite_attempted: rewriteAttempted,
-      rewrite_attempt_count: rewriteAttempted ? 1 : 0,
+      rewrite_attempted: rewriteCount > 0,
+      rewrite_attempt_count: rewriteCount,
+      format_rewrite_attempted: formatRewriteAttempted,
+      content_rewrite_attempted: contentRewriteAttempted,
       rewrite_reasons: firstReasons,
-      needs_manual_review: finalReasons.length > 0,
-      manual_review_hits: finalReasons,
+      needs_manual_review: finalReasons.length > 0 || finalFailedRuleIds.length > 0,
+      manual_review_hits: [...finalReasons, ...contentReviewHits],
       ai_cliche: {
         not_but_is_count: warningChecks.notButIsCount,
+        comparison_phrase_count: warningChecks.comparisonPhraseCount,
         starts_many_people: warningChecks.startsManyPeople,
         starts_invented_person: warningChecks.startsInventedPerson,
       },
       stance_present: warningChecks.stancePresent,
-      warning_hits: [...new Set([...warningChecks.hits, ...paragraphChecks.hits, ...hardChecks.hits, ...finalReasons])],
+      warning_hits: [...new Set([...warningChecks.hits, ...paragraphChecks.hits, ...hardChecks.hits, ...finalReasons, ...contentReviewHits])],
       paragraphs: {
         count: paragraphChecks.count,
         lengths: paragraphChecks.lengths,
@@ -221,7 +276,7 @@ async function getHistoricalHitRates(brand: ThreadsBrand, qa: Record<string, any
   const cliche = history.map((item) => item.ai_cliche || {});
   const count = history.length + 1;
   const currentWarnings: string[] = qa.warning_hits || [];
-  const previousAnyCliche = cliche.filter((item) => Number(item.not_but_is_count || 0) > 1 || item.starts_many_people || item.starts_invented_person).length;
+  const previousAnyCliche = cliche.filter((item) => Number(item.comparison_phrase_count ?? item.not_but_is_count ?? 0) > 1 || item.starts_many_people || item.starts_invented_person).length;
   const previousExampleFail = history.filter((item) => item.example_all_passed === false).length;
   const previousMissingStance = history.filter((item) => item.stance_present === false).length;
   return {
@@ -235,7 +290,7 @@ async function getHistoricalHitRates(brand: ThreadsBrand, qa: Record<string, any
 
 function clicheFlagsCurrent(qa: Record<string, any>): boolean {
   const cliche = qa.ai_cliche || {};
-  return Number(cliche.not_but_is_count || 0) > 1 || Boolean(cliche.starts_many_people) || Boolean(cliche.starts_invented_person);
+  return Number(cliche.comparison_phrase_count ?? cliche.not_but_is_count ?? 0) > 1 || Boolean(cliche.starts_many_people) || Boolean(cliche.starts_invented_person);
 }
 
 async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T> {

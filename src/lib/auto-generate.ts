@@ -37,6 +37,7 @@ import { renderCardJpeg } from "@/lib/card-render-server";
 import { uploadPublicJpeg } from "@/lib/social-image-server";
 import { getPipelineProvider } from "@/lib/ai-setting-server";
 import { buildProjectFactsDirective } from "@/lib/projects-server";
+import { buildWritingRulesPrompt } from "@/data/skills/writing-rules";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -290,6 +291,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const projectFacts = buildProjectFactsDirective(projectGuidelines);
   const brandName = brandNameOf(brandId);
   const plan = planStyles(prompt, seed, history, brandId);
+  const facebookWritingRules = buildWritingRulesPrompt("facebook");
   const base = experimentDirective ? `${prompt}\n\n${experimentDirective}` : prompt;
   const irisPrompt = `依據以下社群文案主題整理關鍵字，不得增加未提供事實：${prompt}`;
   // 引經據典只能用知識庫。拿不到出處就整篇禁止引用，不讓模型憑記憶補一本書上去。
@@ -306,7 +308,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
 
   const generated = await retry(async () => {
     const result = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
-      maya: `${base}\n\n${plan.directive}\n\n${VOICE_DIRECTIVE}\n\n${citationDirective}${projectFacts ? `\n\n${projectFacts}` : ""}`,
+      maya: `${base}\n\n${plan.directive}\n\n寫作規則（依 Threads v2.1 相同分組，每條都要套用）：\n${facebookWritingRules.join("\n")}\n\n${VOICE_DIRECTIVE}\n\n${citationDirective}${projectFacts ? `\n\n${projectFacts}` : ""}`,
       iris: irisPrompt,
     }, undefined, undefined, "facebook");
     const text = result.dispatchData?.social_copy;
