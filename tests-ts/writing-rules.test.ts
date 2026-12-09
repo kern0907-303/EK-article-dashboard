@@ -101,6 +101,13 @@ assert.deepEqual(findUnsupportedFactStatements("不用花超過五分鐘，也�
 assert.deepEqual(findUnsupportedFactStatements("考前一週，把寫錯的題目唸出來，蓋住答案。", "準備證照考試，練習在壓力下找回記憶。"), [], "讀者考前練習中的一週時間不得列 F1");
 assert.deepEqual(findUnsupportedFactStatements("五分鐘，不用開會。", "今天把合夥違約條款找出來。"), [], "讀者動作裡的五分鐘安排不得列 F1");
 assert.deepEqual(findUnsupportedFactStatements("問完停一秒，再開口，你說話的方式會不一樣。", "重新學習怎麼和成年的兒子說話。"), [], "讀者溝通動作裡的一秒不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("下次他傳訊息來，先問一個問題再說任何事。", "單親媽媽陪著兒子長大，母子倆十多年來什麼都聊。"), [], "問讀者一個問題是動作指引，不是新增統計");
+assert.deepEqual(findUnsupportedFactStatements("兩個人說的不在同一層，彼此都覺得沒被聽見。", "單親媽媽陪著兒子長大，母子倆十多年來什麼都聊。"), [], "題目提供的母子關係足以支持兩個人的描述");
+assert.deepEqual(findUnsupportedFactStatements("知道這些數字，跟看懂這些數字的流動，完全是兩件事。", "小企業月底檢查應收款、庫存和固定成本。"), [], "抽象論述的『兩件事』不是外部統計");
+assert.deepEqual(findUnsupportedFactStatements("這是兩件不同的事。", "小企業月底檢查應收款、庫存和固定成本。"), [], "抽象論述的『兩件不同的事』不是外部統計");
+assert.deepEqual(findUnsupportedFactStatements("倉儲裡的庫存，要等到變現那一天才能變成可用資金。", "小企業月底檢查應收款、庫存和固定成本。"), [], "泛指時間的『那一天』不是新增數字事實");
+assert.deepEqual(findUnsupportedFactStatements("今天就能填好的四個動作", "小企業月底檢查應收款、庫存和固定成本。"), [], "文章自己的步驟數不是外部事實");
+assert.deepEqual(findUnsupportedFactStatements("這兩件事之外，有五個人也提供了統計。", "小企業月底檢查應收款、庫存和固定成本。"), ["這兩件事之外，有五個人也提供了統計。"], "句子其他位置出現的真實數字仍須檢出");
 assert.deepEqual(findUnsupportedFactStatements("今天花一點時間填一次，你對這個月的掌握度會有實質改變。", "應收款、庫存、固定成本與付款日。"), [], "讀者填寫動作的時間和次數不得列 F1");
 assert.deepEqual(findUnsupportedFactStatements("很多關係就在這裡鬆開或卡死。", "母子重新學習怎麼說話。"), ["很多關係就在這裡鬆開或卡死。"], "對群體關係的概括判斷要列 F1");
 assert.deepEqual(findUnsupportedFactStatements("許多管理者把報表整理得很工整。", "小企業檢查現金流。"), ["許多管理者把報表整理得很工整。"], "管理者群體概括要列 F1");
@@ -128,6 +135,7 @@ for (const required of ["H1／H3", "H6", "V2／V3", "X1–X3", "T5", "F1", "COMP
 assert.ok(facebookReviewPrompt.includes("台灣 5 到 50 人企業主"));
 assert.ok(facebookReviewPrompt.includes("1897") && facebookReviewPrompt.includes("明確標示為「假設」"));
 assert.ok(facebookReviewPrompt.includes("F1 不抓的三種例子"));
+assert.ok(facebookReviewPrompt.includes("今天列出四個步驟"), "文章自己的程序步驟數不得列 F1");
 assert.ok(facebookReviewPrompt.includes("『往往』等一般論述語氣本身不是統計") && facebookReviewPrompt.includes("作者觀點／比喻"), "F1 要排除一般論述、觀點和比喻");
 assert.ok(facebookReviewPrompt.includes("已由程式計數：3 次"));
 const fbRewritePrompt = buildContentRewritePrompt({
@@ -136,6 +144,12 @@ const fbRewritePrompt = buildContentRewritePrompt({
 assert.ok(fbRewritePrompt.includes("F1：") && fbRewritePrompt.includes("COMP："));
 assert.ok(fbRewritePrompt.includes("不新增對比句") && fbRewritePrompt.includes("不加入題目／摘要沒有的事實"));
 assert.ok(fbRewritePrompt.includes("按正文順序只保留第一處對比句") && fbRewritePrompt.includes("直到計數不超過一次"));
+const noCitationFbRewritePrompt = buildContentRewritePrompt({
+  platform: "facebook", basePrompt: "【不引用】只使用應收款、庫存與固定成本。", post: "某一個星期，固定成本先支付，兩週後應收款才進來。",
+  review: { pass: false, failedRuleIds: ["F1"], fix: "刪掉時間情境，改用讀者處境。" },
+});
+assert.ok(noCitationFbRewritePrompt.includes("【不引用 FB 重寫硬限制】") && noCitationFbRewritePrompt.includes("某一個星期……兩週後"));
+assert.ok(noCitationFbRewritePrompt.includes("如果你的固定成本付款日早於應收款預計入帳日"));
 const threadsRewritePrompt = buildContentRewritePrompt({ platform: "threads", basePrompt: "原題目", post: "有件事要想清楚。", review: { pass: false, failedRuleIds: ["V2"], fix: "加上具體動作。" } });
 assert.ok(threadsRewritePrompt.includes("以明確動詞開始的具體動作"), "Threads V2 重寫要包含讀者可做的動作");
 const noCitationFlow = buildFlowStructureDirective("J1", "i8", { noCitationStory: true });
