@@ -3,7 +3,7 @@ import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId }
 import { buildWritingRulesPrompt, WRITING_RULES_VERSION } from "@/data/skills/writing-rules";
 
 /** Threads 直寫規格的唯一文字來源。修改這裡的定案規則，不另在路由複製提示詞。 */
-export const THREADS_METHOD_VERSION = "threads-direct-v2.2";
+export const THREADS_METHOD_VERSION = "threads-direct-v2.3";
 export { WRITING_RULES_VERSION };
 export const THREADS_HOOK_IDS = THREADS_OPENING_STYLE_IDS;
 export type ThreadsHookId = ThreadsOpeningStyleId;
@@ -27,11 +27,16 @@ export const THREADS_REPLY_STEPS = [
 ] as const;
 
 export const THREADS_FRAMEWORK_NAMES = ["意識結構", "生命數字", "生命靈數", "靈數命盤", "信息場", "資訊場", "量子調頻"] as const;
-const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|先問自己|問自己|先問|問一件|問他|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
+const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|先問自己|問自己|先問|問一件|問他|問完|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|停一秒|開口|唸出|念出|蓋住|遮住|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
 const THREADS_BANNED_HOOK = /^[\s「【（(]*(?:很多人|最近|有個人|有個女生|有個男生|在這個時代)/u;
 
 const COMPARISON_NEGATIONS = ["並不是", "不是", "不在", "沒有錯", "沒有", "不需要", "不代表", "不一定", "不只", "與其"] as const;
 const COMPARISON_TURNS = ["而是", "只是", "在於", "更是", "不如", "是", "更"] as const;
+const STRUCTURAL_COMPARISONS = [
+  { lead: "以為", turn: "其實" },
+  { lead: "表面上", turn: "(?:其實|底層|實際上)" },
+  { lead: "看起來", turn: "其實" },
+] as const;
 export const THREADS_COMPARISON_RULE = "全篇最多一次對比句：同一句或相鄰兩句中，前句出現「不是、並不是、不在、沒有錯、沒有、不需要、不代表、不一定、不只、與其」等否定詞，後面接「是、而是、只是、在於、更是、不如」等肯定轉折，就算一次；也計入「不只……更」與「說的是……更……的是」；Threads 與 Facebook 共用此規則。";
 
 function termMatches(text: string, terms: readonly string[]): Array<{ start: number; end: number }> {
@@ -68,6 +73,12 @@ export function countComparisonPhrases(text: string): number {
     const legacySpokenContrast = /說的是[^。！？\n]{0,100}?更[^。！？\n]{0,30}?的[，、\s]*是/gu;
     count += (sentences[index].match(legacySpokenContrast) || []).length;
     if (sentences[index].includes("說的是") && sentences[index + 1] && /更[^。！？\n]{0,30}?的[，、\s]*是/u.test(sentences[index + 1])) count += 1;
+    for (const { lead, turn } of STRUCTURAL_COMPARISONS) {
+      const withinSentence = new RegExp(`${lead}[^。！？!?\\n]{0,120}?(?:${turn})`, "gu");
+      const matches = sentences[index].match(withinSentence) || [];
+      count += matches.length;
+      if (!matches.length && sentences[index + 1] && sentences[index].includes(lead) && new RegExp(turn, "u").test(sentences[index + 1])) count += 1;
+    }
   }
   return count;
 }

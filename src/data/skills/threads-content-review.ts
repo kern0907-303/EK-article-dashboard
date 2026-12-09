@@ -5,13 +5,26 @@ export type ContentReviewPlatform = "threads" | "facebook";
 export interface ContentReview {
   pass: boolean;
   failedRuleIds: string[];
+  skippedRuleIds?: string[];
+  factQuotes?: string[];
+  factKinds?: string[];
+  factEntities?: string[];
   fix: string;
 }
 export type ThreadsContentReview = ContentReview;
+export type FinalReviewSeverity = "pass" | "minor" | "major";
 
 const FACT_SENTENCE_SPLIT = /(?<=[。！？!?；;])|\n+/u;
-const NUMBER_FACT = /(?<!第)(?<!哪)(?<!每)(?<!某)(\d[\d,.]*|[零〇一二兩三四五六七八九十百千萬幾]+(?:多|幾|左右)?)(?:\s*)(%|％|年|個月|月份|月|週|周|天|日|次|人|家|間|元|萬元|萬|億|倍|歲|小時|分鐘|秒|筆|台|位)/gu;
-const STAT_FACT = /(?:大多數|多數|許多|很多|不少|普遍|最常|常見|往往|經常|常常|極少|幾乎|平均|超過)/u;
+const NUMBER_FACT = /(?<!第)(?<!哪)(?<!每)(?<!某)(\d[\d,.]*|[零〇一二兩三四五六七八九十百千萬幾]+(?:多|幾|左右)?)(?:\s*)(%|％|年|個月|月份|月|週|周|天|日|次|人|家|間|元|萬元|萬|億|倍|歲|小時|分鐘|秒|筆|台|位|個|件|題|項|欄|份)/gu;
+const YEAR_FACT = /(?<!\d)(?:1[5-9]\d{2}|20\d{2}|21\d{2})年?/gu;
+const STAT_FACT = /(?:(?:大多數|多數|大部分|大部份|多半|許多|很多|不少)(?:人|父母|媽媽|母親|爸爸|父親|家長|管理者|老闆|企業主|企業|公司|關係|家庭|孩子|員工|顧客)|普遍(?:認為|都|存在))/u;
+const READER_ACTION_FACT = /(?:找一份|寫下|寫一句|寫一遍|列出|記下|標記|準備|畫出|填寫|填完|打開|安排|設定|選出|對照|檢查|圈起來|圈出|坐下來|動手|開始|試著|試一次|計時|練習|提取|作答|默寫|複習|重做|排練|把[^。！？\n]{0,24}(?:唸出|念出|蓋住|遮住|寫|讀|找|看|填|圈|問|做|練|計時|選|記|列|整理|準備|試|放|擺|排列|對齊)|問完|停一秒|開口|花.{0,8}時間|填一次|不用開會|不用換教材|不用(?:花|另外排|額外排)|不必花|無須花|分鐘[^。！？\n]{0,10}(?:做|完成))/u;
+const A3_BASELINE = /(?:留言(?:區)?[^。！？\n]{0,40}(?:說|認為|覺得|主張|多數|主流)|(?:常見|主流|普遍|一般人|多數人|大多數人)(?:的)?(?:說法|看法|觀點|認為|覺得)|大家(?:都|常|普遍)?(?:說|認為|覺得)|直覺說法)/u;
+const WORLD_CLAIM = /(?:研究(?:顯示|指出|發現)|統計(?:顯示|指出)|數據(?:顯示|指出)|調查(?:顯示|發現)|歷史事件|史料|造成|導致|上升|下降|增加|減少|達到)/u;
+const QUESTION_SENTENCE = /(?:[？?]|(?:嗎|呢|何時|如何|怎麼|哪(?:一天|一筆|一個|一項|一年))\s*[」』】）)]*|(?:你|你們|讀者)?[^。！？]{0,50}是否[^。！？]*[。！？]?)[.。！？]?$/u;
+const INDEFINITE_QUANTITY = /幾/u;
+const EQUIVALENT_COUNT_UNITS = new Set(["人", "家", "間", "次", "筆", "台", "位", "個", "件", "題", "項", "欄", "份"]);
+const FACT_KINDS = ["年份", "人名", "公司名", "機構名", "統計數字", "研究結果", "歷史事件", "群體概括"] as const;
 const FORBIDDEN_FIX_COMPARISON = /(?:不是|並不是|不在|沒有|不需要|不代表|不一定|不只|與其)[^。！？!?\n]{0,100}(?:是|而是|只是|在於|更是|不如)/u;
 const SAFE_FIX_DIRECTION = "只修正 failedRuleIds 指向的問題與硬性檢查，改用題目已有的內容和讀者處境直述；不要加入對比句或新事實。";
 
@@ -44,23 +57,41 @@ function numericFactKeys(text: string): Set<string> {
     if (unit === "月份") unit = "月";
     if (unit === "萬元") unit = "元";
     keys.add(number + unit);
+    if (EQUIVALENT_COUNT_UNITS.has(unit)) keys.add(number + "#count");
+  }
+  if (/(?:發文者|媽媽|母親|爸爸|父親|家長)(?:與|和).{0,8}(?:朋友|兒子|女兒|孩子)|母子倆|母女倆|父子倆|父女倆|雙方/u.test(String(text || ""))) {
+    keys.add("2人");
+    keys.add("兩人");
+    keys.add("兩個人");
   }
   return keys;
 }
 
-/** Deterministic guard for unsupported numeric facts and broad statistical claims. */
+/** Deterministic guard for unsupported world facts; reader actions/questions are not factual claims. */
 export function findUnsupportedFactStatements(post: string, source: string): string[] {
   const sourceNumbers = numericFactKeys(source);
   return [...new Set(String(post || "").split(FACT_SENTENCE_SPLIT).map((item) => item.trim()).filter(Boolean).filter((sentence) => {
+    if (QUESTION_SENTENCE.test(sentence) || /(?:假設|假想|假設情境)/u.test(sentence)) return false;
+    if (source.includes(sentence)) return false;
+    const unsupportedYear = [...sentence.matchAll(YEAR_FACT)].some((match) => !source.includes(match[0]));
+    const readerAction = READER_ACTION_FACT.test(sentence) && !WORLD_CLAIM.test(sentence);
+    const readerCondition = /(?:你|你們|讀者|帳上)/u.test(sentence) && /(?:如果|若|一旦|假如)/u.test(sentence) && !WORLD_CLAIM.test(sentence);
     const unsupportedNumber = [...sentence.matchAll(NUMBER_FACT)].some((match) => {
+      if (readerAction || readerCondition) return false;
+      if (INDEFINITE_QUANTITY.test(match[1])) return false;
       const number = match[1].replace(/[,.\s]/gu, "").replace(/(?:多|幾|左右)$/u, "");
       let unit = match[2];
       if (unit === "月份") unit = "月";
       if (unit === "萬元") unit = "元";
-      return !sourceNumbers.has(number + unit);
+      return !sourceNumbers.has(number + unit) && !(EQUIVALENT_COUNT_UNITS.has(unit) && sourceNumbers.has(number + "#count"));
     });
-    const unsupportedStatistic = STAT_FACT.test(sentence) && !STAT_FACT.test(source);
-    return unsupportedNumber || unsupportedStatistic;
+    const unsupportedStatistic = [...sentence.matchAll(new RegExp(STAT_FACT.source, "gu"))].some((match) => {
+      const start = match.index || 0;
+      const context = sentence.slice(Math.max(0, start - 2), start + match[0].length).replace(/[\s，,、；;：:。.!！?？]/gu, "");
+      const normalizedSource = source.replace(/[\s，,、；;：:。.!！?？]/gu, "");
+      return !normalizedSource.includes(context);
+    });
+    return unsupportedYear || unsupportedNumber || unsupportedStatistic;
   }))];
 }
 
@@ -77,10 +108,36 @@ export interface ContentReviewRunResult<T> {
   reviewHistory: Array<{ post: T; review: ContentReview; hardIssues: string[] }>;
 }
 
-const THREADS_REQUIRED_IDS = ["H1", "H3", "H6", "A3", "V2", "V3", "P1", "P2", "A4", "X1", "X2", "X3", "T5", "F1", "COMP"] as const;
+export function classifyFinalReviewSeverity(input: {
+  reviewPass: boolean;
+  failedRuleIds: string[];
+  hardIssues: string[];
+  comparisonCount: number;
+}): FinalReviewSeverity {
+  const failed = new Set(input.failedRuleIds);
+  const severeRule = ["F1", "X1", "X2", "X3"].some((id) => failed.has(id));
+  const severeHardIssue = input.hardIssues.some((issue) =>
+    /(?:comparison_phrase_over_once|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
+  );
+  if (severeRule || severeHardIssue || input.comparisonCount > 1) return "major";
+  if (!input.reviewPass || input.failedRuleIds.length || input.hardIssues.length) return "minor";
+  return "pass";
+}
+
+export function minorReviewRuleTitles(failedRuleIds: string[]): string[] {
+  return [...new Set(failedRuleIds.map((id) => {
+    const rule = WRITING_RULES.find((item) => item.id === id);
+    if (rule) return rule.title;
+    if (id === "COMP") return "對比句型";
+    if (id === "F1") return "事實與題目一致";
+    return id;
+  }))];
+}
+
+const THREADS_REQUIRED_IDS = ["H1", "H2", "H3", "H6", "A3", "V2", "V3", "P1", "P2", "A4", "X1", "X2", "X3", "T5", "F1", "COMP"] as const;
 const FACEBOOK_REQUIRED_IDS = ["H1", "H3", "H6", "V2", "V3", "X1", "X2", "X3", "T5", "F1", "COMP"] as const;
 const SYNTHETIC_RULES: Record<string, string> = {
-  F1: "正文中的年份、人名、公司或機構名、數字、統計、歷史事件必須能在題目或摘要找到依據；沒有依據時刪除該原句，改用讀者自己的處境開場。",
+  F1: "只檢查題目或摘要沒有提供的世界事實：年份、人名、公司或機構名、統計數字、研究結果或歷史事件；讀者動作裡的時間和數量、問讀者自己的問題、明確標成假設的例子不列 F1。",
   COMP: THREADS_COMPARISON_RULE,
 };
 const FACEBOOK_TARGET_READERS: Record<string, string> = {
@@ -98,6 +155,7 @@ function defaultFailedReview(platform: ContentReviewPlatform): ContentReview {
   return {
     pass: false,
     failedRuleIds: [...requiredIds(platform)],
+    skippedRuleIds: [],
     fix: "審稿回覆不是可解析的規定 JSON，或含無效規則代碼，無法逐項確認必查項目；需人工核對。",
   };
 }
@@ -111,7 +169,7 @@ export function parseContentReview(text: string, platform: ContentReviewPlatform
       return defaultFailedReview(platform);
     }
     const allowed = new Set([...getWritingRuleChecks(platform).map((rule) => rule.id), "F1", "COMP"]);
-    const failedRuleIds = [...new Set(value.failedRuleIds.flatMap((rawId): string[] => {
+    let failedRuleIds = [...new Set(value.failedRuleIds.flatMap((rawId): string[] => {
       if (typeof rawId !== "string") return [];
       const id = rawId.trim();
       if (allowed.has(id)) return [id];
@@ -127,14 +185,63 @@ export function parseContentReview(text: string, platform: ContentReviewPlatform
       return [id];
     }))];
     if (failedRuleIds.some((id) => !allowed.has(id))) return defaultFailedReview(platform);
+    const skippedInput = value.skippedRuleIds === undefined ? [] : value.skippedRuleIds;
+    if (!Array.isArray(skippedInput)) return defaultFailedReview(platform);
+    const skippedRuleIds = [...new Set(skippedInput.filter((id): id is string => typeof id === "string").map((id) => id.trim()))];
+    if (skippedRuleIds.some((id) => id !== "A3" || !allowed.has(id))) return defaultFailedReview(platform);
+    const skippedA3 = skippedRuleIds.includes("A3");
+    if (skippedA3 && failedRuleIds.includes("A3")) failedRuleIds = failedRuleIds.filter((id) => id !== "A3");
     const rawFix = value.fix.trim() || (value.pass ? "已通過必查項目。" : "請修正列出的規則問題。");
-    const fix = FORBIDDEN_FIX_COMPARISON.test(rawFix) ? SAFE_FIX_DIRECTION : rawFix;
-    if (value.pass && failedRuleIds.length) return { pass: false, failedRuleIds, fix };
-    if (!value.pass && !failedRuleIds.length) return defaultFailedReview(platform);
-    return { pass: value.pass, failedRuleIds, fix };
+    const factQuotes = [...rawFix.matchAll(/原句[：:]\s*[『「]([^』」]+)[』」]/gu)].map((match) => match[1].trim());
+    const factKinds = FACT_KINDS.filter((kind) => new RegExp(`類型[：:]\\s*${kind}`, "u").test(rawFix));
+    const factEntities = [...rawFix.matchAll(/名稱[：:]\s*[『「]([^』」]+)[』」]/gu)].map((match) => match[1].trim());
+    const policyText = rawFix.replace(/原句[：:]\s*[『「][^』」]+[』」]/gu, "");
+    const fix = FORBIDDEN_FIX_COMPARISON.test(policyText) ? SAFE_FIX_DIRECTION : rawFix;
+    const pass = value.pass || (skippedA3 && !failedRuleIds.length);
+    if (pass && failedRuleIds.length) return { pass: false, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, fix };
+    if (!pass && !failedRuleIds.length) return defaultFailedReview(platform);
+    return { pass, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, fix };
   } catch {
     return defaultFailedReview(platform);
   }
+}
+
+/** Keep F1 only when code or a quoted, in-text fact provides evidence for it. */
+export function validateFactReviewEvidence(review: ContentReview, post: string, source: string): ContentReview {
+  if (!review.failedRuleIds.includes("F1")) return review;
+  if (findUnsupportedFactStatements(post, source).length) return review;
+
+  const validQuote = (review.factQuotes || []).some((quote) => {
+    if (!quote || !post.includes(quote)) return false;
+    if (findUnsupportedFactStatements(quote, source).length) return true;
+    const hasNamedEntity = (review.factEntities || []).some((entity) => quote.includes(entity) && !source.includes(entity));
+    return hasNamedEntity && (review.factKinds || []).some((kind) => kind === "人名" || kind === "公司名" || kind === "機構名");
+  });
+  if (validQuote) return review;
+
+  const failedRuleIds = review.failedRuleIds.filter((id) => id !== "F1");
+  return {
+    ...review,
+    pass: failedRuleIds.length === 0,
+    failedRuleIds,
+    factQuotes: [],
+    factKinds: [],
+    factEntities: [],
+    fix: failedRuleIds.length ? review.fix : "F1 未附可定位且符合必查類型的正文事實句；其餘項目通過。",
+  };
+}
+
+/** A3 needs a supplied comparison baseline; without one it is always skipped. */
+export function validateA3Evidence(review: ContentReview, source: string, platform: ContentReviewPlatform): ContentReview {
+  if (!getWritingRuleChecks(platform).some((rule) => rule.id === "A3") || A3_BASELINE.test(source)) return review;
+  const failedRuleIds = review.failedRuleIds.filter((id) => id !== "A3");
+  return {
+    ...review,
+    pass: failedRuleIds.length === 0,
+    failedRuleIds,
+    skippedRuleIds: [...new Set([...(review.skippedRuleIds || []).filter((id) => id !== "A3"), "A3"])],
+    fix: failedRuleIds.length ? review.fix : "題目沒有提供可比較的主流說法，A3 已略過；其餘必查項目通過。",
+  };
 }
 
 export const parseThreadsContentReview = (text: string): ThreadsContentReview => parseContentReview(text, "threads");
@@ -156,9 +263,11 @@ export function buildContentReviewPrompt(input: {
   const checks = input.platform === "threads"
     ? [
       "H1／H3：只看第一句。目標讀者會不會想讀第二句？第一句有沒有把目標讀者排除在外？若第一句說「這篇可以跳過／先不用看」或叫目標讀者離開，必列 H1 和 H3。",
+      "H2：只看第一句。若只有「合夥之前，先想清楚一件事。」或「有件事你要知道」這類占位句，沒有指出具體人物關係、事件或問題，必列 H2。第一句若已點出題目中的關係和溝通困境，例如「你想用新方式和他說話，卻不知道那是什麼」，不可只因句子概括或用了「那」就判 H2。",
       "H6：第一句開頭承諾的事，正文有沒有兌現？沒有就列 H6。",
-      "A3：觀點是否明確回應並不同於題目下常見的直覺說法？不得宣稱看過未提供的留言；若沒有留言文本，就以題目常見直覺作審稿判斷，不要只重述事件或給一般建議。沒有清楚不同角度就列 A3。",
+      "A3：先確認題目或摘要是否明確提供留言主流、常見說法或可比較的基準。有基準時，觀點和該說法不同才通過；相同就列 A3。若沒有提供比較基準，A3 回 skip，列入 skippedRuleIds，不得猜留言主流，也不算失敗。",
       "V2／V3：有沒有一個今天就能做、五分鐘內做得到的具體動作？缺少動作列 V2；動作太大或不易執行列 V3。",
+      "V3 反例：『今天找一份舊題，定好時間坐下來做完……五分鐘就能開始，不用另外排時間。』前面要求計時做完一份舊題，後面又說五分鐘即可，時間和份量互相矛盾，必列 V3。動作時間、份量要與實際動作一致且做得到。",
       "例子三問：\n" + THREADS_EXAMPLE_QUESTIONS.map((question, index) => (index + 1) + ". " + question).join("\n"),
       "例子三問任一不通過，依缺少的事實、人物或因果列 P1、P2 或 A4。",
       "題目沒提供的年齡、數字、人物身分細節或因果，不可當合理補充；依情況列 F1、P1、P2 或 A4。",
@@ -184,17 +293,18 @@ export function buildContentReviewPrompt(input: {
     ...checks,
     "X1–X3：有沒有自誇、靠幽默撐內容、假急迫或誇大？有就列對應 ID。",
     "T5：有沒有用了品牌框架名詞或行內術語，而不是讀者自己的話？有就列 T5。",
-    "F1：逐句核對正文中所有年份、人名、公司或機構名、數字、統計、歷史事件。題目／摘要沒有明確提供的項目一律列 F1。若 F1 失敗，fix 必須以「原句：『…』」逐字列出每一處新增事實句，再接一個刪除或改成讀者處境的修改方向；引句只供定位，不代表可保留。",
+    "F1 只查可驗證的外部事實陳述，包括年份、人名、公司或機構名、研究結果、統計數字、歷史事件與對群體的概括判斷。要抓的三種例子：(1)『1897 年某公司發生……』題目未提該年份或公司；(2)『多數父母都認為……』題目沒給這項群體判斷；(3)『研究顯示，七成企業……』題目沒給研究或統計。每一處必須在 fix 逐字引用正文原句，並標類型；人物或機構名也要在 fix 標出「名稱：『具體名稱』」。",
+    "F1 不抓的三種例子：(1) 讀者動作裡的時間／份量，如『五分鐘做一個步驟』或『把資料分成三欄』；(2) 問讀者自己的問題，如『你手邊目前金額最高的一筆應收款，預計哪一天入帳？』；(3) 明確寫成假設的例子、讀者條件情境、作者觀點／比喻，或題目已提供的數字。這些不列 F1。",
+    "F1 判斷界線：『往往』等一般論述語氣本身不是統計，必須明確說到一個群體並對該群體作概括判斷才列 F1。『我認為親子關係進入新階段』是觀點，不是可驗證的外部事實；『如果你有一筆應收款晚幾天入帳』是條件式讀者情境，不得當作真實事件。對觀點、比喻、建議、直接讀者處境不得列 F1。F1 的 fix 格式：原句：『完整正文句子』；類型：年份／人名／公司名／機構名／統計數字／研究結果／歷史事件／群體概括；修改方向：一句直述。沒有可逐字定位且符合類型的原句時，不得列 F1。",
     THREADS_COMPARISON_RULE + " 已由程式計數：" + comparisonCount + " 次。超過 1 次必列 COMP。",
-    "F1 不只核對專有名詞，也要核對所有新數量、時間長度與統計性說法；題目沒有提供或無法直接對應的句子，一律列 F1，不得把常識或推測當依據。",
     ...(input.hardIssues?.length ? ["程式硬性檢查已命中（不可忽略）：\n" + input.hardIssues.map((issue) => "- " + issue).join("\n")] : []),
     ...(input.platform === "facebook" && /【不引用】/u.test(input.source)
       ? ["題目含【不引用】：故事或案例只能明確標示為「假設」情境，或直接寫讀者自己的處境；不得寫成真實發生過。題目外的案例、年份、數字、人物或事件列 F1。"]
       : []),
     "fix 僅能寫一句修改方向，不得使用「不是／並不是／不在／沒有／不需要／不代表／不一定／不只／與其」接「是／而是／只是／在於／更是／不如」的對比句型，也不得加入題目沒有的事實。引用 F1 原句只為定位原文，不得在修改方向中複述為新事實。",
-    "任一必查項目不通過、無法判斷或回覆不完整，pass 必須為 false，failedRuleIds 列出相應 ID。全部通過才回 true 與空陣列。",
+    "任一必查項目不通過、無法判斷或回覆不完整，pass 必須為 false，failedRuleIds 列出相應 ID；A3 無比較基準時是唯一允許的 skip，列入 skippedRuleIds，不算失敗（適用於所有包含 A3 的平台規則）。其他項目通過且沒有 failedRuleIds 時 pass=true。",
     "failedRuleIds 只能列規則庫 ID 的單一代碼；合併項目必須拆開，例如 H1／H3 輸出 H1、H3，X1–X3 輸出 X1、X2、X3，不要輸出群組字串。",
-    '只輸出 JSON：{"pass":bool,"failedRuleIds":["H1"],"fix":"一句修改方向"}。不得附加 Markdown 或說明。',
+    '只輸出 JSON：{"pass":bool,"failedRuleIds":["H2"],"skippedRuleIds":["A3"],"fix":"一句修改方向；若列 F1，格式為原句：『完整正文句子』；類型：統計數字；修改方向：刪除新增事實。"}。不得附加 Markdown 或說明。',
   ].join("\n");
 }
 
@@ -229,11 +339,12 @@ export function buildContentRewritePrompt(input: {
     return SYNTHETIC_RULES[id] ? [id + "：" + SYNTHETIC_RULES[id]] : [];
   });
   const platformRules = input.platform === "threads"
-    ? "Threads 格式仍須符合 150 到 250 個 Unicode 字元、3 到 5 段、每段不超過 80 字；第一段是單句鉤子，最多 25 字。"
+    ? "Threads 格式仍須符合 150 到 250 個 Unicode 字元、3 到 5 段、每段不超過 80 字；第一段是單句鉤子，最多 25 字。V2 失敗時，正文必須有一句今天／今晚／現在就能照做、以明確動詞開始的具體動作，單獨的讀者提問不算動作。"
     : "維持原有 Facebook 長文格式與內容，不改既有 quality-gate 規則。";
   return [
     input.basePrompt,
     "依初審指出的 failedRuleIds 修正，僅修這些問題與程式硬性檢查，不新增對比句，不加入題目／摘要沒有的事實。fix 只是修改方向；若它違反這些限制，忽略違規字句。",
+    "COMP 失敗時，按正文順序只保留第一處對比句，其餘每一處都改成直述句，直到計數不超過一次；不可把同一個對比換字後保留。",
     "如果 F1 失敗，刪除 fix 所列的新增事實原句，改用讀者自己的處境開場；不可用新的故事、人物、年份、數字或事件替換。",
     "對比句規則：" + THREADS_COMPARISON_RULE,
     platformRules,

@@ -39,7 +39,7 @@ import { getPipelineProvider } from "@/lib/ai-setting-server";
 import { buildProjectFactsDirective } from "@/lib/projects-server";
 import { buildWritingRulesPrompt } from "@/data/skills/writing-rules";
 import { countComparisonPhrases, THREADS_COMPARISON_RULE } from "@/data/skills/threads-method";
-import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, findUnsupportedFactStatements, parseContentReview, reviewWithRewrites } from "@/data/skills/threads-content-review";
+import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence, type FinalReviewSeverity } from "@/data/skills/threads-content-review";
 import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
 
 /**
@@ -268,6 +268,12 @@ export interface GenerateInput {
   retry: <T>(run: () => Promise<T>) => Promise<T>;
 }
 
+export function normalizeFacebookLayout(text: string): string {
+  const lines = String(text || "").split("\n");
+  if (lines.length) lines[0] = lines[0].replace(/[【】]/gu, "");
+  return lines.join("\n").replace(/\s*⇨\s*/gu, "\n").replace(/\n{3,}/gu, "\n\n").trim();
+}
+
 export interface GenerateResult {
   draft: string;
   postReminders: string[];
@@ -286,9 +292,11 @@ export interface GenerateResult {
   reviewFailedRuleIds: string[];
   finalReviewPass: boolean | null;
   finalFailedRuleIds: string[];
+  finalSeverity: FinalReviewSeverity;
+  minorReviewTitles: string[];
   rewriteCount: number;
   finalContrastCount: number;
-  reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; fix: string }; hardIssues: string[] }>;
+  reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
   cancelled?: true;
 }
 
@@ -310,7 +318,19 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     ? await loadCitationSource(prompt)
     : { citation: null, content: "", banned: [] as string[], reason: "輪空" };
   const citationDirective = buildCitationDirective(source.citation, source.content, readGenreFromPrompt(prompt) || undefined);
-  const facebookWritingPrompt = `${base}\n\n${plan.directive}\n\n寫作規則（依 Threads v2.2 相同分組，每條都要套用）：\n${facebookWritingRules.join("\n")}\n\n${VOICE_DIRECTIVE}\n\n${citationDirective}${projectFacts ? `\n\n${projectFacts}` : ""}`;
+  const noCitationStoryDirective = /【不引用】/u.test(prompt)
+    ? "【最高優先｜題目含不引用】不寫故事、案例或比喻，不補任何題目沒有的日期、天數、金額、人名、公司、機構、統計或事件。只用題目列出的三類資料與讀者自己的經營處境說明；要列步驟時，直接列每一步，不另造案例。今天可做的動作只可使用題目明確提供的數量。這條限制優先於前面的所有結構和文體指令。"
+    : "";
+  const facebookWritingPrompt = [
+    base,
+    plan.directive,
+    "版面規則：標題移除【】樣板符號；正文不用⇨箭頭鏈，列流程時每步一行短句。",
+    "寫作規則（依 Threads v2.2 相同分組，每條都要套用）：\n" + facebookWritingRules.join("\n"),
+    VOICE_DIRECTIVE,
+    citationDirective,
+    projectFacts,
+    noCitationStoryDirective,
+  ].filter(Boolean).join("\n\n");
   /** 未查證的引用，外加文章裡出現的英文原名 */
   const citationProblems = (text: string): string[] => [
     ...unverifiedCitations(text, source.citation),
@@ -325,7 +345,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     const text = result.dispatchData?.social_copy;
     if (typeof text !== "string" || !text.trim()) throw new Error("Maya 沒有回傳社群文案");
     const split = splitPostReminders(stripDashes(stripMarkdown(text)), result.dispatchData?.post_reminders);
-    return { text: split.body, reminders: split.reminders };
+    return { text: normalizeFacebookLayout(split.body), reminders: split.reminders };
   });
   let draft = generated.text;
   const postReminders = generated.reminders.map((item) => `發文前提醒（不在文章裡）：${item}`);
@@ -336,6 +356,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       titleStyle: plan.titleStyle, openingStyle: plan.openingStyle, amplifier: plan.amplifier, structure: plan.structure,
       guardrailHits: checkGenreText("", { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }).guardrailHits,
       reviewPass: null, reviewFailedRuleIds: [], finalReviewPass: null, finalFailedRuleIds: [], rewriteCount: 0, finalContrastCount: 0,
+      finalSeverity: "pass", minorReviewTitles: [],
       reviewHistory: [],
       cancelled: true,
     };
@@ -442,7 +463,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
           brand: brandId, brandName, source: reviewSource, post: text,
           contrastCount: countComparisonPhrases(text), hardIssues,
         });
-        return parseContentReview(await callConfiguredTextModelOnce(reviewPrompt, await getPipelineProvider()), "facebook");
+        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callConfiguredTextModelOnce(reviewPrompt, await getPipelineProvider()), "facebook"), text, reviewSource), reviewSource, "facebook");
       } catch (error) {
         const reason = error instanceof Error ? error.message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, "[已遮蔽]").replace(/AIzaSy[A-Za-z0-9_-]{8,}/gu, "[已遮蔽]").slice(0, 180) : "未知錯誤";
         return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["H1", "H3", "H6", "V2", "V3", "X1", "X2", "X3", "T5", "F1", "COMP"], fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "facebook");
@@ -460,7 +481,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
           }, undefined, undefined, "facebook");
           const revisedText = revised.dispatchData?.social_copy;
           if (typeof revisedText !== "string" || !revisedText.trim()) throw new Error("Maya 沒有回傳內容審稿重寫稿");
-          return splitPostReminders(stripDashes(stripMarkdown(stripDiagramBlocks(revisedText))), revised.dispatchData?.post_reminders).body;
+          return normalizeFacebookLayout(splitPostReminders(stripDashes(stripMarkdown(stripDiagramBlocks(revisedText))), revised.dispatchData?.post_reminders).body);
         });
       } catch {
         return post;
@@ -468,6 +489,14 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     },
   });
   draft = reviewResult.post;
+  const finalContrastCount = countComparisonPhrases(draft);
+  const finalSeverity = classifyFinalReviewSeverity({
+    reviewPass: reviewResult.finalReviewPass,
+    failedRuleIds: reviewResult.finalFailedRuleIds,
+    hardIssues: reviewResult.finalHardIssues,
+    comparisonCount: finalContrastCount,
+  });
+  const minorReviewTitles = finalSeverity === "minor" ? minorReviewRuleTitles(reviewResult.finalFailedRuleIds) : [];
 
   const meta = { genre: "breakdown" as const, funnel: "warm" as const, prompt_version: PROMPT_VERSION };
   const issues = checkGenreText(draft, meta, "facebook", brandId);
@@ -492,13 +521,16 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         : `本篇取到出處《${source.citation.title}》，${source.citation.author}，但正文沒有用到它`
       : offerCitation ? `本篇沒有取到知識庫出處，已禁止引用。原因：${source.reason || "未記錄"}` : "",
   ].filter(Boolean);
-  const finalContrastCount = countComparisonPhrases(draft);
-  const finalReviewSummary = reviewResult.finalReviewPass
+  const finalReviewSummary = finalSeverity === "pass"
     ? "最終稿內容審稿：通過。"
-    : `最終稿內容審稿：需人工看（${reviewResult.finalFailedRuleIds.join("、") || "審稿回覆無效"}；${reviewResult.finalReview.fix}）`;
+    : finalSeverity === "major"
+    ? "最終稿內容審稿：需人工看（" + (reviewResult.finalFailedRuleIds.join("、") || "嚴重硬性檢查未過") + "；" + (reviewResult.finalReview.fix || reviewResult.finalHardIssues.join("；")) + "）"
+    : "最終稿內容審稿：有輕微項目可再改。";
   const reviewAuditNotes = [
     `內容審稿初審：${reviewResult.reviewPass ? "通過" : `未通過（${reviewResult.reviewFailedRuleIds.join("、") || "無有效審稿結果"}）`}`,
     finalReviewSummary,
+    ...(minorReviewTitles.length ? ["可再改：" + minorReviewTitles.join("、")] : []),
+    "final_severity：" + finalSeverity,
     `最終稿對比句計數：${finalContrastCount}（上限 1）`,
     `內容審稿重寫次數：${reviewResult.rewriteCount}`,
   ];
@@ -514,8 +546,8 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     : [...blocks.map((issue) => issue.message), ...gateBlocks.map((issue) => `品管：${issue.message}`), ...numerologyBlocks(draft).map((message) => `${recipeLabel}：${message}`)].join("；");
   const blockedReason = [
     qualityBlockedReason,
-    ...reviewResult.finalHardIssues,
-    ...(!reviewResult.finalReviewPass ? [finalReviewSummary] : []),
+    ...(finalSeverity === "major" ? reviewResult.finalHardIssues : []),
+    ...(finalSeverity === "major" ? [finalReviewSummary] : []),
   ].filter(Boolean).join("；");
   if (isNumerology) {
     styleNotes.unshift("本篇文體：數字對照（骨子來自事實表，不用每週調研的選題）");
@@ -544,6 +576,8 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     reviewFailedRuleIds: reviewResult.reviewFailedRuleIds,
     finalReviewPass: reviewResult.finalReviewPass,
     finalFailedRuleIds: reviewResult.finalFailedRuleIds,
+    finalSeverity,
+    minorReviewTitles,
     rewriteCount: reviewResult.rewriteCount,
     finalContrastCount,
     reviewHistory: reviewResult.reviewHistory,

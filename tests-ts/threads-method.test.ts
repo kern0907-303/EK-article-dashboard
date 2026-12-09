@@ -8,7 +8,7 @@ import {
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 
-assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.2");
+assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.3");
 assert.deepEqual([...THREADS_HOOK_IDS], ["challenge", "you", "freeinfo"]);
 assert.deepEqual([...THREADS_STRUCTURE_IDS], ["J1", "J3", "D2", "J4", "D1", "C7", "C5"]);
 assert.equal(THREADS_SELECTION_QUESTIONS.length, 3);
@@ -90,6 +90,13 @@ assert.equal(countComparisonPhrases(v21Regression.nas_threads_v2_1_final), 3, "N
 assert.equal(countComparisonPhrases(v21Regression.nas_threads_2026_12_08), 3, "12/8 NAS 試稿必須算出三次");
 assert.ok(countComparisonPhrases(v21Regression.facebook_i8_1897_v2_1) >= 5, "FB 1897 稿必須算出至少五次");
 assert.equal(countComparisonPhrases(v21Regression.i8_threads_v2_1), 1, "I8 v2.1 最終稿必須算出一次");
+const v22Calibration = JSON.parse(readFileSync("tests-fixtures/writing-review-calibration-v2_2.json", "utf8")) as Record<string, string>;
+assert.equal(countComparisonPhrases(v22Calibration.threads_abl_v2_2_final), 1, "ABL v2.2 最終稿必須算出一次");
+assert.equal(countComparisonPhrases(v22Calibration.threads_nas_v2_2_final), 2, "NAS v2.2 最終稿必須算出兩次");
+assert.ok(countComparisonPhrases(v22Calibration.facebook_i8_v2_2_final) >= 2, "FB v2.2 最終稿至少算出兩次");
+assert.equal(countComparisonPhrases("我以為會很順。其實第一步就卡住。"), 1, "以為與其實相鄰兩句時算一次");
+assert.equal(countComparisonPhrases("表面上很順。底層其實有問題。"), 1, "表面上與底層其實相鄰兩句時算一次");
+assert.equal(countComparisonPhrases("看起來沒事。\n其實問題還在。"), 1, "看起來與其實跨換行時算一次");
 const bannedMiddle = ["第一段有場景。", "最近忙到很晚。", "有個男生說他很累。"].join("\n\n");
 assert.deepEqual(checkThreadsV2HardRules(bannedMiddle).bannedHookParagraphs, [2, 3]);
 const noBenefitAction = ["分潤爭議很少只關於錢。", "我認為雙方要先說清楚各自期待。", "真正難談的，是彼此怎麼看公平。", "你會怎麼選？"].join("\n\n");

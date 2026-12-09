@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { amplifierNote, firstLine, firstParagraph, isCurrentRules, planStyles, readAmplifierNote, RULES_VERSION, rulesVersionNote } from "../src/lib/auto-generate";
+import { amplifierNote, firstLine, firstParagraph, isCurrentRules, normalizeFacebookLayout, planStyles, readAmplifierNote, RULES_VERSION, rulesVersionNote } from "../src/lib/auto-generate";
 import { AMPLIFIER_IDS, pickAmplifier, TITLE_AMPLIFIERS } from "../src/data/skills/title-amplifiers";
 import { buildTitleDirective, TITLE_STYLES, TITLE_STYLE_IDS } from "../src/data/skills/title-styles";
 import { OPENING_STYLES, OPENING_STYLE_IDS } from "../src/data/skills/opening-styles";
@@ -20,6 +20,7 @@ const article = ["【標題在這裡】", "", "狀態不是性格", "", "那天�
 assert.equal(firstLine(article), "【標題在這裡】");
 assert.equal(firstParagraph(article), "那天她把看護送到門口，回頭看了一眼客廳。");
 assert.equal(firstParagraph(""), "");
+assert.equal(normalizeFacebookLayout("【月底看帳本的人】\n訂單 ⇨ 收款 ⇨ 支出"), "月底看帳本的人\n訂單\n收款\n支出", "FB 標題移除樣板符號，流程箭頭拆成逐行短句");
 
 // 題目階段指定的優先，而且四層指令都要附上去
 const planned = planStyles("【本篇標題型】原話引用\n【本篇開場型】挑戰讀者\n【本篇文體】拆解", "seed-1", { titles: [], openings: [], amplifiers: [] });

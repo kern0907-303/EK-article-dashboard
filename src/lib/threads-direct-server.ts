@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
-import { buildContentReviewPrompt, buildContentRewritePrompt, findUnsupportedFactStatements, parseContentReview, reviewWithRewrites } from "@/data/skills/threads-content-review";
+import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "@/data/skills/threads-content-review";
 import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { robustJSONParse } from "@/lib/ai-provider";
 import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
@@ -128,7 +128,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
           platform: "threads", brand, source: sceneSummary, post: post.post,
           contrastCount: countComparisonPhrases(post.post), hardIssues,
         });
-        return parseContentReview(await callConfiguredTextModelOnce(prompt), "threads");
+        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callConfiguredTextModelOnce(prompt), "threads"), post.post, sceneSummary), sceneSummary, "threads");
       } catch (error) {
         const reason = error instanceof Error ? error.message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, "[已遮蔽]").replace(/AIzaSy[A-Za-z0-9_-]{8,}/gu, "[已遮蔽]").slice(0, 180) : "未知錯誤";
         return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["H1", "H3", "H6", "A3", "V2", "V3", "P1", "P2", "A4", "X1", "X2", "X3", "T5", "F1", "COMP"], fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "threads");
@@ -157,6 +157,13 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const contentRewriteAttempted = contentRewriteCount > 0;
   const formatRewriteAttempted = initialFormatRewriteAttempted || extraFormatRewriteCount > 0;
   const finalReasons = reviewResult.finalHardIssues;
+  const finalSeverity = classifyFinalReviewSeverity({
+    reviewPass: finalReviewPass,
+    failedRuleIds: finalFailedRuleIds,
+    hardIssues: finalReasons,
+    comparisonCount: countComparisonPhrases(final.post),
+  });
+  const minorReviewTitles = finalSeverity === "minor" ? minorReviewRuleTitles(finalFailedRuleIds) : [];
   const warningChecks = checkThreadsWarnings(final.post);
   const paragraphChecks = checkThreadsParagraphs(final.post);
   const hardChecks = checkThreadsV2HardRules(final.post);
@@ -180,6 +187,9 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
       review_failed_rule_ids: reviewFailedRuleIds,
       final_review_pass: finalReviewPass,
       final_failed_rule_ids: finalFailedRuleIds,
+      review_skipped_rule_ids: reviewResult.initialReview.skippedRuleIds || [],
+      final_skipped_rule_ids: reviewResult.finalReview.skippedRuleIds || [],
+      final_severity: finalSeverity,
       rewrite_count: rewriteCount,
       hook_id: hookId,
       example_answers: final.exampleAnswers,
@@ -190,8 +200,9 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
       format_rewrite_attempted: formatRewriteAttempted,
       content_rewrite_attempted: contentRewriteAttempted,
       rewrite_reasons: firstReasons,
-      needs_manual_review: finalReasons.length > 0 || !finalReviewPass || finalFailedRuleIds.length > 0,
-      manual_review_hits: [...finalReasons, ...contentReviewHits],
+      needs_manual_review: finalSeverity === "major",
+      manual_review_hits: finalSeverity === "major" ? [...finalReasons, ...contentReviewHits] : [],
+      minor_review_titles: minorReviewTitles,
       ai_cliche: {
         not_but_is_count: warningChecks.notButIsCount,
         comparison_phrase_count: warningChecks.comparisonPhraseCount,
@@ -261,7 +272,7 @@ async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsBrand; structure_type: string; original_content: string; needs_manual_review?: boolean; manual_review_hits?: string[] }, formBaseUrl: string, rawToken: string): Promise<void> {
+async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsBrand; structure_type: string; original_content: string; needs_manual_review?: boolean; manual_review_hits?: string[]; minor_review_titles?: string[] }, formBaseUrl: string, rawToken: string): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) throw new Error("Telegram 通知未設定");
@@ -279,6 +290,7 @@ async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsB
     ...(row.needs_manual_review ? ["⚠️ 需人工看", ...(row.manual_review_hits || []).map((hit) => `- ${hit}`)] : []),
     "全文：",
     row.original_content,
+    ...(row.minor_review_titles?.length ? ["可再改：" + row.minor_review_titles.join("、")] : []),
     "選擇：通過／擋下／修改後通過",
     `n8n Form：${link.toString()}`,
   ].join("\n");
@@ -354,7 +366,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
       });
       result.generated.push(brand);
       if (reviewEnabled) {
-        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[] };
+        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[], minor_review_titles: written.qa.minor_review_titles as string[] };
         try {
           await notifyReview(row, formBaseUrl, rawToken);
           result.notified.push(brand);

@@ -139,15 +139,20 @@ export async function POST(req: NextRequest) {
       if (generated.cancelled) return NextResponse.json({ success: true, processed: true, status: "cancelled" });
       draft = generated.draft;
       const postReminders = generated.postReminders;
+      const minorReviewNote = generated.finalSeverity === "minor" && generated.minorReviewTitles.length
+        ? "可再改：" + generated.minorReviewTitles.join("、")
+        : "";
       const negatedHits = generated.guardrailHits.filter((hit) => hit.negated);
       if (negatedHits.length) {
         console.info("[auto-pipeline] guardrail negation pass", JSON.stringify(negatedHits.map(({ word, sentence, category }) => ({ word, sentence, category }))));
       }
       const warnings = [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...generated.styleNotes, ...numerologyNotes, ...postReminders, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`)];
+      if (minorReviewNote && !generated.warnNotes.includes(minorReviewNote)) warnings.push(minorReviewNote);
       const blockedReason = generated.blockedReason;
       if (!await updateJob(job.id, { draft_content: draft, warnings, current_step: blockedReason ? "待人工處理" : "生成與優化完成", ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {}) }, "optimizing")) {
         return NextResponse.json({ success: true, processed: true, status: "cancelled" });
       }
+      if (minorReviewNote && !blockedReason && job.test_run !== true) await addNotice(job.batch_id, `${brandName} 任務 ${job.id}：${minorReviewNote}`);
 
       if (postReminders.length && !blockedReason && job.test_run !== true) await addNotice(job.batch_id, `${brandName} 任務 ${job.id}：有 ${postReminders.length} 則發文前提醒（不在文章裡），請到自動流水線頁面查看`);
       if (blockedReason) {

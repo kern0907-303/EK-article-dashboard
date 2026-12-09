@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildWritingRulesPrompt, getWritingRuleChecks, WRITING_RULES, WRITING_RULES_VERSION } from "../src/data/skills/writing-rules";
-import { buildContentReviewPrompt, buildContentRewritePrompt, buildFacebookContentReviewPrompt, buildThreadsContentReviewPrompt, buildThreadsContentRewritePrompt, findUnsupportedFactStatements, parseContentReview, parseThreadsContentReview, reviewWithRewrites } from "../src/data/skills/threads-content-review";
+import { buildContentReviewPrompt, buildContentRewritePrompt, buildFacebookContentReviewPrompt, buildThreadsContentReviewPrompt, buildThreadsContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, parseThreadsContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "../src/data/skills/threads-content-review";
 import { THREADS_COMPARISON_RULE, THREADS_EXAMPLE_QUESTIONS, threadsTargetReader } from "../src/data/skills/threads-method";
 import { buildFlowStructureDirective } from "../src/data/skills/flow-structures";
 
@@ -42,20 +42,35 @@ const reviewPrompt = buildThreadsContentReviewPrompt({ brand: "abl", sceneSummar
 for (const { id, title, check } of getWritingRuleChecks("threads")) {
   assert.ok(reviewPrompt.includes(`${id} ${title}：${check}`), `審稿提示詞要含 ${id} 的 check 欄位`);
 }
-for (const required of ["H1／H3", "H6", "A3", "V2／V3", "例子三問", "X1–X3", "T5"]) assert.ok(reviewPrompt.includes(required));
+for (const required of ["H1／H3", "H2", "H6", "A3", "V2／V3", "例子三問", "X1–X3", "T5"]) assert.ok(reviewPrompt.includes(required));
 for (const question of THREADS_EXAMPLE_QUESTIONS) assert.ok(reviewPrompt.includes(question));
 assert.ok(reviewPrompt.includes(threadsTargetReader("abl")));
-assert.ok(reviewPrompt.includes("以題目常見直覺作審稿判斷"), "沒有留言文本時，A3 不應假稱看過留言");
+assert.ok(reviewPrompt.includes("A3 回 skip") && reviewPrompt.includes("skippedRuleIds"), "沒有比較基準時 A3 必須 skip");
+assert.ok(reviewPrompt.includes("合夥之前，先想清楚一件事。") && reviewPrompt.includes("必列 H2"), "空泛開場要判 H2");
+assert.ok(reviewPrompt.includes("你想用新方式和他說話，卻不知道那是什麼") && reviewPrompt.includes("不可只因句子概括或用了「那」就判 H2"), "已指出關係與溝通困境的開場不應被 H2 誤判");
+assert.ok(reviewPrompt.includes("五分鐘就能開始") && reviewPrompt.includes("時間和份量互相矛盾"), "V3 提示詞要含 ABL 動作矛盾反例");
 assert.ok(reviewPrompt.includes("這篇可以跳過／先不用看") && reviewPrompt.includes("必列 H1 和 H3"), "明確勸目標讀者跳過時必須判 H1/H3 失敗");
 assert.ok(reviewPrompt.includes("題目沒提供的年齡、數字、人物身分細節或因果"), "例子查核必須抓出題目未提供的具體事實");
 assert.ok(reviewPrompt.includes("F1") && reviewPrompt.includes("歷史事件"), "Threads 審稿必查 F1 事實一致");
 assert.ok(reviewPrompt.includes("不得使用" ) && reviewPrompt.includes("對比句型"), "審稿 fix 不得產生對比句");
 assert.ok(reviewPrompt.includes("不得加入題目沒有的事實"), "審稿 fix 不得新增事實");
 assert.ok(reviewPrompt.includes("failedRuleIds 只能列規則庫 ID 的單一代碼"));
-assert.ok(reviewPrompt.includes("不只核對專有名詞，也要核對所有新數量、時間長度與統計性說法"));
+assert.ok(reviewPrompt.includes("F1 只查可驗證的外部事實陳述"));
+assert.ok(reviewPrompt.includes("1897 年某公司") && reviewPrompt.includes("多數父母") && reviewPrompt.includes("研究顯示"));
+assert.ok(reviewPrompt.includes("五分鐘做一個步驟") && reviewPrompt.includes("你手邊目前金額最高") && reviewPrompt.includes("明確寫成假設"));
 assert.deepEqual(parseThreadsContentReview('{"pass":false,"failedRuleIds":["H1","H3"],"fix":"改寫第一句"}'), {
-  pass: false, failedRuleIds: ["H1", "H3"], fix: "改寫第一句",
+  pass: false, failedRuleIds: ["H1", "H3"], skippedRuleIds: [], factQuotes: [], factKinds: [], factEntities: [], fix: "改寫第一句",
 });
+const quoteAwareReview = parseThreadsContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"原句：『這不是假設，而是史實。』；類型：歷史事件；修改方向：刪除未提供的事件。"}');
+assert.deepEqual(quoteAwareReview.factQuotes, ["這不是假設，而是史實。"], "F1 原句須在檢查修改方向前保留供定位");
+assert.equal(quoteAwareReview.fix.includes("SAFE"), false);
+assert.deepEqual(parseThreadsContentReview('{"pass":true,"failedRuleIds":[],"skippedRuleIds":["A3"],"fix":"沒有比較基準，跳過 A3。"}'), {
+  pass: true, failedRuleIds: [], skippedRuleIds: ["A3"], factQuotes: [], factKinds: [], factEntities: [], fix: "沒有比較基準，跳過 A3。",
+});
+assert.deepEqual(parseThreadsContentReview('{"pass":false,"failedRuleIds":["A3"],"skippedRuleIds":["A3"],"fix":"沒有比較基準，跳過 A3。"}').failedRuleIds, [], "模型重複把 A3 列為 fail 與 skip 時，無基準的 skip 優先");
+assert.deepEqual(parseContentReview('{"pass":true,"failedRuleIds":[],"skippedRuleIds":["A3"],"fix":"沒有比較基準，跳過 A3。"}', "facebook"), {
+  pass: true, failedRuleIds: [], skippedRuleIds: ["A3"], factQuotes: [], factKinds: [], factEntities: [], fix: "沒有比較基準，跳過 A3。",
+}, "Facebook 有 A3 規則時，也要能在缺少比較基準時合法 skip");
 assert.equal(parseThreadsContentReview("not JSON").pass, false, "審稿格式錯誤時保守標記失敗");
 assert.equal(parseContentReview('審稿結果如下：```json\n{"pass":true,"failedRuleIds":[],"fix":"通過。"}\n```').pass, true, "JSON 前後有說明文字時仍可安全解析");
 assert.deepEqual(parseContentReview('{"pass":false,"failedRuleIds":["F1","COMP"],"fix":"刪掉新增事實原句"}', "facebook").failedRuleIds, ["F1", "COMP"]);
@@ -63,6 +78,42 @@ assert.deepEqual(parseContentReview('{"pass":false,"failedRuleIds":["H1／H3","X
 assert.ok(!parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"不是重寫方式不對，而是要補真實案例。"}').fix.includes("不是"), "違反限制的審稿 fix 必須替換成安全修改方向");
 assert.deepEqual(findUnsupportedFactStatements("未來三十天的資金如何流動。多數人都只看月底餘額。", "應收款和預計入帳日、庫存、固定成本和付款日。"), ["未來三十天的資金如何流動。", "多數人都只看月底餘額。"]);
 assert.deepEqual(findUnsupportedFactStatements("今天做一件事，把兩件事寫下來；利潤摸不到現金。", "今天就能做一件事。"), [], "流程數字和「不到」等一般用語不應當成統計");
+assert.deepEqual(findUnsupportedFactStatements("五分鐘就能開始，不用另外排時間。", "今天找一份舊題，定好時間坐下來做完。"), [], "讀者動作裡的時間不得當成 F1");
+assert.deepEqual(findUnsupportedFactStatements("你手邊目前金額最高的一筆應收款，預計哪一天會入帳？", "應收款與預計入帳日。"), [], "問讀者自己的問題不得當成 F1");
+assert.deepEqual(findUnsupportedFactStatements("多數父母以為孩子不回應是因為不想聊。", "孩子離家上大學後，兩個月變得更獨立。"), ["多數父母以為孩子不回應是因為不想聊。"], "題目未提供的群體概括要列 F1");
+assert.deepEqual(findUnsupportedFactStatements("店開始賺錢，對方改口說自己出資多，要拿走大部分。", "朋友合夥開店，賺錢後朋友要求拿走大部分利潤。"), [], "題目提供的大部分利潤不可因句子改寫而誤報");
+assert.deepEqual(findUnsupportedFactStatements("這兩分鐘是在練習壓力下的提取。", "準備證照考試，練習考場壓力下找回記憶。"), [], "讀者練習動作裡的時間不可列 F1");
+assert.deepEqual(findUnsupportedFactStatements("在下一筆大支出出去前，帳戶裡是否有確定到位的資金。", "應收款、庫存與固定成本。"), [], "以是否提問的讀者情境不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("把三欄的日期連起來，你會看見資金水位最低的那幾天。", "應收款、庫存與固定成本。"), [], "未指明天數的條件式讀者情境不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("填完，把最近三十天的付款日圈起來，往左看進帳的部分，有沒有缺口。", "應收款和預計入帳日、庫存和預計變現時間、固定成本和付款日。"), [], "讀者操作中的三十天範圍不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("兩人五五分帳。", "發文者與朋友合夥開店，盈虧各半。"), [], "題目所述兩方關係不得因數字改寫而誤報");
+assert.deepEqual(findUnsupportedFactStatements("問題往往不在金額大小，而是在進出的時間點。", "應收款、庫存、固定成本和付款日。"), [], "一般論述中的『往往』不能單獨當作統計");
+assert.deepEqual(findUnsupportedFactStatements("我認為親子關係進入新階段。", "孩子離家上大學後，兩個月變得更獨立。"), [], "作者的觀點不屬於外部事實");
+assert.deepEqual(findUnsupportedFactStatements("一旦客戶晚幾天匯款，你的帳戶就會卡住。", "應收款與預計入帳日。"), [], "條件式讀者情境的時間不列 F1");
+assert.deepEqual(findUnsupportedFactStatements("假設你今天手邊有一筆應收款，先寫下預計入帳日。", "應收款與預計入帳日。"), [], "明確標示假設的例子不得當成 F1");
+assert.deepEqual(findUnsupportedFactStatements("1897 年某公司搬到新工廠。", "題目沒有提供歷史資料。"), ["1897 年某公司搬到新工廠。"], "題目未提供的年份要列 F1");
+const ablSource = "有在上班，同時準備證照類考試，已考兩次未過，分別只差一分和四分，現在要準備第三次。";
+const ablPost = "讀書時間夠，但考場裡什麼都找不到。\n\n已經考兩次、都只差幾分的人，問題通常不在熟練度。我認為卡住的地方是：你在書桌前記住的東西，到了考場會因為壓力提取不出來。\n\n今天可以試一個動作：選三題你本來就會的題目，站起來、換到另一個房間、限時作答。做完記下你卡住的那一題，那才是你真正需要多練的地方。\n\n你上次考場最卡的是哪一科？";
+const unsupportedModelF1 = parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"只修正文句。"}');
+assert.deepEqual(validateFactReviewEvidence(unsupportedModelF1, ablPost, ablSource).failedRuleIds, [], "沒有可定位原句或程式事實命中的 ABL 模型 F1 不得保留");
+assert.equal(validateFactReviewEvidence(unsupportedModelF1, ablPost, ablSource).pass, true);
+assert.deepEqual(findUnsupportedFactStatements("不用花超過五分鐘，也不用換教材。", "今天就找一個概念練習記憶提取。"), [], "讀者動作裡的五分鐘上限不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("考前一週，把寫錯的題目唸出來，蓋住答案。", "準備證照考試，練習在壓力下找回記憶。"), [], "讀者考前練習中的一週時間不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("五分鐘，不用開會。", "今天把合夥違約條款找出來。"), [], "讀者動作裡的五分鐘安排不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("問完停一秒，再開口，你說話的方式會不一樣。", "重新學習怎麼和成年的兒子說話。"), [], "讀者溝通動作裡的一秒不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("今天花一點時間填一次，你對這個月的掌握度會有實質改變。", "應收款、庫存、固定成本與付款日。"), [], "讀者填寫動作的時間和次數不得列 F1");
+assert.deepEqual(findUnsupportedFactStatements("很多關係就在這裡鬆開或卡死。", "母子重新學習怎麼說話。"), ["很多關係就在這裡鬆開或卡死。"], "對群體關係的概括判斷要列 F1");
+assert.deepEqual(findUnsupportedFactStatements("許多管理者把報表整理得很工整。", "小企業檢查現金流。"), ["許多管理者把報表整理得很工整。"], "管理者群體概括要列 F1");
+assert.deepEqual(findUnsupportedFactStatements("很多媽媽這時開始懷疑自己說錯什麼。", "單親媽媽陪兒子長大。"), ["很多媽媽這時開始懷疑自己說錯什麼。"], "媽媽群體概括要列 F1");
+assert.deepEqual(findUnsupportedFactStatements("如果帳上有一筆款項，但這週要付出一大部分支出，應收款卻要在數週後才進來，中間就會產生時間差。", "應收款、庫存和固定成本三項資料。"), [], "假設性的讀者帳務情境及大部分支出不可誤報為 F1");
+assert.deepEqual(findUnsupportedFactStatements("你需要把三筆關鍵資料放在同一個時間軸上。", "把資料放進三項：應收款、庫存和固定成本。"), [], "題目提供的三項資料和正文三筆資料量一致");
+const quotedWorldF1 = parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"原句：『多數父母以為孩子不回應是因為不想聊。』；類型：群體概括；修改方向：刪除未提供的群體判斷。"}');
+assert.deepEqual(validateFactReviewEvidence(quotedWorldF1, "多數父母以為孩子不回應是因為不想聊。", "母子今年九月同住。" ).failedRuleIds, ["F1"], "題目沒有的群體事實必須保留 F1");
+const namedEntityF1 = parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"原句：『星河公司在台北成立。』；類型：公司名；名稱：『星河公司』；修改方向：刪除未提供的公司資料。"}');
+assert.deepEqual(validateFactReviewEvidence(namedEntityF1, "星河公司在台北成立。", "小企業現金流整理。" ).failedRuleIds, ["F1"], "有引用原句、未提供公司名和類型的人名／機構名 F1 要保留");
+const unsupportedA3 = parseThreadsContentReview('{"pass":false,"failedRuleIds":["A3"],"fix":"觀點沒有不同。"}');
+assert.deepEqual(validateA3Evidence(unsupportedA3, "合夥簽下合約後發生分潤爭議。", "threads").failedRuleIds, [], "沒有比較基準時 A3 即使被模型列為失敗也要略過");
+assert.deepEqual(validateA3Evidence(unsupportedA3, "留言區多數人認為簽合約傷感情。", "threads").failedRuleIds, ["A3"], "題目提供留言主流時 A3 仍要實際審查");
 assert.deepEqual(findUnsupportedFactStatements("把每一筆列出，標註哪一天收進來。", "應收款和預計入帳日。"), [], "「哪一天」是未知日期欄位，不是新增數字");
 assert.deepEqual(findUnsupportedFactStatements("九月離家上大學，兩個月後開始獨立。", "今年九月兒子離家上大學，兩個月後明顯獨立。"), [], "題目已提供的時間數字不應被誤判");
 
@@ -76,15 +127,21 @@ for (const { id, title, check } of getWritingRuleChecks("facebook")) {
 for (const required of ["H1／H3", "H6", "V2／V3", "X1–X3", "T5", "F1", "COMP"]) assert.ok(facebookReviewPrompt.includes(required));
 assert.ok(facebookReviewPrompt.includes("台灣 5 到 50 人企業主"));
 assert.ok(facebookReviewPrompt.includes("1897") && facebookReviewPrompt.includes("明確標示為「假設」"));
+assert.ok(facebookReviewPrompt.includes("F1 不抓的三種例子"));
+assert.ok(facebookReviewPrompt.includes("『往往』等一般論述語氣本身不是統計") && facebookReviewPrompt.includes("作者觀點／比喻"), "F1 要排除一般論述、觀點和比喻");
 assert.ok(facebookReviewPrompt.includes("已由程式計數：3 次"));
 const fbRewritePrompt = buildContentRewritePrompt({
   platform: "facebook", basePrompt: "原題目", post: "1897 年兩間工廠倒閉。", review: { pass: false, failedRuleIds: ["F1", "COMP"], fix: "原句：『1897 年兩間工廠倒閉。』刪除新增情節，改用讀者處境開場。" },
 });
 assert.ok(fbRewritePrompt.includes("F1：") && fbRewritePrompt.includes("COMP："));
 assert.ok(fbRewritePrompt.includes("不新增對比句") && fbRewritePrompt.includes("不加入題目／摘要沒有的事實"));
+assert.ok(fbRewritePrompt.includes("按正文順序只保留第一處對比句") && fbRewritePrompt.includes("直到計數不超過一次"));
+const threadsRewritePrompt = buildContentRewritePrompt({ platform: "threads", basePrompt: "原題目", post: "有件事要想清楚。", review: { pass: false, failedRuleIds: ["V2"], fix: "加上具體動作。" } });
+assert.ok(threadsRewritePrompt.includes("以明確動詞開始的具體動作"), "Threads V2 重寫要包含讀者可做的動作");
 const noCitationFlow = buildFlowStructureDirective("J1", "i8", { noCitationStory: true });
 assert.ok(noCitationFlow.includes("只能明確標示為「假設」情境"));
 assert.ok(noCitationFlow.includes("題目未提供素材就省略故事步驟"));
+assert.ok(noCitationFlow.includes("不要另加外部故事、案例或比喻") && noCitationFlow.includes("改用題目列出的資料或讀者自己的處境"), "不引用題目不可用外部案例或比喻填補故事步驟");
 
 const ablDec8 = [
   "讀書時數已經夠多的人，這篇可以跳過。",
@@ -160,14 +217,87 @@ async function verifyFinalReviewRunsAfterSecondRewrite() {
   assert.equal(result.reviewHistory.length, 3, "第二次重寫後的最終審稿也要記錄");
 }
 
+async function verifyV22HookAndActionRegressionsRewrite() {
+  const cases = [
+    {
+      id: "H2",
+      original: [
+        "合夥之前，先想清楚一件事。",
+        "朋友合夥開店，盈虧各半也簽了合約，賺錢後對方卻改口要求多拿。",
+        "我認為要先把分潤和違約後果寫清楚。",
+        "今天把你們靠默契在跑的一條規則寫下來，傳給對方確認。",
+      ].join("\n\n"),
+      fixed: [
+        "簽了盈虧各半的合約，對方賺錢後卻要求多拿。",
+        "朋友合夥開店，盈虧各半也簽了合約，賺錢後對方卻改口要求多拿。",
+        "我認為要先把分潤和違約後果寫清楚。",
+        "今天把你們靠默契在跑的一條規則寫下來，傳給對方確認。",
+      ].join("\n\n"),
+    },
+    {
+      id: "V3",
+      original: [
+        "兩次考試只差幾分，準備第三次很累。",
+        "我認為還要練習在壓力下找回已經學會的內容。",
+        "今天找一份舊題，定好時間坐下來做完，中途不查答案，做完再看錯在哪。五分鐘就能開始，不用另外排時間。",
+        "你準備怎麼練習？",
+      ].join("\n\n"),
+      fixed: [
+        "兩次考試只差幾分，準備第三次很累。",
+        "我認為還要練習在壓力下找回已經學會的內容。",
+        "今天找一份舊題，計時五分鐘做完，接著再檢查錯題。",
+        "你準備怎麼練習？",
+      ].join("\n\n"),
+    },
+  ];
+  for (const regression of cases) {
+    let reviewCalls = 0;
+    let rewriteCalls = 0;
+    const result = await reviewWithRewrites({
+      post: regression.original,
+      maxRewrites: 1,
+      hardCheck: () => [],
+      review: async () => {
+        reviewCalls += 1;
+        return reviewCalls === 1
+          ? { pass: false, failedRuleIds: [regression.id], fix: regression.id === "H2" ? "第一句直接點出合夥分潤的具體情況。" : "動作的時間與份量要一致，明確把一份舊題限制在五分鐘內。" }
+          : { pass: true, failedRuleIds: [], fix: "已通過必查項目。" };
+      },
+      rewrite: async ({ review }) => {
+        rewriteCalls += 1;
+        assert.deepEqual(review.failedRuleIds, [regression.id]);
+        return regression.fixed;
+      },
+    });
+    assert.equal(rewriteCalls, 1, `${regression.id} 失敗要觸發重寫`);
+    assert.equal(reviewCalls, 2, `${regression.id} 重寫後要重新審稿`);
+    assert.equal(result.finalReviewPass, true, `${regression.id} 修正後要通過`);
+    assert.equal(result.post, regression.fixed);
+  }
+}
+
 const autoGenerateSource = readFileSync("src/lib/auto-generate.ts", "utf8");
 assert.ok(autoGenerateSource.includes('buildWritingRulesPrompt("facebook")'), "FB 主稿提示詞接入規則庫");
 assert.ok(autoGenerateSource.includes("buildFacebookContentReviewPrompt"), "FB 主稿接上內容審稿");
 assert.ok(autoGenerateSource.includes("noCitationStory: /【不引用】/u.test(prompt)"), "不引用例外加在 flow structure 生成指令");
+assert.ok(autoGenerateSource.includes("【最高優先｜題目含不引用】") && autoGenerateSource.includes("不寫故事、案例或比喻"), "不引用限制必須放在 FB 完整提示詞末尾並優先於通用文體指令");
 assert.ok(autoGenerateSource.includes("const reviewSource = prompt;"), "FB 的 F1 只能以題目 prompt 作為事實依據");
+assert.ok(autoGenerateSource.includes("finalSeverity === \"major\"") && autoGenerateSource.includes("finalSeverity === \"minor\""));
+assert.ok(autoGenerateSource.includes("標題移除【】樣板符號") && autoGenerateSource.includes("正文不用⇨箭頭鏈"));
 const tickSource = readFileSync("src/app/api/auto-pipeline/tick/route.ts", "utf8");
 assert.ok(tickSource.indexOf("if (blockedReason)") < tickSource.indexOf("const callEnqueue ="), "FB 審稿未通過時，現有 manual 分支早於排程 enqueue");
 assert.ok(tickSource.includes('status: "manual"') && tickSource.includes("blockedReason"));
+assert.ok(tickSource.includes("可再改：") && tickSource.includes("generated.minorReviewTitles"), "FB minor fail 要給 Telegram 一行提醒且不設 blockedReason");
+const threadsServer = readFileSync("src/lib/threads-direct-server.ts", "utf8");
+assert.ok(threadsServer.includes("needs_manual_review: finalSeverity === \"major\""));
+assert.ok(threadsServer.includes("row.minor_review_titles.join"), "Threads Telegram 稿件全文後列出 minor 規則標題");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: ["A3"], hardIssues: [], comparisonCount: 0 }), "minor");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: ["T5", "K3"], hardIssues: [], comparisonCount: 0 }), "minor");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: ["F1"], hardIssues: [], comparisonCount: 0 }), "major");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: [], hardIssues: [], comparisonCount: 2 }), "major");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: [], hardIssues: ["paragraph_over_80_chars"], comparisonCount: 0 }), "major");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: true, failedRuleIds: [], hardIssues: [], comparisonCount: 1 }), "pass");
+assert.deepEqual(minorReviewRuleTitles(["A3", "T5", "K3"]), ["觀點要跟主流不一樣", "用讀者的話，不用我們的話", "短段落，一段一個意思"]);
 const migration = readFileSync("docs/sql/2026-12-09_threads_writing_rules_metadata.sql", "utf8");
 for (const key of ["threads_hook_id", "writing_rules_version", "review_pass", "review_failed_rule_ids", "final_failed_rule_ids", "rewrite_count"]) {
   assert.ok(migration.includes(`'${key}'`), `migration 只擴充 experiment_json 的必要欄位 ${key}`);
@@ -175,7 +305,11 @@ for (const key of ["threads_hook_id", "writing_rules_version", "review_pass", "r
 const finalReviewMigration = readFileSync("docs/sql/2026-12-09_threads_final_review_metadata.sql", "utf8");
 assert.ok(finalReviewMigration.includes("'final_review_pass', p_qa_json->'final_review_pass'"));
 assert.ok(finalReviewMigration.includes("'threads_hook_id', v_hook_id"), "v2.2 migration 保留 threads_hook_id");
+const severityMigration = readFileSync("docs/sql/2026-12-09_threads_final_severity.sql", "utf8");
+assert.ok(severityMigration.includes("'final_severity', p_qa_json->'final_severity'"));
+assert.ok(severityMigration.includes("'threads_hook_id', v_hook_id"), "v2.3 migration 保留 threads_hook_id");
 void verifyMockReviewRewritesOnce()
   .then(verifyFinalReviewRunsAfterSecondRewrite)
+  .then(verifyV22HookAndActionRegressionsRewrite)
   .then(() => console.log("writing rules and content review tests passed"))
   .catch((error) => { console.error(error); process.exitCode = 1; });
