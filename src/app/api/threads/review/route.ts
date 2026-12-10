@@ -15,6 +15,7 @@ export async function POST(req: NextRequest) {
       token: String(body.token || ""),
       action: normalizeThreadsReviewAction(body.action),
       editedContent: body.final_content == null ? undefined : String(body.final_content),
+      feedback: body.feedback == null ? undefined : String(body.feedback),
     });
     return NextResponse.json(result);
   } catch (error) {

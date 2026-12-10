@@ -3,6 +3,52 @@ import { getAIConfig, resolveProvider } from "@/lib/ai-provider";
 
 type ProviderName = "openai" | "anthropic" | "gemini";
 
+export interface TextModelCallUsage {
+  provider: ProviderName;
+  model: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  estimatedCostUsd: number | null;
+  succeeded: boolean;
+  error?: string;
+}
+
+export class MeteredTextModelError extends Error {
+  calls: TextModelCallUsage[];
+  constructor(message: string, calls: TextModelCallUsage[]) {
+    super(message);
+    this.name = "MeteredTextModelError";
+    this.calls = calls;
+  }
+}
+
+function modelFor(provider: ProviderName, config: ReturnType<typeof getAIConfig>): string {
+  return provider === "openai" ? config.model || "gpt-5.4-mini"
+    : provider === "anthropic" ? config.anthropicModel || "claude-sonnet-4-6"
+    : config.geminiModel || "gemini-flash-latest";
+}
+
+function usageFromPayload(provider: ProviderName, model: string, payload: any): TextModelCallUsage {
+  const usage = provider === "openai" ? payload.usage
+    : provider === "anthropic" ? payload.usage
+    : payload.usageMetadata;
+  const inputTokens = Number(provider === "openai" ? usage?.prompt_tokens
+    : provider === "anthropic" ? usage?.input_tokens
+    : usage?.promptTokenCount);
+  const outputTokens = Number(provider === "openai" ? usage?.completion_tokens
+    : provider === "anthropic" ? usage?.output_tokens
+    : usage?.candidatesTokenCount);
+  const hasUsage = Number.isFinite(inputTokens) && Number.isFinite(outputTokens);
+  const rates = provider === "anthropic" && model === "claude-sonnet-4-6" ? { input: 3, output: 15 } : null;
+  return {
+    provider, model,
+    inputTokens: hasUsage ? inputTokens : null,
+    outputTokens: hasUsage ? outputTokens : null,
+    estimatedCostUsd: hasUsage && rates ? Number(((inputTokens * rates.input + outputTokens * rates.output) / 1_000_000).toFixed(8)) : null,
+    succeeded: true,
+  };
+}
+
 function safeProviderError(error: unknown): string {
   return (error instanceof Error ? error.message : String(error))
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[已遮蔽]")
@@ -12,11 +58,9 @@ function safeProviderError(error: unknown): string {
     .slice(0, 240);
 }
 
-async function requestText(provider: ProviderName, prompt: string): Promise<string> {
+async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void): Promise<string> {
   const config = getAIConfig();
-  const model = provider === "openai" ? config.model || "gpt-5.4-mini"
-    : provider === "anthropic" ? config.anthropicModel || "claude-sonnet-4-6"
-    : config.geminiModel || "gemini-flash-latest";
+  const model = modelFor(provider, config);
   let response: Response;
   if (provider === "openai") {
     if (!config.apiKey) throw new Error("OpenAI 金鑰未設定");
@@ -46,6 +90,7 @@ async function requestText(provider: ProviderName, prompt: string): Promise<stri
   }
   if (!response.ok) throw new Error("AI " + provider + " HTTP " + response.status + ": " + safeProviderError(await response.text()));
   const payload = await response.json() as any;
+  onUsage?.(usageFromPayload(provider, model, payload));
   const text = provider === "openai" ? payload.choices?.[0]?.message?.content
     : provider === "anthropic" ? payload.content?.find((part: any) => part.type === "text")?.text
     : payload.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join("");
@@ -79,4 +124,51 @@ export async function callConfiguredTextModelOnce(prompt: string, providerOverri
     throw new Error("審稿模型供應商設定無效");
   }
   return requestText(provider, prompt);
+}
+
+/** Calls the selected provider with usage metadata for auditable content-revision costs. */
+export async function callConfiguredTextModelWithUsage(prompt: string, providerOverride?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
+  const config = getAIConfig();
+  const wanted = resolveProvider(config, providerOverride);
+  const preferred = (["openai", "anthropic", "gemini"] as string[]).includes(wanted) ? wanted as ProviderName : "anthropic";
+  const order: ProviderName[] = [preferred, ...(["anthropic", "openai", "gemini"] as ProviderName[]).filter((provider) => provider !== preferred)];
+  const hasKey = (provider: ProviderName) => provider === "openai" ? !!config.apiKey : provider === "anthropic" ? !!config.anthropicApiKey : !!config.geminiApiKey;
+  const calls: TextModelCallUsage[] = [];
+  const failures: string[] = [];
+  for (const provider of order.filter(hasKey)) {
+    let usage: TextModelCallUsage | undefined;
+    try {
+      const text = await requestText(provider, prompt, (value) => { usage = value; });
+      calls.push(usage || { provider, model: modelFor(provider, config), inputTokens: null, outputTokens: null, estimatedCostUsd: null, succeeded: true });
+      return { text, calls };
+    } catch (error) {
+      const message = safeProviderError(error);
+      calls.push(usage ? { ...usage, succeeded: false, error: message } : {
+        provider, model: modelFor(provider, config), inputTokens: null, outputTokens: null, estimatedCostUsd: null, succeeded: false, error: message,
+      });
+      failures.push(provider + ": " + message);
+    }
+  }
+  throw new MeteredTextModelError(failures.length ? failures.join("；") : "沒有可用的文字模型金鑰", calls);
+}
+
+/** Calls only the selected review provider once and retains its token usage. */
+export async function callConfiguredTextModelOnceWithUsage(prompt: string, providerOverride?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
+  const config = getAIConfig();
+  const provider = resolveProvider(config, providerOverride);
+  if (!(provider === "openai" || provider === "anthropic" || provider === "gemini")) {
+    throw new MeteredTextModelError("審稿模型供應商設定無效", []);
+  }
+  const calls: TextModelCallUsage[] = [];
+  let usage: TextModelCallUsage | undefined;
+  try {
+    const text = await requestText(provider, prompt, (value) => { usage = value; });
+    calls.push(usage || { provider, model: modelFor(provider, config), inputTokens: null, outputTokens: null, estimatedCostUsd: null, succeeded: true });
+    return { text, calls };
+  } catch (error) {
+    calls.push(usage ? { ...usage, succeeded: false, error: safeProviderError(error) } : {
+      provider, model: modelFor(provider, config), inputTokens: null, outputTokens: null, estimatedCostUsd: null, succeeded: false, error: safeProviderError(error),
+    });
+    throw new MeteredTextModelError(safeProviderError(error), calls);
+  }
 }

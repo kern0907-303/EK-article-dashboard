@@ -4,10 +4,11 @@ import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITIN
 import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "@/data/skills/threads-content-review";
 import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { robustJSONParse } from "@/lib/ai-provider";
-import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
+import { callConfiguredTextModel, callConfiguredTextModelOnce, callConfiguredTextModelWithUsage, callConfiguredTextModelOnceWithUsage, MeteredTextModelError, type TextModelCallUsage } from "@/lib/ai-text";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
+import { assertThreadsRevisionEligibility, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
 
 const BRANDS: ThreadsBrand[] = ["abl", "i8", "nas"];
 const THREADS_TIMES: Record<ThreadsBrand, string> = { abl: "20:10", i8: "06:10", nas: "06:10" };
@@ -73,12 +74,12 @@ async function selectTopic(brand: ThreadsBrand): Promise<{ topic: TopicRow | nul
 }
 
 function countCharacters(text: string): number { return Array.from(text.trim()).length; }
-async function extractPost(text: string, basePrompt: string): Promise<{ post: string; exampleAnswers: boolean[]; readerAction: string }> {
+async function extractPost(text: string, basePrompt: string, modelCall: (prompt: string) => Promise<string> = callConfiguredTextModel): Promise<{ post: string; exampleAnswers: boolean[]; readerAction: string }> {
   let result: Record<string, any>;
   try {
     result = parseObject(text);
   } catch {
-    result = parseObject(await callConfiguredTextModel(buildThreadsJsonRepairPrompt({ basePrompt, response: text.slice(0, 4000) })));
+    result = parseObject(await modelCall(buildThreadsJsonRepairPrompt({ basePrompt, response: text.slice(0, 4000) })));
   }
   const post = String(result.post || "").trim().replace(/^```(?:json)?\s*/iu, "").replace(/\s*```$/u, "").trim();
   const exampleAnswers = Array.isArray(result.exampleAnswers) ? result.exampleAnswers.slice(0, 3).map(jsonFlag) : [];
@@ -291,7 +292,7 @@ async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsB
     "全文：",
     row.original_content,
     ...(row.minor_review_titles?.length ? ["可再改：" + row.minor_review_titles.join("、")] : []),
-    "選擇：通過／擋下／修改後通過",
+    "選擇：通過／擋下／修改後通過／退回重寫",
     `n8n Form：${link.toString()}`,
   ].join("\n");
   const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -303,6 +304,150 @@ async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsB
   await pipelineDb("threads_direct_daily_runs", `id=eq.${encodeURIComponent(row.id)}&review_status=eq.awaiting`, {
     method: "PATCH", body: JSON.stringify({ notified_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
   });
+}
+
+type ThreadsRevisionClaim = {
+  run_id: string;
+  queue_id: string;
+  brand: ThreadsBrand;
+  topic_summary: string;
+  structure_type: ThreadsStructureId;
+  original_content: string;
+  previous_content: string;
+  review_status: string;
+  qa_json: Record<string, any>;
+  experiment_json: Record<string, any>;
+  scheduled_at: string;
+  schedule_delayed: boolean;
+  queue_was_pending: boolean;
+  revise_count: number;
+};
+
+async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback: string): Promise<ThreadsRevisionDraft & { modelCalls: TextModelCallUsage[]; estimatedCostUsd: number | null }> {
+  const sceneSummary = sanitizeTopicSummary(claim.topic_summary || "");
+  if (!sceneSummary) throw new Error("原題目摘要不存在，無法安全重寫");
+  const structureType = THREADS_STRUCTURE_IDS.find((id) => id === claim.structure_type);
+  const hookCandidate = claim.qa_json?.hook_id || claim.experiment_json?.threads_hook_id;
+  const hookId = THREADS_HOOK_IDS.find((id) => id === hookCandidate);
+  if (!structureType || !hookId) throw new Error("原產稿結構或鉤子資料不完整，無法安全重寫");
+
+  const basePrompt = buildThreadsWritingPrompt({ brand: claim.brand, sceneSummary, structureType, hookId });
+  const modelCalls: TextModelCallUsage[] = [];
+  const callText = async (prompt: string): Promise<string> => {
+    try {
+      const result = await callConfiguredTextModelWithUsage(prompt);
+      modelCalls.push(...result.calls);
+      return result.text;
+    } catch (error) {
+      if (error instanceof MeteredTextModelError) modelCalls.push(...error.calls);
+      throw error;
+    }
+  };
+  const callReview = async (prompt: string): Promise<string> => {
+    try {
+      const result = await callConfiguredTextModelOnceWithUsage(prompt);
+      modelCalls.push(...result.calls);
+      return result.text;
+    } catch (error) {
+      if (error instanceof MeteredTextModelError) modelCalls.push(...error.calls);
+      throw error;
+    }
+  };
+
+  try {
+  const firstPrompt = buildThreadsFeedbackRewritePrompt(basePrompt, claim.previous_content, feedback);
+  const first = await extractPost(await callText(firstPrompt), basePrompt, callText);
+  let extraRewriteCount = 0;
+  const reviewResult = await reviewWithRewrites({
+    post: first,
+    maxRewrites: 1,
+    hardCheck: (post) => threadsQualityReasons(post, claim.brand, sceneSummary),
+    review: async (post, hardIssues) => {
+      try {
+        const prompt = buildContentReviewPrompt({
+          platform: "threads", brand: claim.brand, source: sceneSummary, post: post.post,
+          contrastCount: countComparisonPhrases(post.post), hardIssues,
+        });
+        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callReview(prompt), "threads"), post.post, sceneSummary), sceneSummary, "threads");
+      } catch (error) {
+        const reason = safeError(error);
+        return parseContentReview(JSON.stringify({
+          pass: false, failedRuleIds: ["H1", "H3", "H6", "A3", "V2", "V3", "P1", "P2", "A4", "X1", "X2", "X3", "T5", "F1", "COMP"],
+          fix: `審稿模型呼叫失敗，需人工檢查：${reason}`,
+        }), "threads");
+      }
+    },
+    rewrite: async ({ post, review, hardIssues, mode }) => {
+      const baseRewritePrompt = mode === "format"
+        ? buildThreadsRewritePrompt({ basePrompt, draft: post.post, reason: hardIssues.join("；") })
+        : buildContentRewritePrompt({ platform: "threads", basePrompt, post: post.post, review, hardIssues });
+      extraRewriteCount += 1;
+      return extractPost(await callText(buildThreadsFeedbackRewritePrompt(baseRewritePrompt, post.post, feedback)), basePrompt, callText);
+    },
+  });
+  const final = reviewResult.post;
+  const hardChecks = threadsQualityReasons(final, claim.brand, sceneSummary);
+  const severity = classifyFinalReviewSeverity({
+    reviewPass: reviewResult.finalReviewPass,
+    failedRuleIds: reviewResult.finalFailedRuleIds,
+    hardIssues: reviewResult.finalHardIssues,
+    comparisonCount: countComparisonPhrases(final.post),
+  });
+  const publishCheck = inspectForPublish(final.post, claim.brand, "warm");
+  const finalSeverity = publishCheck.passed ? severity : "major";
+  const finalHardIssues = publishCheck.passed ? reviewResult.finalHardIssues : [...reviewResult.finalHardIssues, `品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`];
+  const callsCostKnown = modelCalls.every((call) => call.estimatedCostUsd !== null);
+  const estimatedCostUsd = callsCostKnown
+    ? Number(modelCalls.reduce((sum, call) => sum + (call.estimatedCostUsd || 0), 0).toFixed(8)) : null;
+  const qa: Record<string, unknown> = {
+    final_severity: finalSeverity,
+    review_pass: reviewResult.reviewPass,
+    final_review_pass: reviewResult.finalReviewPass,
+    review_failed_rule_ids: reviewResult.reviewFailedRuleIds,
+    final_failed_rule_ids: reviewResult.finalFailedRuleIds,
+    final_hard_issues: finalHardIssues,
+    comparison_phrase_count: countComparisonPhrases(final.post),
+    rewrite_count: reviewResult.rewriteCount,
+    format_rewrite_attempted: extraRewriteCount > 0,
+    revised_from_feedback: true,
+    model_calls: modelCalls,
+    model_call_count: modelCalls.length,
+    estimated_cost_usd: estimatedCostUsd,
+    estimated_cost_complete: callsCostKnown,
+    char_count: countCharacters(final.post),
+    hard_check_reasons: hardChecks,
+    review_history: reviewResult.reviewHistory.map((item) => ({
+      pass: item.review.pass,
+      failed_rule_ids: item.review.failedRuleIds,
+      skipped_rule_ids: item.review.skippedRuleIds || [],
+      hard_issues: item.hardIssues,
+    })),
+  };
+  return { content: final.post, severity: finalSeverity, qa, modelCalls, estimatedCostUsd };
+  } catch (error) {
+    const callsCostKnown = modelCalls.every((call) => call.estimatedCostUsd !== null);
+    const estimatedCostUsd = callsCostKnown
+      ? Number(modelCalls.reduce((sum, call) => sum + (call.estimatedCostUsd || 0), 0).toFixed(8)) : null;
+    return {
+      content: "", severity: "major",
+      qa: { final_severity: "major", failure_reason: safeError(error), final_hard_issues: [safeError(error)], model_calls: modelCalls, model_call_count: modelCalls.length, estimated_cost_usd: estimatedCostUsd, estimated_cost_complete: callsCostKnown },
+      modelCalls, estimatedCostUsd,
+    };
+  }
+}
+
+/** No-side-effect draft preview for regression checks; it never reads or writes the queue or sends Telegram. */
+export async function previewThreadsFeedbackRewrite(input: {
+  brand: ThreadsBrand; topicSummary: string; structureType: ThreadsStructureId; hookId: ThreadsHookId;
+  previousContent: string; feedback: string;
+}): Promise<ThreadsRevisionDraft & { modelCalls: TextModelCallUsage[]; estimatedCostUsd: number | null }> {
+  return rewriteThreadsFromFeedback({
+    run_id: "dry-run", queue_id: "00000000-0000-4000-8000-000000000000", brand: input.brand,
+    topic_summary: input.topicSummary, structure_type: input.structureType,
+    original_content: input.previousContent, previous_content: input.previousContent,
+    review_status: "awaiting", qa_json: { hook_id: input.hookId }, experiment_json: {},
+    scheduled_at: new Date().toISOString(), schedule_delayed: false, queue_was_pending: false, revise_count: 1,
+  }, input.feedback);
 }
 
 export async function generateThreadsForTomorrow(now = new Date(), force = false): Promise<{ postingDate: string; generated: string[]; noTopic: string[]; skipped: string[]; failed: Array<{ brand: ThreadsBrand; error: string }>; notified: string[] }> {
@@ -392,10 +537,151 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
   return result;
 }
 
-export async function applyThreadsReview(input: { queueId: string; token: string; action: string; editedContent?: string }): Promise<{ ok: true; action: string; modified: boolean }> {
+async function sendThreadsRevisionNotification(input: {
+  queueId: string;
+  brand: ThreadsBrand;
+  feedback: string;
+  scheduledAt: string;
+  content?: string;
+  reason?: string;
+  success: boolean;
+  formBaseUrl: string;
+  rawToken: string;
+}): Promise<void> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) throw new Error("Telegram 通知未設定");
+  const message = buildThreadsRevisionNotificationMessage(input);
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text: message, disable_web_page_preview: true }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const result = await response.json().catch(() => ({})) as { ok?: boolean; description?: string };
+  if (!response.ok || result.ok === false) throw new Error(`Telegram 通知失敗（${response.status}）：${safeError(result.description || "未知錯誤")}`);
+}
+
+function revisionHistory(claim: ThreadsRevisionClaim, feedback: string, draft: ThreadsRevisionDraft | null, reason?: string): Record<string, unknown> {
+  const metered = draft as (ThreadsRevisionDraft & { modelCalls?: TextModelCallUsage[]; estimatedCostUsd?: number | null }) | null;
+  return {
+    feedback,
+    before: claim.previous_content,
+    after: draft?.content || null,
+    severity: draft?.severity || "error",
+    qa: draft?.qa || {},
+    model_calls: metered?.modelCalls || [],
+    model_call_count: metered?.modelCalls?.length || 0,
+    estimated_cost_usd: metered?.estimatedCostUsd ?? null,
+    ...(reason ? { error: reason } : {}),
+  };
+}
+
+async function reviseThreadsReview(input: {
+  queueId: string; token: string; feedback: string; shortEditFallback: boolean;
+}): Promise<Record<string, unknown>> {
+  const formBaseUrl = process.env.N8N_THREADS_REVIEW_FORM_URL || "";
+  if (!formBaseUrl || !process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID) {
+    throw new Error("重寫前需設定 n8n Form 與 Telegram 通知，未修改排程列");
+  }
+  const rawToken = randomBytes(24).toString("base64url");
+  const nextTokenHash = hashToken(rawToken);
+  const claim = await rpc<ThreadsRevisionClaim>("threads_claim_direct_revision", {
+    p_queue_id: input.queueId,
+    p_review_token_hash: hashToken(input.token),
+    p_feedback: input.feedback,
+    p_next_token_hash: nextTokenHash,
+    p_now: new Date().toISOString(),
+  });
+  assertThreadsRevisionEligibility({
+    reviewStatus: claim.review_status,
+    queueStatus: claim.queue_was_pending ? "pending" : "cancelled",
+    reviseCount: claim.revise_count - 1,
+  });
+
+  const run = await runThreadsReviewRevision(claim, {
+    rewrite: (row) => rewriteThreadsFromFeedback(row, input.feedback),
+    save: async (row, draft) => {
+      await rpc("threads_complete_direct_revision", {
+        p_queue_id: row.queue_id,
+        p_review_token_hash: nextTokenHash,
+        p_content: draft.content,
+        p_history: revisionHistory(row, input.feedback, draft),
+      });
+    },
+    block: async (row, draft, reason) => {
+      await rpc("threads_fail_direct_revision", {
+        p_queue_id: row.queue_id,
+        p_review_token_hash: nextTokenHash,
+        p_reason: reason,
+        p_history: revisionHistory(row, input.feedback, draft, reason),
+      });
+    },
+    notify: async ({ claim: row, draft, success, reason }) => {
+      await sendThreadsRevisionNotification({
+        queueId: row.queue_id, brand: row.brand, feedback: input.feedback, scheduledAt: row.scheduled_at,
+        content: success ? draft?.content : undefined, reason, success, formBaseUrl, rawToken,
+      });
+    },
+  });
+  const draft = run.draft as (ThreadsRevisionDraft & { modelCalls?: TextModelCallUsage[]; estimatedCostUsd?: number | null }) | null;
+  const fallbackNote = input.shortEditFallback ? "原「修改後貼文」少於 150 字，已轉成退回重寫意見。" : "";
+  return {
+    ok: true,
+    action: "revise",
+    success: run.success,
+    blocked: run.blocked,
+    modified: run.success,
+    message: [fallbackNote, run.message].filter(Boolean).join(" "),
+    ...(run.reason ? { error: run.reason } : {}),
+    queue_id: claim.queue_id,
+    review_status: "revised",
+    scheduled_at: claim.scheduled_at,
+    schedule_delayed: claim.schedule_delayed,
+    model_call_count: draft?.modelCalls?.length || 0,
+    estimated_cost_usd: draft?.estimatedCostUsd ?? null,
+    qa: draft?.qa || null,
+  };
+}
+
+export async function getThreadsReviewFeedbackReport(limit = 200): Promise<Array<Record<string, unknown>>> {
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(limit) || 200));
+  const rows = await pipelineDb<Array<{
+    queue_id: string; brand: ThreadsBrand; posting_date: string; topic_id: string | null;
+    original_content: string | null; final_content: string | null; review_feedback: Array<{ at: string; text: string }>;
+    review_rewrite_history: Array<Record<string, unknown>>;
+  }>>("threads_direct_daily_runs", `generation_status=eq.generated&select=queue_id,brand,posting_date,topic_id,original_content,final_content,review_feedback,review_rewrite_history&order=posting_date.desc&limit=${safeLimit}`);
+  const reviewed = rows.filter((row) => Array.isArray(row.review_feedback) && row.review_feedback.length > 0);
+  const topicIds = [...new Set(reviewed.map((row) => row.topic_id).filter((id): id is string => Boolean(id)))];
+  const topicRows = topicIds.length
+    ? await pipelineDb<Array<{ id: string; article_title: string | null; summary: string | null }>>("topic_ledger", `id=in.(${topicIds.map(encodeURIComponent).join(",")})&select=id,article_title,summary`)
+    : [];
+  const topics = new Map(topicRows.map((row) => [row.id, row]));
+  return reviewed.flatMap((row) => row.review_feedback.map((feedback, index) => {
+    const rewrite = row.review_rewrite_history?.[index] || {};
+    const topic = row.topic_id ? topics.get(row.topic_id) : undefined;
+    return {
+      queue_id: row.queue_id, brand: row.brand, posting_date: row.posting_date,
+      topic_title: topic?.article_title || "", topic: topic?.summary || "",
+      feedback_at: feedback.at, feedback: feedback.text,
+      before: rewrite.before || (index === 0 ? row.original_content : row.review_rewrite_history?.[index - 1]?.after) || "",
+      after: rewrite.after || "", severity: rewrite.severity || "unknown",
+      error: rewrite.error || null, model_call_count: rewrite.model_call_count ?? null,
+      estimated_cost_usd: rewrite.estimated_cost_usd ?? null,
+    };
+  }));
+}
+
+export async function applyThreadsReview(input: { queueId: string; token: string; action: string; editedContent?: string; feedback?: string }): Promise<Record<string, unknown>> {
   if (!/^[0-9a-f-]{36}$/iu.test(input.queueId) || input.token.length < 24) throw new Error("審稿連結資料不正確");
-  if (!["approve", "block", "edit_and_approve"].includes(input.action)) throw new Error("選擇的審稿動作無效");
-  if (input.action === "edit_and_approve") {
+  const resolved = resolveThreadsReviewAction(input);
+  if (!["approve", "block", "edit_and_approve", "revise"].includes(resolved.action)) throw new Error("選擇的審稿動作無效");
+  if (resolved.action === "revise") {
+    return reviseThreadsReview({
+      queueId: input.queueId, token: input.token, feedback: String(resolved.feedback || ""),
+      shortEditFallback: resolved.shortEditFallback,
+    });
+  }
+  if (resolved.action === "edit_and_approve") {
     const content = String(input.editedContent || "").trim();
     if (countCharacters(content) < 150 || countCharacters(content) > 250) throw new Error("修改後正文需在 150 到 250 字之間");
     const rows = await pipelineDb<Array<{ brand: ThreadsBrand }>>("threads_direct_daily_runs", `queue_id=eq.${encodeURIComponent(input.queueId)}&select=brand&limit=1`);
@@ -403,7 +689,7 @@ export async function applyThreadsReview(input: { queueId: string; token: string
     if (!inspectForPublish(content, rows[0].brand, "warm").passed) throw new Error("修改後內容未通過品牌紅線");
   }
   return rpc("threads_apply_direct_review", {
-    p_queue_id: input.queueId, p_review_token_hash: hashToken(input.token), p_action: input.action,
-    p_edited_content: input.action === "edit_and_approve" ? String(input.editedContent || "").trim() : null,
+    p_queue_id: input.queueId, p_review_token_hash: hashToken(input.token), p_action: resolved.action,
+    p_edited_content: resolved.action === "edit_and_approve" ? String(input.editedContent || "").trim() : null,
   });
 }
