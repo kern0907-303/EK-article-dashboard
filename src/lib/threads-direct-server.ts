@@ -8,7 +8,7 @@ import { callConfiguredTextModel, callConfiguredTextModelOnce, callConfiguredTex
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
-import { assertThreadsRevisionEligibility, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
+import { assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, finalizeThreadsRevisionSeverity, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
 
 const BRANDS: ThreadsBrand[] = ["abl", "i8", "nas"];
 const THREADS_TIMES: Record<ThreadsBrand, string> = { abl: "20:10", i8: "06:10", nas: "06:10" };
@@ -364,10 +364,10 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
     hardCheck: (post) => threadsQualityReasons(post, claim.brand, sceneSummary),
     review: async (post, hardIssues) => {
       try {
-        const prompt = buildContentReviewPrompt({
+        const prompt = buildThreadsFeedbackReviewPrompt(buildContentReviewPrompt({
           platform: "threads", brand: claim.brand, source: sceneSummary, post: post.post,
           contrastCount: countComparisonPhrases(post.post), hardIssues,
-        });
+        }), feedback);
         return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callReview(prompt), "threads"), post.post, sceneSummary), sceneSummary, "threads");
       } catch (error) {
         const reason = safeError(error);
@@ -393,9 +393,14 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
     hardIssues: reviewResult.finalHardIssues,
     comparisonCount: countComparisonPhrases(final.post),
   });
+  const feedbackComplianceFailed = reviewResult.finalFailedRuleIds.includes("REVISION_FEEDBACK");
   const publishCheck = inspectForPublish(final.post, claim.brand, "warm");
-  const finalSeverity = publishCheck.passed ? severity : "major";
-  const finalHardIssues = publishCheck.passed ? reviewResult.finalHardIssues : [...reviewResult.finalHardIssues, `品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`];
+  const finalSeverity = finalizeThreadsRevisionSeverity(severity, publishCheck.passed, reviewResult.finalFailedRuleIds);
+  const finalHardIssues = [
+    ...reviewResult.finalHardIssues,
+    ...(!publishCheck.passed ? [`品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`] : []),
+    ...(feedbackComplianceFailed ? [`重寫後仍未落實 Erick 的修改意見：${feedback}`] : []),
+  ];
   const callsCostKnown = modelCalls.every((call) => call.estimatedCostUsd !== null);
   const estimatedCostUsd = callsCostKnown
     ? Number(modelCalls.reduce((sum, call) => sum + (call.estimatedCostUsd || 0), 0).toFixed(8)) : null;
@@ -406,6 +411,7 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
     review_failed_rule_ids: reviewResult.reviewFailedRuleIds,
     final_failed_rule_ids: reviewResult.finalFailedRuleIds,
     final_hard_issues: finalHardIssues,
+    feedback_compliance_pass: !feedbackComplianceFailed,
     comparison_phrase_count: countComparisonPhrases(final.post),
     rewrite_count: reviewResult.rewriteCount,
     format_rewrite_attempted: extraRewriteCount > 0,

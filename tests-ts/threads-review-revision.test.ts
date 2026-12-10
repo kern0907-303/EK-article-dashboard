@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
+import { parseContentReview } from "../src/data/skills/threads-content-review";
 import {
-  assertThreadsRevisionEligibility, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, resolveThreadsReviewAction,
+  assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, finalizeThreadsRevisionSeverity, resolveThreadsReviewAction,
   rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, shouldResumeThreadsQueue,
 } from "../src/lib/threads-review-revision";
 
@@ -14,6 +15,13 @@ assert.ok(feedbackPrompt.startsWith(basePrompt));
 assert.ok(feedbackPrompt.includes("最高優先指示：Erick 的修改意見：把行業說清楚"));
 assert.ok(feedbackPrompt.includes("逐條修正，其他保持不變；不得加入題目沒有的事實。"));
 assert.ok(feedbackPrompt.includes("先前全文"));
+const reviewPrompt = buildThreadsFeedbackReviewPrompt("原內容審稿提示詞", "行業與抽成要交代清楚");
+assert.ok(reviewPrompt.startsWith("原內容審稿提示詞"));
+assert.ok(reviewPrompt.includes("Erick 的修改意見（必須逐條落實）：行業與抽成要交代清楚"));
+assert.ok(reviewPrompt.includes("failedRuleIds 加入 REVISION_FEEDBACK"));
+assert.equal(finalizeThreadsRevisionSeverity("pass", true, ["REVISION_FEEDBACK"]), "major", "未落實意見時強制 major");
+assert.equal(finalizeThreadsRevisionSeverity("pass", false, []), "major", "品牌紅線不通過時強制 major");
+assert.deepEqual(parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["REVISION_FEEDBACK"], fix: "題目缺少行業資料，無法照意見命名行業。" }), "threads").failedRuleIds, ["REVISION_FEEDBACK"], "審稿器保留意見未落實的專用規則");
 
 const telegramSuccess = buildThreadsRevisionNotificationMessage({
   queueId: "00000000-0000-4000-8000-000000000001", brand: "i8", feedback: "說清楚行業與誰抽成",

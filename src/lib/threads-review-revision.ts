@@ -65,6 +65,22 @@ export function buildThreadsFeedbackRewritePrompt(basePrompt: string, previousCo
   ].join("\n\n");
 }
 
+export function buildThreadsFeedbackReviewPrompt(basePrompt: string, feedback: string): string {
+  return [
+    basePrompt,
+    `Erick 的修改意見（必須逐條落實）：${feedback}`,
+    "審稿時確認每一點都已在貼文中清楚修正，不能用刪掉相關資訊或模糊帶過來取得 pass。若題目沒有提供意見要求的事實，不能自行補猜；請 pass=false、failedRuleIds 加入 REVISION_FEEDBACK，並在 fix 說明缺少哪項題目資訊。",
+  ].join("\n\n");
+}
+
+export function finalizeThreadsRevisionSeverity(
+  severity: "pass" | "minor" | "major",
+  publishPassed: boolean,
+  failedRuleIds: string[],
+): "pass" | "minor" | "major" {
+  return !publishPassed || failedRuleIds.includes("REVISION_FEEDBACK") ? "major" : severity;
+}
+
 export function buildThreadsRevisionNotificationMessage(input: {
   queueId: string;
   brand: "abl" | "nas" | "i8";

@@ -174,7 +174,7 @@ export function parseContentReview(text: string, platform: ContentReviewPlatform
     if (!value || typeof value !== "object" || typeof value.pass !== "boolean" || !Array.isArray(value.failedRuleIds) || typeof value.fix !== "string") {
       return defaultFailedReview(platform);
     }
-    const allowed = new Set([...getWritingRuleChecks(platform).map((rule) => rule.id), "F1", "COMP"]);
+    const allowed = new Set([...getWritingRuleChecks(platform).map((rule) => rule.id), "F1", "COMP", "REVISION_FEEDBACK"]);
     let failedRuleIds = [...new Set(value.failedRuleIds.flatMap((rawId): string[] => {
       if (typeof rawId !== "string") return [];
       const id = rawId.trim();
