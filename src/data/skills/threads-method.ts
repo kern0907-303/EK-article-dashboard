@@ -3,7 +3,7 @@ import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId }
 import { buildWritingRulesPrompt, WRITING_RULES_VERSION } from "@/data/skills/writing-rules";
 
 /** Threads 直寫規格的唯一文字來源。修改這裡的定案規則，不另在路由複製提示詞。 */
-export const THREADS_METHOD_VERSION = "threads-direct-v2.3";
+export const THREADS_METHOD_VERSION = "threads-direct-v2.4";
 export { WRITING_RULES_VERSION };
 export const THREADS_HOOK_IDS = THREADS_OPENING_STYLE_IDS;
 export type ThreadsHookId = ThreadsOpeningStyleId;
@@ -27,7 +27,7 @@ export const THREADS_REPLY_STEPS = [
 ] as const;
 
 export const THREADS_FRAMEWORK_NAMES = ["意識結構", "生命數字", "生命靈數", "靈數命盤", "信息場", "資訊場", "量子調頻"] as const;
-const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|先問自己|問自己|先問|問一件|問他|問完|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|停一秒|開口|唸出|念出|蓋住|遮住|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
+const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|填寫|填完|填入|填進|先問自己|問自己|先問|問一件|問他|問完|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|停一秒|開口|唸出|念出|蓋住|遮住|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
 const THREADS_BANNED_HOOK = /^[\s「【（(]*(?:很多人|最近|有個人|有個女生|有個男生|在這個時代)/u;
 
 const COMPARISON_NEGATIONS = ["並不是", "不是", "不在", "沒有錯", "沒有", "不需要", "不代表", "不一定", "不只", "與其"] as const;
@@ -128,6 +128,29 @@ export function sanitizeTopicSummary(value: unknown): string {
     .slice(0, 1_200);
 }
 
+const THREADS_TOPIC_IDENTITY_TERMS = ["設計師", "工程師", "醫師", "醫生", "髮型師", "美髮師", "店家", "助理", "老師", "會計師", "律師", "護理師", "店長"] as const;
+const THREADS_TOPIC_INDUSTRY_TERMS = [
+  "美髮", "髮廊", "美容", "美甲", "餐廳", "餐飲", "手搖飲", "咖啡廳", "診所", "醫療", "工程業", "工程公司", "營造", "建築業", "科技業", "資訊業", "教育業", "補習班", "零售業", "電商", "金融業", "銀行業", "保險業", "法律業", "會計業", "製造業", "工廠", "物流業", "運輸業", "旅宿業", "旅館", "民宿", "房仲", "不動產業", "出版業", "媒體業", "廣告業", "農業", "漁業", "食品業", "批發業",
+] as const;
+
+export function topicSummaryHasExplicitIndustry(value: unknown): boolean {
+  const text = String(value || "");
+  return THREADS_TOPIC_INDUSTRY_TERMS.some((term) => text.includes(term));
+}
+
+/** Normalize topic_ledger.summary for the writing flow while retaining named roles and avoiding an inferred industry. */
+export function buildThreadsSceneSummary(value: unknown): string {
+  const original = String(value || "");
+  if (!original.trim()) return "";
+  const summary = sanitizeTopicSummary(original);
+  const identityTermsRemovedBySanitization = THREADS_TOPIC_IDENTITY_TERMS.filter((term) => original.includes(term) && !summary.includes(term));
+  const suffixes: string[] = [];
+  if (identityTermsRemovedBySanitization.length) suffixes.push(`原文職業／身分線索：${identityTermsRemovedBySanitization.join("、")}`);
+  if (!topicSummaryHasExplicitIndustry(original) && !original.includes("原文未說明行業")) suffixes.push("原文未說明行業");
+  const suffix = suffixes.length ? `；${suffixes.join("；")}` : "";
+  return `${summary.slice(0, Math.max(0, 1_200 - suffix.length))}${suffix}`.slice(0, 1_200);
+}
+
 const SKELETON_CHECKPOINTS: Record<ThreadsStructureId, [string, string, string]> = {
   J1: ["J1-1", "J1-4", "J1-5"],
   J3: ["J3-2", "J3-3", "J3-6"],
@@ -180,6 +203,7 @@ export function buildThreadsSelectionPrompt(brand: ThreadsBrand, sceneSummary: s
     ...THREADS_HOOK_IDS.map((id) => `${id}（${OPENING_STYLES[id].name}）：${OPENING_STYLES[id].rule}`),
     "第一段必須符合所選鉤子，hookId 只能是 challenge、you、freeinfo。",
     `題目場面摘要（已去除原句與帳號）：${sceneSummary}`,
+    "摘要中已有的行業、職業或身分詞必須保留；若摘要標記原文未說明行業，不可自行推測行業。",
     '只回 JSON：{"answers":[true,false,true],"structureType":"J1","hookId":"challenge","reason":"簡短理由"}。answers 必須依序對應三問，structureType 只能是允許型或 null，hookId 只能是三種固定鉤子之一。',
   ].join("\n");
 }
@@ -189,6 +213,7 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
   const hook = OPENING_STYLES[input.hookId];
   return [
     `題目場面摘要（只轉述場面，不帶原文帳號或原句）：${input.sceneSummary}`,
+    "不要省略摘要中明確出現的行業、職業或身分；若標記原文未說明行業，不可自行補猜。",
     `品牌與受眾：${threadsBrandContext(input.brand)}`,
     `本篇固定鉤子：${input.hookId}（${hook.name}）。第一段依這個鉤子寫，規則：${hook.rule}`,
     `鉤子語感參考（不可照抄）：${hook.examples.join("｜")}`,
@@ -284,7 +309,7 @@ export function checkThreadsWarnings(text: string): {
   const startsManyPeople = paragraphs.some((paragraph) => /^很多人/u.test(paragraph));
   const startsInventedPerson = paragraphs.some((paragraph) => /^有個(?:女生|男生|人)/u.test(paragraph));
   const comparisonPhraseCount = countComparisonPhrases(body);
-  const stancePresent = /我(?:認為|覺得|不認為|不同意|反對|不贊成|更傾向|傾向|不會|會選擇|更在意|主張|不接受|的判斷是|選擇)/u.test(body)
+  const stancePresent = /我(?:認為|覺得|建議|不認為|不同意|反對|不贊成|更傾向|傾向|不會|會選擇|更在意|主張|不接受|的判斷是|選擇)/u.test(body)
     || /我[^。！？\n]{1,45}(?:不該|應該|值得|才是|不是|不等於|不能|要先|更重要)/u.test(body);
   const hits = [
     ...(comparisonPhraseCount > 1 ? ["comparison_phrase_over_once"] : []),

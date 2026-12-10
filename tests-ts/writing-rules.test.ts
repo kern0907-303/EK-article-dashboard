@@ -92,6 +92,9 @@ assert.deepEqual(findUnsupportedFactStatements("我認為親子關係進入新�
 assert.deepEqual(findUnsupportedFactStatements("一旦客戶晚幾天匯款，你的帳戶就會卡住。", "應收款與預計入帳日。"), [], "條件式讀者情境的時間不列 F1");
 assert.deepEqual(findUnsupportedFactStatements("假設你今天手邊有一筆應收款，先寫下預計入帳日。", "應收款與預計入帳日。"), [], "明確標示假設的例子不得當成 F1");
 assert.deepEqual(findUnsupportedFactStatements("1897 年某公司搬到新工廠。", "題目沒有提供歷史資料。"), ["1897 年某公司搬到新工廠。"], "題目未提供的年份要列 F1");
+assert.deepEqual(findUnsupportedFactStatements("二十坪的店面月租三十萬。", "二十多坪的店面月租三十萬。"), ["二十坪的店面月租三十萬。"], "來源的約略坪數不能被收窄成精確數字");
+assert.deepEqual(findUnsupportedFactStatements("二十多坪的店面月租三十萬。", "二十多坪的店面月租三十萬。"), [], "保留來源的約略坪數語氣時通過 F1");
+assert.deepEqual(findUnsupportedFactStatements("二十多坪的店面月租三十萬。", "二十坪的店面月租三十萬。"), [], "來源精確坪數可以概括為約略數字");
 const ablSource = "有在上班，同時準備證照類考試，已考兩次未過，分別只差一分和四分，現在要準備第三次。";
 const ablPost = "讀書時間夠，但考場裡什麼都找不到。\n\n已經考兩次、都只差幾分的人，問題通常不在熟練度。我認為卡住的地方是：你在書桌前記住的東西，到了考場會因為壓力提取不出來。\n\n今天可以試一個動作：選三題你本來就會的題目，站起來、換到另一個房間、限時作答。做完記下你卡住的那一題，那才是你真正需要多練的地方。\n\n你上次考場最卡的是哪一科？";
 const unsupportedModelF1 = parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"只修正文句。"}');

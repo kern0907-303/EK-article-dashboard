@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   THREADS_EXAMPLE_QUESTIONS, THREADS_HOOK_IDS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
-  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, countComparisonPhrases,
+  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSceneSummary, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, countComparisonPhrases,
   checkThreadsParagraphs, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 
-assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.3");
+assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.4");
 assert.deepEqual([...THREADS_HOOK_IDS], ["challenge", "you", "freeinfo"]);
 assert.deepEqual([...THREADS_STRUCTURE_IDS], ["J1", "J3", "D2", "J4", "D1", "C7", "C5"]);
 assert.equal(THREADS_SELECTION_QUESTIONS.length, 3);
@@ -53,13 +53,20 @@ assert.ok(jsonRepair.includes("<previous_response>"));
 
 const selection = buildThreadsSelectionPrompt("nas", "她在工作與備考之間反覆失利");
 assert.ok(selection.includes("只能選 J1、J3、D2、J4、D1、C7、C5"));
+assert.ok(selection.includes("摘要中已有的行業、職業或身分詞必須保留"));
+assert.ok(buildThreadsWritingPrompt({ brand: "i8", sceneSummary: "美髮業／設計師／原文未說明行業", structureType: "J1", hookId: "freeinfo" }).includes("若標記原文未說明行業，不可自行補猜"));
 assert.equal(sanitizeTopicSummary("她說「我一定會考過」並 @someone https://example.com"), "她說（原句略）並");
+assert.ok(buildThreadsSceneSummary("兩位店家聊成本，設計師抽成五成").includes("設計師"), "摘要保留設計師身分");
+assert.ok(buildThreadsSceneSummary("兩位店家聊成本，設計師抽成五成").includes("原文未說明行業"), "來源沒有行業時明確標記，不猜行業");
+assert.ok(buildThreadsSceneSummary("美髮業店家說設計師抽成五成").includes("美髮業"), "摘要保留已提供的行業");
+assert.ok(buildThreadsSceneSummary("原文提到「設計師抽成」，店家仍在對帳").includes("設計師"), "引用文字清洗後仍保留身份線索");
 
 const warnings = checkThreadsWarnings("很多人不是沒努力，是沒停下來。\n我認為先看清代價更重要。\n不是方向錯，是順序亂了。");
 assert.equal(warnings.notButIsCount, 2);
 assert.equal(warnings.startsManyPeople, true);
 assert.equal(warnings.stancePresent, true);
 assert.deepEqual(warnings.hits, ["comparison_phrase_over_once", "many_people_opening"]);
+assert.equal(checkThreadsWarnings("我建議你先列出月租與抽成。").stancePresent, true, "以讀者為主角的『我建議你』也是明確立場");
 assert.equal(checkThreadsWarnings("有個女生後來換了工作").startsInventedPerson, true);
 const nasDec8 = [
   "你說了幾次話，發現他回應的方式換了一個人。",
@@ -69,6 +76,7 @@ const nasDec8 = [
   "關係沒有壞，只是換了一個階段，你們都在重新找位置。",
 ].join("\n\n");
 assert.equal(checkThreadsWarnings(nasDec8).comparisonPhraseCount, 3, "12/8 NAS 試稿的六類對比句型合計要算出三次");
+assert.equal(checkThreadsV2HardRules("第一句明確講出讀者問題。\n\n補充題目中的資料。\n\n今天花五分鐘，把房租和抽成填進表格。").benefitActionFound, true, "填寫成本表是有效的讀者動作");
 assert.equal(checkThreadsWarnings(nasDec8).startsManyPeople, true, "段落開頭禁用詞要檢查全文");
 assert.deepEqual(checkThreadsV2HardRules(nasDec8).bannedHookParagraphs, [2]);
 assert.equal(checkThreadsParagraphs("第一段。\n\n第二段。\n\n第三段。").valid, true);

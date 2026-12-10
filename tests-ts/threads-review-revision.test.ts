@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 import { parseContentReview } from "../src/data/skills/threads-content-review";
 import {
-  assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, finalizeThreadsRevisionSeverity, resolveThreadsReviewAction,
+  assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, feedbackRequestsIndustry, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction,
   rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, shouldResumeThreadsQueue,
 } from "../src/lib/threads-review-revision";
 
@@ -14,11 +15,32 @@ const feedbackPrompt = buildThreadsFeedbackRewritePrompt(basePrompt, "先前全�
 assert.ok(feedbackPrompt.startsWith(basePrompt));
 assert.ok(feedbackPrompt.includes("最高優先指示：Erick 的修改意見：把行業說清楚"));
 assert.ok(feedbackPrompt.includes("逐條修正，其他保持不變；不得加入題目沒有的事實。"));
+assert.ok(feedbackPrompt.includes("意見裡提供的行業、身分、數字可以直接寫進正文；意見沒提供的，仍不可自行補。"));
+assert.ok(feedbackPrompt.includes("正文要直接出現『美髮業』"), "意見的事實詞須在正文明確保留");
+assert.ok(feedbackPrompt.includes("『二十多坪』不能改成『二十坪』"), "重寫須保留來源數字的精確程度");
+assert.ok(feedbackPrompt.includes("我建議你……"), "立場句仍以讀者為主角");
+assert.ok(feedbackPrompt.includes("readerAction 欄位"), "重寫要明確回填讀者動作欄位");
+assert.ok(feedbackPrompt.includes("failedRuleIds 與程式硬性問題"), "重寫須逐項修正審稿與硬性問題");
 assert.ok(feedbackPrompt.includes("先前全文"));
 const reviewPrompt = buildThreadsFeedbackReviewPrompt("原內容審稿提示詞", "行業與抽成要交代清楚");
 assert.ok(reviewPrompt.startsWith("原內容審稿提示詞"));
 assert.ok(reviewPrompt.includes("Erick 的修改意見（必須逐條落實）：行業與抽成要交代清楚"));
 assert.ok(reviewPrompt.includes("failedRuleIds 加入 REVISION_FEEDBACK"));
+assert.ok(reviewPrompt.includes("需要 Erick 補充行業"));
+const initialIndustryFeedback = "抽成沒講清楚誰抽成，因為也沒說什麼行業";
+const supplementalIndustryFeedback = "這是美髮業，設計師向店家抽五成";
+const firstFeedbackHistory = buildThreadsRevisionFeedbackHistory([], initialIndustryFeedback);
+const firstFactSource = buildThreadsRevisionFactSource("題目摘要：店家談租金，原文未說明行業", firstFeedbackHistory);
+assert.ok(firstFactSource.includes(`Erick 補充（可當事實使用）：\n${initialIndustryFeedback}`));
+assert.equal(feedbackRequestsIndustry(firstFeedbackHistory), true);
+assert.equal(missingThreadsIndustryFeedbackReason(firstFactSource, firstFeedbackHistory), "需要 Erick 補充行業", "未補行業時以明確原因 fail closed");
+const secondFeedbackHistory = buildThreadsRevisionFeedbackHistory([{ at: "prior", text: initialIndustryFeedback }], supplementalIndustryFeedback);
+const secondFactSource = buildThreadsRevisionFactSource("題目摘要：店家談租金，原文未說明行業", secondFeedbackHistory);
+assert.deepEqual(secondFeedbackHistory, [initialIndustryFeedback, supplementalIndustryFeedback], "本次與先前意見依序納入事實來源");
+assert.ok(secondFactSource.includes("美髮業，設計師向店家抽五成"));
+assert.equal(missingThreadsIndustryFeedbackReason(secondFactSource, secondFeedbackHistory), null, "補充行業後不再觸發缺行業擋稿");
+const feedbackHistoryMigration = readFileSync("docs/sql/2026-12-10_threads_review_feedback_source.sql", "utf8");
+assert.ok(feedbackHistoryMigration.includes("'review_feedback', feedback_history"), "revision claim 回傳含本次與先前意見的完整歷史");
 assert.equal(finalizeThreadsRevisionSeverity("pass", true, ["REVISION_FEEDBACK"]), "major", "未落實意見時強制 major");
 assert.equal(finalizeThreadsRevisionSeverity("pass", false, []), "major", "品牌紅線不通過時強制 major");
 assert.deepEqual(parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["REVISION_FEEDBACK"], fix: "題目缺少行業資料，無法照意見命名行業。" }), "threads").failedRuleIds, ["REVISION_FEEDBACK"], "審稿器保留意見未落實的專用規則");

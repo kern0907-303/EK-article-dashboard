@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSceneSummary, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "@/data/skills/threads-content-review";
 import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { robustJSONParse } from "@/lib/ai-provider";
@@ -8,7 +8,7 @@ import { callConfiguredTextModel, callConfiguredTextModelOnce, callConfiguredTex
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
-import { assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionNotificationMessage, finalizeThreadsRevisionSeverity, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
+import { assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
 
 const BRANDS: ThreadsBrand[] = ["abl", "i8", "nas"];
 const THREADS_TIMES: Record<ThreadsBrand, string> = { abl: "20:10", i8: "06:10", nas: "06:10" };
@@ -64,7 +64,7 @@ async function selectTopic(brand: ThreadsBrand): Promise<{ topic: TopicRow | nul
   const topics = await pipelineDb<TopicRow[]>("topic_ledger", `brand=eq.${brand}&status=eq.available&select=id,summary&order=created_at.desc`);
   const attempts: Record<string, unknown>[] = [];
   for (const [index, topic] of topics.entries()) {
-    const sceneSummary = sanitizeTopicSummary(topic.summary);
+    const sceneSummary = buildThreadsSceneSummary(topic.summary);
     if (!sceneSummary) { attempts.push({ topicId: topic.id, rank: index + 1, answers: [], structureType: null, accepted: false, reason: "empty_summary" }); continue; }
     const decision = await selectScene(brand, sceneSummary);
     attempts.push({ topicId: topic.id, rank: index + 1, ...decision.attempt });
@@ -226,7 +226,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
 
 /** 無副作用試稿入口：只呼叫模型，不讀寫 Supabase、排程佇列或 Telegram。 */
 export async function previewThreadsDraft(input: { brand: ThreadsBrand; sceneSummary: string }): Promise<{ post: string; structureType: ThreadsStructureId; hookId: ThreadsHookId; qa: Record<string, any>; reviewHistory: Array<Record<string, any>> }> {
-  const sceneSummary = sanitizeTopicSummary(input.sceneSummary);
+  const sceneSummary = buildThreadsSceneSummary(input.sceneSummary);
   if (!sceneSummary) throw new Error("題目場面摘要為空");
   const decision = await selectScene(input.brand, sceneSummary);
   if (!decision.selection) throw new Error(`題目未通過選題三問或型別／鉤子無效：${JSON.stringify(decision.attempt)}`);
@@ -315,6 +315,7 @@ type ThreadsRevisionClaim = {
   original_content: string;
   previous_content: string;
   review_status: string;
+  review_feedback: Array<{ at?: string; text?: string }>;
   qa_json: Record<string, any>;
   experiment_json: Record<string, any>;
   scheduled_at: string;
@@ -324,14 +325,17 @@ type ThreadsRevisionClaim = {
 };
 
 async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback: string): Promise<ThreadsRevisionDraft & { modelCalls: TextModelCallUsage[]; estimatedCostUsd: number | null }> {
-  const sceneSummary = sanitizeTopicSummary(claim.topic_summary || "");
+  const sceneSummary = buildThreadsSceneSummary(claim.topic_summary || "");
   if (!sceneSummary) throw new Error("原題目摘要不存在，無法安全重寫");
+  const feedbackHistory = buildThreadsRevisionFeedbackHistory(claim.review_feedback, feedback);
+  const feedbackText = feedbackHistory.join("\n");
+  const factSource = buildThreadsRevisionFactSource(sceneSummary, feedbackHistory);
   const structureType = THREADS_STRUCTURE_IDS.find((id) => id === claim.structure_type);
   const hookCandidate = claim.qa_json?.hook_id || claim.experiment_json?.threads_hook_id;
   const hookId = THREADS_HOOK_IDS.find((id) => id === hookCandidate);
   if (!structureType || !hookId) throw new Error("原產稿結構或鉤子資料不完整，無法安全重寫");
 
-  const basePrompt = buildThreadsWritingPrompt({ brand: claim.brand, sceneSummary, structureType, hookId });
+  const basePrompt = buildThreadsWritingPrompt({ brand: claim.brand, sceneSummary: factSource, structureType, hookId });
   const modelCalls: TextModelCallUsage[] = [];
   const callText = async (prompt: string): Promise<string> => {
     try {
@@ -355,20 +359,20 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   };
 
   try {
-  const firstPrompt = buildThreadsFeedbackRewritePrompt(basePrompt, claim.previous_content, feedback);
+  const firstPrompt = buildThreadsFeedbackRewritePrompt(basePrompt, claim.previous_content, feedbackText);
   const first = await extractPost(await callText(firstPrompt), basePrompt, callText);
   let extraRewriteCount = 0;
   const reviewResult = await reviewWithRewrites({
     post: first,
     maxRewrites: 1,
-    hardCheck: (post) => threadsQualityReasons(post, claim.brand, sceneSummary),
+    hardCheck: (post) => threadsQualityReasons(post, claim.brand, factSource),
     review: async (post, hardIssues) => {
       try {
         const prompt = buildThreadsFeedbackReviewPrompt(buildContentReviewPrompt({
-          platform: "threads", brand: claim.brand, source: sceneSummary, post: post.post,
+          platform: "threads", brand: claim.brand, source: factSource, post: post.post,
           contrastCount: countComparisonPhrases(post.post), hardIssues,
-        }), feedback);
-        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callReview(prompt), "threads"), post.post, sceneSummary), sceneSummary, "threads");
+        }), feedbackText);
+        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callReview(prompt), "threads"), post.post, factSource), factSource, "threads");
       } catch (error) {
         const reason = safeError(error);
         return parseContentReview(JSON.stringify({
@@ -382,24 +386,30 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
         ? buildThreadsRewritePrompt({ basePrompt, draft: post.post, reason: hardIssues.join("；") })
         : buildContentRewritePrompt({ platform: "threads", basePrompt, post: post.post, review, hardIssues });
       extraRewriteCount += 1;
-      return extractPost(await callText(buildThreadsFeedbackRewritePrompt(baseRewritePrompt, post.post, feedback)), basePrompt, callText);
+      return extractPost(await callText(buildThreadsFeedbackRewritePrompt(baseRewritePrompt, post.post, feedbackText)), basePrompt, callText);
     },
   });
   const final = reviewResult.post;
-  const hardChecks = threadsQualityReasons(final, claim.brand, sceneSummary);
+  const hardChecks = threadsQualityReasons(final, claim.brand, factSource);
+  const industryMissingReason = missingThreadsIndustryFeedbackReason(factSource, feedbackHistory);
+  const industryMissing = Boolean(industryMissingReason);
+  const finalFailedRuleIds = industryMissing && !reviewResult.finalFailedRuleIds.includes("REVISION_FEEDBACK")
+    ? [...reviewResult.finalFailedRuleIds, "REVISION_FEEDBACK"]
+    : reviewResult.finalFailedRuleIds;
   const severity = classifyFinalReviewSeverity({
     reviewPass: reviewResult.finalReviewPass,
-    failedRuleIds: reviewResult.finalFailedRuleIds,
-    hardIssues: reviewResult.finalHardIssues,
+    failedRuleIds: finalFailedRuleIds,
+    hardIssues: [...reviewResult.finalHardIssues, ...(industryMissingReason ? [industryMissingReason] : [])],
     comparisonCount: countComparisonPhrases(final.post),
   });
-  const feedbackComplianceFailed = reviewResult.finalFailedRuleIds.includes("REVISION_FEEDBACK");
+  const feedbackComplianceFailed = industryMissing || finalFailedRuleIds.includes("REVISION_FEEDBACK");
   const publishCheck = inspectForPublish(final.post, claim.brand, "warm");
-  const finalSeverity = finalizeThreadsRevisionSeverity(severity, publishCheck.passed, reviewResult.finalFailedRuleIds);
+  const finalSeverity = finalizeThreadsRevisionSeverity(severity, publishCheck.passed, finalFailedRuleIds);
   const finalHardIssues = [
     ...reviewResult.finalHardIssues,
+    ...(industryMissingReason ? [industryMissingReason] : []),
     ...(!publishCheck.passed ? [`品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`] : []),
-    ...(feedbackComplianceFailed ? [`重寫後仍未落實 Erick 的修改意見：${feedback}`] : []),
+    ...(feedbackComplianceFailed ? [`重寫後仍未落實 Erick 的修改意見：${feedbackText}`] : []),
   ];
   const callsCostKnown = modelCalls.every((call) => call.estimatedCostUsd !== null);
   const estimatedCostUsd = callsCostKnown
@@ -409,7 +419,7 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
     review_pass: reviewResult.reviewPass,
     final_review_pass: reviewResult.finalReviewPass,
     review_failed_rule_ids: reviewResult.reviewFailedRuleIds,
-    final_failed_rule_ids: reviewResult.finalFailedRuleIds,
+    final_failed_rule_ids: finalFailedRuleIds,
     final_hard_issues: finalHardIssues,
     feedback_compliance_pass: !feedbackComplianceFailed,
     comparison_phrase_count: countComparisonPhrases(final.post),
@@ -445,13 +455,14 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
 /** No-side-effect draft preview for regression checks; it never reads or writes the queue or sends Telegram. */
 export async function previewThreadsFeedbackRewrite(input: {
   brand: ThreadsBrand; topicSummary: string; structureType: ThreadsStructureId; hookId: ThreadsHookId;
-  previousContent: string; feedback: string;
+  previousContent: string; feedback: string; feedbackHistory?: string[];
 }): Promise<ThreadsRevisionDraft & { modelCalls: TextModelCallUsage[]; estimatedCostUsd: number | null }> {
   return rewriteThreadsFromFeedback({
     run_id: "dry-run", queue_id: "00000000-0000-4000-8000-000000000000", brand: input.brand,
     topic_summary: input.topicSummary, structure_type: input.structureType,
     original_content: input.previousContent, previous_content: input.previousContent,
-    review_status: "awaiting", qa_json: { hook_id: input.hookId }, experiment_json: {},
+    review_status: "awaiting", review_feedback: (input.feedbackHistory || []).map((text, index) => ({ at: String(index), text })),
+    qa_json: { hook_id: input.hookId }, experiment_json: {},
     scheduled_at: new Date().toISOString(), schedule_delayed: false, queue_was_pending: false, revise_count: 1,
   }, input.feedback);
 }
@@ -504,7 +515,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
         result.noTopic.push(brand);
         continue;
       }
-      const sceneSummary = sanitizeTopicSummary(selected.topic.summary);
+      const sceneSummary = buildThreadsSceneSummary(selected.topic.summary);
       const written = await writePost(brand, sceneSummary, selected.selection.structureType, selected.selection.hookId);
       const qa: Record<string, any> = { ...written.qa, hook_id: selected.selection.hookId, selection_all_questions_passed: true, selection_attempt_count: selected.attempts.length };
       qa.warning_hit_rates = await getHistoricalHitRates(brand, qa);

@@ -15,7 +15,7 @@ export type ThreadsContentReview = ContentReview;
 export type FinalReviewSeverity = "pass" | "minor" | "major";
 
 const FACT_SENTENCE_SPLIT = /(?<=[。！？!?；;])|\n+/u;
-const NUMBER_FACT = /(?<!第)(?<!哪)(?<!每)(?<!某)(\d[\d,.]*|[零〇一二兩三四五六七八九十百千萬幾]+(?:多|幾|左右)?)(?:\s*)(%|％|年|個月|月份|月|週|周|天|日|次|人|家|間|元|萬元|萬|億|倍|歲|小時|分鐘|秒|筆|台|位|個|件|題|項|欄|份)/gu;
+const NUMBER_FACT = /(?<!第)(?<!哪)(?<!每)(?<!某)(\d[\d,.]*|[零〇一二兩三四五六七八九十百千萬幾]+(?:多|幾|左右)?)(?:\s*)(%|％|年|個月|月份|月|週|周|天|日|次|人|家|間|坪|元|萬元|萬|億|倍|歲|小時|分鐘|秒|筆|台|位|個|件|題|項|欄|份)/gu;
 const YEAR_FACT = /(?<!\d)(?:1[5-9]\d{2}|20\d{2}|21\d{2})年?/gu;
 const STAT_FACT = /(?:(?:大多數|多數|大部分|大部份|多半|許多|很多|不少)(?:人|父母|媽媽|母親|爸爸|父親|家長|管理者|老闆|企業主|企業|公司|關係|家庭|孩子|員工|顧客)|普遍(?:認為|都|存在))/u;
 const READER_ACTION_FACT = /(?:[一二兩三四五六七八九十\d]+個?(?:動作|步驟|欄位)|找一份|寫下|寫一句|寫一遍|列出|記下|標記|準備|畫出|填寫|填完|打開|安排|設定|選出|對照|檢查|圈起來|圈出|坐下來|動手|開始|試著|試一次|計時|練習|提取|作答|默寫|複習|重做|排練|把[^。！？\n]{0,24}(?:唸出|念出|蓋住|遮住|寫|讀|找|看|填|圈|問|做|練|計時|選|記|列|整理|準備|試|放|擺|排列|對齊)|問(?:一個)?問題|問完|停一秒|開口|花.{0,8}時間|填一次|不用開會|不用換教材|不用(?:花|另外排|額外排)|不必花|無須花|分鐘[^。！？\n]{0,10}(?:做|完成))/u;
@@ -52,12 +52,17 @@ function extractReviewObject(text: string): string | null {
 function numericFactKeys(text: string): Set<string> {
   const keys = new Set<string>();
   for (const match of String(text || "").matchAll(NUMBER_FACT)) {
+    const approximate = /(?:多|左右)$/u.test(match[1]);
     const number = match[1].replace(/[,.\s]/gu, "").replace(/(?:多|幾|左右)$/u, "");
     let unit = match[2];
     if (unit === "月份") unit = "月";
     if (unit === "萬元") unit = "元";
-    keys.add(number + unit);
-    if (EQUIVALENT_COUNT_UNITS.has(unit)) keys.add(number + "#count");
+    keys.add(number + unit + (approximate ? "~" : ""));
+    if (!approximate) keys.add(number + unit + "~");
+    if (EQUIVALENT_COUNT_UNITS.has(unit)) {
+      keys.add(number + "#count" + (approximate ? "~" : ""));
+      if (!approximate) keys.add(number + "#count~");
+    }
   }
   if (/(?:發文者|媽媽|母親|爸爸|父親|家長)(?:與|和).{0,8}(?:朋友|兒子|女兒|孩子)|(?:媽媽|母親|爸爸|父親|家長)[^。！？\n]{0,12}(?:兒子|女兒|孩子)|母子倆|母女倆|父子倆|父女倆|雙方/u.test(String(text || ""))) {
     keys.add("2人");
@@ -85,11 +90,14 @@ export function findUnsupportedFactStatements(post: string, source: string): str
       const quantityAfter = sentence.slice((match.index || 0) + match[0].length);
       if ((match[2] === "件" && /^(?:不同的)?事/u.test(quantityAfter)) || (match[2] === "天" && quantityBefore.endsWith("那"))) return false;
       if (INDEFINITE_QUANTITY.test(match[1])) return false;
+      const approximate = /(?:多|左右)$/u.test(match[1]);
       const number = match[1].replace(/[,.\s]/gu, "").replace(/(?:多|幾|左右)$/u, "");
       let unit = match[2];
       if (unit === "月份") unit = "月";
       if (unit === "萬元") unit = "元";
-      return !sourceNumbers.has(number + unit) && !(EQUIVALENT_COUNT_UNITS.has(unit) && sourceNumbers.has(number + "#count"));
+      const key = number + unit + (approximate ? "~" : "");
+      const countKey = number + "#count" + (approximate ? "~" : "");
+      return !sourceNumbers.has(key) && !(EQUIVALENT_COUNT_UNITS.has(unit) && sourceNumbers.has(countKey));
     });
     const unsupportedStatistic = [...sentence.matchAll(new RegExp(STAT_FACT.source, "gu"))].some((match) => {
       const start = match.index || 0;

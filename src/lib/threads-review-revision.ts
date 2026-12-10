@@ -1,3 +1,5 @@
+import { topicSummaryHasExplicitIndustry } from "@/data/skills/threads-method";
+
 export type ReviewStatusForRevision = "awaiting" | "revised" | string;
 
 export function assertThreadsRevisionEligibility(input: {
@@ -56,10 +58,46 @@ export function shouldResumeThreadsQueue(queueStatus: string, experimentJson: Re
   return queueStatus === "pending" || experimentJson.rewrite_blocked === true || experimentJson.rewrite_blocked === "true";
 }
 
+export function buildThreadsRevisionFeedbackHistory(
+  reviewFeedback: Array<{ at?: string; text?: unknown }> | null | undefined,
+  currentFeedback: string,
+): string[] {
+  const history = (Array.isArray(reviewFeedback) ? reviewFeedback : [])
+    .map((item) => String(item?.text || "").trim())
+    .filter(Boolean);
+  const current = String(currentFeedback || "").trim();
+  if (current && history[history.length - 1] !== current) history.push(current);
+  return history;
+}
+
+export function buildThreadsRevisionFactSource(sceneSummary: string, feedbackHistory: string[]): string {
+  const feedback = feedbackHistory.map((item) => item.trim()).filter(Boolean);
+  return feedback.length
+    ? `${sceneSummary}\nErick 補充（可當事實使用）：\n${feedback.join("\n")}`
+    : sceneSummary;
+}
+
+export function feedbackRequestsIndustry(feedbackHistory: string[]): boolean {
+  return feedbackHistory.some((item) => /行業|產業|業種/u.test(item));
+}
+
+export function missingThreadsIndustryFeedbackReason(factSource: string, feedbackHistory: string[]): string | null {
+  return feedbackRequestsIndustry(feedbackHistory) && !topicSummaryHasExplicitIndustry(factSource)
+    ? "需要 Erick 補充行業"
+    : null;
+}
+
 export function buildThreadsFeedbackRewritePrompt(basePrompt: string, previousContent: string, feedback: string): string {
   return [
     basePrompt,
     `最高優先指示：Erick 的修改意見：${feedback}\n逐條修正，其他保持不變；不得加入題目沒有的事實。`,
+    "意見裡提供的行業、身分、數字可以直接寫進正文；意見沒提供的，仍不可自行補。",
+    "意見提供的行業、職業、身分和數字要用相同字詞在正文明確寫出；例如意見說『美髮業』，正文要直接出現『美髮業』，不能只改寫成『美髮店』。",
+    "保留題目數字的精確程度：『二十多坪』不能改成『二十坪』；不得推導題目沒有提供的比例、毛利或剩餘金額。補充事實需照意見原意寫明誰對誰抽成。",
+    "讓讀者保持主角：若需表達立場，用一句『我建議你……』把建議指向讀者；刪除作者感受、逗趣表演、誇大承諾和假急迫。保留來源中的具體人物與場面，不虛構經歷。",
+    "交稿檢查：首句 25 字內，直接點出讀者與題目；共 3 到 5 段、每段不超過 80 字。最後一到兩段要有今天能執行的動作，明確使用『列出、對照、檢查、寫下、填寫』其中一個動詞，並在 JSON readerAction 欄位用一句話回答讀者能做什麼。",
+    "逐項套用本次審稿列出的 failedRuleIds 與程式硬性問題；修正後要實際符合每條規則，不能只在 JSON 欄位宣稱已符合。避免口號、行內術語、對比句、無來源的因果或結果承諾。",
+    "若『其他保持不變』與必過的硬性檢查或審稿 major 衝突，必須改動造成問題的句子直到通過；只保留沒有問題的原文，不能因為少改而帶著 major 交稿。",
     "先前稿件：\n" + previousContent,
     "只回一個 JSON 物件，欄位只含 post、exampleAnswers、readerAction；不得加 Markdown 或前後說明。",
   ].join("\n\n");
@@ -70,6 +108,7 @@ export function buildThreadsFeedbackReviewPrompt(basePrompt: string, feedback: s
     basePrompt,
     `Erick 的修改意見（必須逐條落實）：${feedback}`,
     "審稿時確認每一點都已在貼文中清楚修正，不能用刪掉相關資訊或模糊帶過來取得 pass。若題目沒有提供意見要求的事實，不能自行補猜；請 pass=false、failedRuleIds 加入 REVISION_FEEDBACK，並在 fix 說明缺少哪項題目資訊。",
+    "若意見要求行業，但原題摘要與意見均未列明可確認的行業，必須 pass=false、failedRuleIds 加入 REVISION_FEEDBACK，並在 fix 寫「需要 Erick 補充行業」。",
   ].join("\n\n");
 }
 
