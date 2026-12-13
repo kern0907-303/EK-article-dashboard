@@ -127,14 +127,15 @@ export function classifyFinalReviewSeverity(input: {
   failedRuleIds: string[];
   hardIssues: string[];
   comparisonCount: number;
+  hasMinorIssues?: boolean;
 }): FinalReviewSeverity {
   const failed = new Set(input.failedRuleIds);
   const severeRule = ["F1", "X1", "X2", "X3"].some((id) => failed.has(id));
   const severeHardIssue = input.hardIssues.some((issue) =>
-    /(?:comparison_phrase_over_once|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
+    /(?:erick_rule|comparison_phrase_over_once|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
   );
   if (severeRule || severeHardIssue || input.comparisonCount > 1) return "major";
-  if (!input.reviewPass || input.failedRuleIds.length || input.hardIssues.length) return "minor";
+  if (input.hasMinorIssues || !input.reviewPass || input.failedRuleIds.length || input.hardIssues.length) return "minor";
   return "pass";
 }
 
@@ -155,8 +156,8 @@ const SYNTHETIC_RULES: Record<string, string> = {
   COMP: THREADS_COMPARISON_RULE,
 };
 const FACEBOOK_TARGET_READERS: Record<string, string> = {
-  abl: "高壓力女性、人生卡關者、助人工作者、創業者與個人品牌經營者。",
-  nas: "想自我探索的女性、關係卡住的人、父母與教育者、專業服務者。",
+  abl: "高壓力女性、同一件事一再重演的人、助人工作者、創業者與個人品牌經營者。",
+  nas: "想自我探索的女性、關係裡同樣狀況一再重演的人、父母與教育者、專業服務者。",
   i8: "台灣 5 到 50 人企業主、高階主管與部門主管。",
   erick: "依題目中明確指定的讀者為準；沒有指定時，以對 Erick 個人品牌有興趣的讀者為準。",
 };
@@ -317,7 +318,7 @@ export function buildContentReviewPrompt(input: {
       : []),
     "fix 僅能寫一句修改方向，不得使用「不是／並不是／不在／沒有／不需要／不代表／不一定／不只／與其」接「是／而是／只是／在於／更是／不如」的對比句型，也不得加入題目沒有的事實。引用 F1 原句只為定位原文，不得在修改方向中複述為新事實。",
     "任一必查項目不通過、無法判斷或回覆不完整，pass 必須為 false，failedRuleIds 列出相應 ID；A3 無比較基準時是唯一允許的 skip，列入 skippedRuleIds，不算失敗（適用於所有包含 A3 的平台規則）。其他項目通過且沒有 failedRuleIds 時 pass=true。",
-    "failedRuleIds 只能列規則庫 ID 的單一代碼；合併項目必須拆開，例如 H1／H3 輸出 H1、H3，X1–X3 輸出 X1、X2、X3，不要輸出群組字串。",
+    "程式回報的 erick_rule 交給程式判定，不填入 failedRuleIds。failedRuleIds 只能列規則庫 ID 的單一代碼；合併項目必須拆開，例如 H1／H3 輸出 H1、H3，X1–X3 輸出 X1、X2、X3，不要輸出群組字串。",
     '只輸出 JSON：{"pass":bool,"failedRuleIds":["H2"],"skippedRuleIds":["A3"],"fix":"一句修改方向；若列 F1，格式為原句：『完整正文句子』；類型：統計數字；修改方向：刪除新增事實。"}。不得附加 Markdown 或說明。',
   ].join("\n");
 }

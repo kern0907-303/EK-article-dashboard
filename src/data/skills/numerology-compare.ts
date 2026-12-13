@@ -1,3 +1,4 @@
+import { checkErickRules } from "@/data/skills/erick-corrections";
 // 文體「數字對照」：平衡空間專用。讀者看完能當場用生日對照自己或身邊的人。
 //
 // 來源：艾瑞克 2026-11-27 提供的事實表、寫作規則與三篇範例。
@@ -165,15 +166,18 @@ export interface NumerologyIssue { level: "block" | "warn"; message: string }
 export function checkNumerologyText(text: string): NumerologyIssue[] {
   const body = String(text || "");
   const issues: NumerologyIssue[] = [];
+  const nasHits = checkErickRules(body, "nas").hits.filter(hit => hit.id === "B-nas");
+  const negatedOnly = new Set(nasHits.filter(hit => hit.level === "minor").map(hit => hit.word));
+  for (const hit of nasHits) if (hit.level === "major") negatedOnly.delete(hit.word);
   for (const rule of NUMEROLOGY_BANNED) {
-    const hit = body.match(rule.pattern);
+    const hit = Array.from(body.matchAll(new RegExp(rule.pattern.source, rule.pattern.flags + "g"))).find(match => !negatedOnly.has(match[0]));
     if (hit) issues.push({ level: rule.level || "block", message: `數字對照不可出現${rule.label}：「${hit[0]}」` });
   }
   const copied = NUMEROLOGY_EXAMPLE_FINGERPRINTS.filter((phrase) => body.includes(phrase));
   if (copied.length) issues.push({ level: "block", message: `照抄了範例的句子或人名：${copied.map((p) => `「${p}」`).join("、")}，請換成自己的人物與場面` });
   for (const word of MAIN_WORDS) {
     const count = body.split(word).length - 1;
-    if (count >= 3) issues.push({ level: "block", message: `「${word}」出現 ${count} 次，不要當主要詞彙` });
+    if (count >= 3 && word !== "撐" && word !== "扛") issues.push({ level: "block", message: `「${word}」出現 ${count} 次，不要當主要詞彙` });
   }
   if (!/這幾天(?:留意|試|觀察|看看|注意)/.test(body)) issues.push({ level: "warn", message: "結尾前少了一句「這幾天留意……」的小事" });
   return issues;

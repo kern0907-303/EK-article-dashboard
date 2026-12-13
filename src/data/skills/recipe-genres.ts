@@ -94,7 +94,8 @@ export function checkRecipeCommon(text: string): RecipeIssue[] {
   const counts = heavyWordCount(body);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const used = Object.entries(counts).filter(([, n]) => n > 0).map(([w, n]) => `${w} ${n} 次`).join("、");
-  if (total >= 2) issues.push({ level: "block", message: `「卡住」「撐」「扛」合計出現 ${total} 次（${used}），新配方要少用，全文最多一次` });
+  // 撐／扛合計超次由 Erick 共用規則在稿件下方提醒。
+  if (total >= 2 && counts["卡住"] > 0) issues.push({ level: "block", message: `「卡住」「撐」「扛」合計出現 ${total} 次（${used}），新配方要少用，全文最多一次` });
   else if (total === 1) issues.push({ level: "warn", message: `用了一次「${used.split(" ")[0]}」，能換掉更好` });
   const disclaimer = body.match(/故事情境為示意|以上為虛構|本文案例為示意|情境為虛構|人物為虛構/);
   if (disclaimer) issues.push({ level: "block", message: `不可放示意聲明：「${disclaimer[0]}」` });

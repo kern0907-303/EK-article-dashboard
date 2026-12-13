@@ -1,3 +1,4 @@
+import { checkErickRules, erickHardIssues, erickMinorTitles, erickRewriteReasons, erickRuleMetadata } from "@/data/skills/erick-corrections";
 // 自動流水線的多平台延伸：以 FB 最終稿為母稿，改寫 IG 與 Threads 版本、渲染輪播圖卡、
 // 排入 Threads / Instagram 佇列，並同步產生官網文章（取得 article_id 給 FB 首則留言連結）。
 // 設計原則：
@@ -92,6 +93,7 @@ export interface DerivedVersions {
   slides: string[];
   source: "ai" | "fallback";
   note: string;
+  firstThreads?: string;
   threadsError?: string;
   instagramError?: string;
 }
@@ -181,12 +183,14 @@ export async function deriveVersions(
   master: string,
   avoidWords: string[] = [],
   requestedPlatforms: Array<"threads" | "instagram"> = ["threads", "instagram"],
+  brand = "",
 ): Promise<DerivedVersions> {
   const wantsThreads = requestedPlatforms.includes("threads");
   const wantsInstagram = requestedPlatforms.includes("instagram");
   const wantsSlides = wantsInstagram || (wantsThreads && isInstagramEnabled());
   let lastError = "";
   let bestThreads = "";
+  let firstThreads: string | undefined;
   let bestInstagram = "";
   let bestSlides: string[] = [];
   // 先從原始母稿移除結尾 hashtag，再套 clean()；否則 Markdown 清理會去掉行首 #，
@@ -247,13 +251,15 @@ export async function deriveVersions(
       const threadsFull = cleanThreads(parsed.threads);
       // 只從非必留的中段移除段落；若必留內容仍超過 480 字，保留完整原句讓檢查拒絕，絕不從尾端截斷。
       const threads = needThreads ? fitKeepingKeys(threadsFull, THREADS_MAX_CHARS, threadsKeep) : threadsFull;
+      if (needThreads) firstThreads ??= threads;
+      const erickHits = needThreads ? checkErickRules(threads, brand).hits : [];
       const instagram = trimAtBoundary(clean(parsed.instagram), INSTAGRAM_MAX - 100);
       const slides = wantsSlides ? sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX) : [];
       const threadsDrift = needThreads ? checkSocialDrift(threadsSource, threads, "threads", { policySource: master }) : [];
       const instagramDrift = needInstagram ? checkSocialDrift(master, instagram, "instagram") : [];
       const shortThreads = needThreads && threads.length < 40;
       const shortInstagram = needInstagram && (instagram.length < 80 || slides.length < 2);
-      if (needThreads) threadsError = shortThreads ? `Threads 改寫內容不足，只有 ${threads.length} 字` : threadsDrift.length ? threadsDrift.map((issue) => issue.message).join("；") : "";
+      if (needThreads) threadsError = shortThreads ? `Threads 改寫內容不足，只有 ${threads.length} 字` : [...erickHardIssues(erickHits), ...threadsDrift.map(issue => issue.message)].join("；");
       if (needInstagram) instagramError = shortInstagram ? `IG 改寫內容不足，IG ${instagram.length} 字、輪播 ${slides.length} 張` : instagramDrift.length ? instagramDrift.map((issue) => issue.message).join("；") : "";
       if (needThreads && !threadsError && !bestThreads) bestThreads = threads;
       if (needThreads && !threadsError && !bestSlides.length && slides.length >= 2) bestSlides = slides;
@@ -264,6 +270,7 @@ export async function deriveVersions(
       if ((!wantsThreads || bestThreads || Boolean(threadsPreflightError)) && (!wantsInstagram || bestInstagram)) {
         const failures = threadsPreflightError ? [`Threads 未排程：${threadsPreflightError}`] : [];
         return {
+          firstThreads,
           threads: bestThreads,
           instagram: bestInstagram,
           slides: bestSlides,
@@ -289,6 +296,7 @@ export async function deriveVersions(
           }
         }
         driftNote = [
+          ...erickRewriteReasons(erickHits),
           threadsError && threadsDrift.length ? driftFeedback(threadsDrift, "threads", threadsKeep) : "",
           instagramError && instagramDrift.length ? `IG 修改要求：\n${driftFeedback(instagramDrift, "instagram")}` : "",
           shortThreads ? `Threads 內容不足，請補足有效正文；必留句仍需完整保留。` : "",
@@ -307,6 +315,7 @@ export async function deriveVersions(
     const finalInstagramError = !wantsInstagram || bestInstagram ? "" : instagramError;
     const failures = [finalThreadsError ? `Threads 未排程：${finalThreadsError}` : "", finalInstagramError ? `IG 未排程：${finalInstagramError}` : ""].filter(Boolean);
     return {
+      firstThreads,
       threads: bestThreads,
       instagram: bestInstagram,
       slides: bestSlides,
@@ -322,6 +331,7 @@ export async function deriveVersions(
   const finalInstagramError = wantsInstagram ? instagramError || lastError || "IG 尚未通過改寫檢查" : "";
   const requestedLabel = [wantsThreads ? "Threads" : "", wantsInstagram ? "IG" : ""].filter(Boolean).join(" 與 ");
   return {
+    firstThreads,
     threads: "",
     instagram: wantsInstagram ? trimAtBoundary(base, INSTAGRAM_TARGET) : "",
     slides: wantsSlides ? splitArticleToSlides(base, CAROUSEL_TARGET_MAX) : [],
@@ -393,7 +403,8 @@ async function enqueueSocial(env: SupabaseEnv, row: Record<string, unknown>): Pr
   }
   if (!res.ok && res.status === 400) {
     const text = await res.clone().text();
-    if (/job_id|article_id|image_urls|experiment_json|column/i.test(text)) {
+    const requiresErickAudit = platform === "threads" && Boolean((row.experiment_json as { erick_rules_version?: string } | undefined)?.erick_rules_version);
+    if (!requiresErickAudit && /job_id|article_id|image_urls|experiment_json|column/i.test(text)) {
       const { job_id: _job, article_id: _article, experiment_json: _experiment, ...rest } = row;
       void _job; void _article; void _experiment;
       res = await attempt(rest);
@@ -407,7 +418,7 @@ async function enqueueSocial(env: SupabaseEnv, row: Record<string, unknown>): Pr
   return String(id);
 }
 
-export interface PlatformOutcome { ok: boolean; skipped?: boolean; id?: string; error?: string; scheduledAt?: string; slides?: number }
+export interface PlatformOutcome { ok: boolean; reviewNote?: string; skipped?: boolean; id?: string; error?: string; scheduledAt?: string; slides?: number }
 
 export interface MultiplatformInput {
   env: SupabaseEnv;
@@ -572,7 +583,7 @@ export async function rewriteSocialPost(input: {
   const fullBrand = FULL_BRAND_IDS[brandShort];
   const max = platform === "instagram" ? INSTAGRAM_MAX : THREADS_MAX;
 
-  let derived = await deriveVersions(master, [], [platform]);
+  let derived = await deriveVersions(master, [], [platform], brandShort);
   const pick = () => derivedPlatformResult(derived, platform).content;
   const current = derivedPlatformResult(derived, platform);
   if (current.error) throw new Error(`改寫沒有成功，不更新排程：${current.error}`);
@@ -580,7 +591,7 @@ export async function rewriteSocialPost(input: {
   const blocked = inspectForPublish(pick(), fullBrand, "warm").violatedWords;
   const slideBlocked = platform === "instagram" ? slideRedlineViolations(derived.slides, fullBrand) : [];
   if (blocked.length || slideBlocked.length) {
-    const retried = await deriveVersions(master, [...new Set([...blocked, ...slideBlocked])], [platform]);
+    const retried = await deriveVersions(master, [...new Set([...blocked, ...slideBlocked])], [platform], brandShort);
     const retriedPlatform = derivedPlatformResult(retried, platform);
     const retryTextIsSafe = !retriedPlatform.error && inspectForPublish(retriedPlatform.content, fullBrand, "warm").passed;
     if (platform === "instagram") {
@@ -603,7 +614,7 @@ export async function rewriteSocialPost(input: {
   if (content.length > max) throw new Error(`超過 ${platform === "instagram" ? "Instagram" : "Threads"} 上限 ${max} 字`);
   const guard = inspectForPublish(content, fullBrand, "warm");
   if (!guard.passed) throw new Error(`未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);
-  const gate = gateBlockers(runQualityGate(content, { platform, master }));
+  const gate = gateBlockers(runQualityGate(content, { platform, master }, brandShort));
   if (gate.length) throw new Error(`品管未通過：${gateMessage(gate)}`);
   const socialCites = unverifiedCitations(content, allowedCitationFromMaster(master, await loadApprovedCitationTitles()));
   if (socialCites.length) throw new Error(`引用未經查證：${socialCites.map((title) => `《${title}》`).join("、")}。只能沿用主稿查證過的出處`);
@@ -626,9 +637,19 @@ export async function rewriteSocialPost(input: {
     }
   }
 
+  let versionFilter = "";
   const patch: Record<string, unknown> = { content, updated_at: new Date().toISOString() };
+  if (platform === "threads") {
+    const url = `${env.url}/rest/v1/social_publish_queue?id=eq.${encodeURIComponent(rowId)}&status=eq.pending&select=experiment_json,updated_at`;
+    const snapshot = await fetch(url, { headers: authHeaders(env), cache: "no-store" });
+    if (!snapshot.ok) throw new Error(`讀取排程版本失敗（${snapshot.status}）`);
+    const [row] = await snapshot.json();
+    if (!row) throw new Error("這則排程已不是待發狀態");
+    versionFilter = row.updated_at ? "&updated_at=eq." + encodeURIComponent(row.updated_at) : "&updated_at=is.null";
+    patch.experiment_json = { ...row.experiment_json, ...erickRuleMetadata(checkErickRules(derived.firstThreads ?? content, brandShort).hits, checkErickRules(content, brandShort).hits) };
+  }
   if (imageUrls.length >= 2) { patch.image_url = imageUrls[0]; patch.image_urls = imageUrls; }
-  const res = await fetch(`${env.url}/rest/v1/social_publish_queue?id=eq.${encodeURIComponent(rowId)}&status=eq.pending`, {
+  const res = await fetch(`${env.url}/rest/v1/social_publish_queue?id=eq.${encodeURIComponent(rowId)}&status=eq.pending${versionFilter}`, {
     method: "PATCH", headers: authHeaders(env), body: JSON.stringify(patch), signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new Error(`更新排程失敗（${res.status}）：${(await res.text()).slice(0, 160)}`);
@@ -694,7 +715,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
       ...(want("threads") ? ["threads" as const] : []),
       ...(want("instagram") ? ["instagram" as const] : []),
     ];
-    derived = await deriveVersions(master, [], requestedPlatforms);
+    derived = await deriveVersions(master, [], requestedPlatforms, brandShort);
     // 品牌紅線擋到時，帶著被擋的詞請 AI 換個說法再改寫一次，不直接放棄這個平台
     const threadsBlockedWords = derived.source === "ai" && want("threads")
       ? inspectForPublish(derived.threads, fullBrand, "warm").violatedWords
@@ -712,7 +733,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
         instagram: want("instagram"),
       }, failedPlatforms);
     if (retryPlatforms.length) {
-      const retried = await deriveVersions(master, blockedWords, retryPlatforms);
+      const retried = await deriveVersions(master, blockedWords, retryPlatforms, brandShort);
       if (retried.source === "ai") {
         let threads = derived.threads;
         let instagram = derived.instagram;
@@ -760,7 +781,7 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
         }
         if (threads || instagram) {
           const failures = [threadsError ? `Threads 未排程：${threadsError}` : "", instagramError ? `IG 未排程：${instagramError}` : "", slideError && !want("instagram") ? slideError : ""].filter(Boolean);
-          derived = { threads, instagram, slides, source: "ai", note: failures.join("；"), ...(threadsError ? { threadsError } : {}), ...(instagramError ? { instagramError } : {}) };
+          derived = { firstThreads: derived.firstThreads ?? retried.firstThreads, threads, instagram, slides, source: "ai", note: failures.join("；"), ...(threadsError ? { threadsError } : {}), ...(instagramError ? { instagramError } : {}) };
         }
       }
     }
@@ -830,18 +851,21 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
     if (content.length > THREADS_MAX) throw new Error(`Threads 超過 ${THREADS_MAX} 字`);
     const guard = inspectForPublish(content, fullBrand, "warm");
     if (!guard.passed) throw new Error(`未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);
-    const gate = gateBlockers(runQualityGate(content, { platform: "threads", master }));
+    const gate = gateBlockers(runQualityGate(content, { platform: "threads", master }, brandShort));
     if (gate.length) throw new Error(`品管未通過：${gateMessage(gate)}`);
     const cites = citeBlock(content);
     if (cites) throw new Error(cites);
+    const finalHits = checkErickRules(content, brandShort).hits;
     const withImages = imageUrls.length >= 2;
     const id = await enqueueSocial(env, {
       platform: "threads", brand: brandShort, content,
       image_url: withImages ? imageUrls[0] : null, ...(withImages ? { image_urls: imageUrls } : {}),
       scheduled_at: times.threads, status: "pending", job_id: jobId, ...(articleId ? { article_id: articleId } : {}),
-      ...(input.experiment ? { experiment_json: input.experiment } : {}),
+      experiment_json: { ...input.experiment, ...erickRuleMetadata(checkErickRules(derived.firstThreads ?? selected.content, brandShort).hits, finalHits) },
     });
     result.threads = { ok: true, id, scheduledAt: times.threads, slides: withImages ? imageUrls.length : 0 };
+    const minor = erickMinorTitles(finalHits);
+    if (minor.length) result.threads.reviewNote = `${content}\n可再改：${minor.join("、")}`;
     if (!withImages && isInstagramEnabled()) result.threads.error = `Threads 改為純文字：${imageError || "圖卡不足"}`;
   } catch (error) {
     result.threads = { ok: false, error: safe(error) };
@@ -879,5 +903,6 @@ export function summarize(result: MultiplatformResult): { step: string; problems
   }
   note = note.replace(/^[；、\s]+|[；、\s]+$/gu, "").replace(/；{2,}/gu, "；");
   if (note) problems.push(note);
+  if (result.threads.reviewNote) problems.push(result.threads.reviewNote);
   return { step: `已排程，未審（FB、${parts.join("、")}）`, problems };
 }

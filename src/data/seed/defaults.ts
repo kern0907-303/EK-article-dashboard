@@ -103,7 +103,7 @@ export const DEFAULT_MOCK_WORKSPACE: Record<string, WorkspaceData> = {
 在人生下半場、創業或面臨企業決策時，我們常陷入一種「外在不斷尋找方法、內在卻反覆內耗」的死胡同。
 
 🔍 其實，你缺的往往不是方法，而是「看見關鍵」的視角。
-核心價值不在於你學了多少工具，而在於你能否看清那些一直影響結果、卻被你忽略的隱性卡點。
+核心價值不在於你學了多少工具，而在於你能否看清那些一直影響結果、卻被你忽略的規則。
 
 - Erick 關鍵因素諮詢：整理人生、關係與事業脈絡，提供你自己的檢視。
 - 人生與事業陪跑：從角色盤點與負荷來源整理開始，提供你自己的檢視。
@@ -121,7 +121,7 @@ export const DEFAULT_MOCK_WORKSPACE: Record<string, WorkspaceData> = {
     - 品牌 B NAS (生命數字自我探索與關係理解)
     - 品牌 C ABL (角色盤點、負荷來源整理與選擇性的頻率支持)`,
     seo_keywords: [
-      { keyword: "Erick 關鍵因素諮詢", volume: "1,200", competition: "低", outline: "介紹Erick如何引導客戶找出公司與人生的重複卡點與模式" },
+      { keyword: "Erick 關鍵因素諮詢", volume: "1,200", competition: "低", outline: "介紹Erick如何引導客戶找出公司與人生的一再重演的情境" },
       { keyword: "人生事業卡關原因", volume: "3,500", competition: "低", outline: "解析表面的資源問題與內在心理阻力之間的拉扯關係" },
       { keyword: "創業者決策陪跑", volume: "1,800", competition: "低", outline: "探討高階諮詢在創業者定位、收費模式及承接成功上的應用" },
       { keyword: "承接成功與自我價值", volume: "2,400", competition: "低", outline: "整理面對成功時的顧慮與自我價值觀察" }

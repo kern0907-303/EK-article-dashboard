@@ -1,7 +1,7 @@
 // 各品牌的名單捕捉測驗題庫
 //
 // 這三份測驗是信任漏斗的入口。依 conversion.ts 的漏斗階段設計：
-// NAS(entry) 對陌生人、ABL/I8(nurture) 對已知道自己卡住的人。
+// NAS(entry) 對陌生人、ABL/I8(nurture) 對已察覺同一件事一再重演的人。
 // 語氣與用詞遵循品牌規範，禁用詞已避開（NAS 不談信息場、I8 不談靈性）。
 
 export interface QuizOption {
@@ -188,7 +188,7 @@ const ABL_QUIZ: QuizConfig = {
     },
     {
       id: "a2",
-      text: "當你想改變某件事，最常卡在哪裡？",
+      text: "當你想改變某件事，哪一步最容易回到老習慣？",
       options: [
         { label: "知道該怎麼做，但就是動不了", scores: { depleted: 2, looping: 1 } },
         { label: "一開始很有動力，過幾天就回到原樣", scores: { looping: 2 } },

@@ -126,6 +126,7 @@ export function buildThreadsRevisionNotificationMessage(input: {
   feedback: string;
   scheduledAt: string;
   content?: string;
+  minorTitles?: string[];
   reason?: string;
   success: boolean;
   formBaseUrl: string;
@@ -143,6 +144,7 @@ export function buildThreadsRevisionNotificationMessage(input: {
     `依你的意見重寫：${input.feedback}`,
     ...(input.success ? [] : [`原因：${input.reason || "重寫流程失敗"}`]),
     ...(input.content ? ["新稿全文：", input.content] : []),
+    ...(input.minorTitles?.length ? ["可再改：" + input.minorTitles.join("、")] : []),
     `排程時間：${scheduledLabel}`,
     "可選：通過／擋下／修改後通過／退回重寫",
     `n8n Form：${link.toString()}`,

@@ -1,3 +1,4 @@
+import { checkErickRules, erickMinorTitles, erickRewriteReasons, erickRuleMetadata } from "@/data/skills/erick-corrections";
 // 自動產文的共用核心：挑標題型與開場型、組提示詞、呼叫 AI、清理、檢查。
 // 自動流水線（tick）與重新優化（reoptimize）共用同一份，避免兩條路規則走鐘。
 // 只給伺服器端使用。這裡不碰資料庫寫入，由呼叫端決定要不要存。
@@ -292,6 +293,7 @@ export interface GenerateResult {
   reviewFailedRuleIds: string[];
   finalReviewPass: boolean | null;
   finalFailedRuleIds: string[];
+  experimentJson: ReturnType<typeof erickRuleMetadata>;
   finalSeverity: FinalReviewSeverity;
   minorReviewTitles: string[];
   rewriteCount: number;
@@ -348,6 +350,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     return { text: normalizeFacebookLayout(split.body), reminders: split.reminders };
   });
   let draft = generated.text;
+  const firstErick = checkErickRules(draft, brandId).hits;
   const postReminders = generated.reminders.map((item) => `發文前提醒（不在文章裡）：${item}`);
 
   if (onFirstDraft && !await onFirstDraft(draft)) {
@@ -356,6 +359,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       titleStyle: plan.titleStyle, openingStyle: plan.openingStyle, amplifier: plan.amplifier, structure: plan.structure,
       guardrailHits: checkGenreText("", { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }).guardrailHits,
       reviewPass: null, reviewFailedRuleIds: [], finalReviewPass: null, finalFailedRuleIds: [], rewriteCount: 0, finalContrastCount: 0,
+      experimentJson: erickRuleMetadata(firstErick, firstErick),
       finalSeverity: "pass", minorReviewTitles: [],
       reviewHistory: [],
       cancelled: true,
@@ -446,12 +450,13 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       const comparisonCount = countComparisonPhrases(text);
       const unsupportedFacts = findUnsupportedFactStatements(text, reviewSource);
       const genreBlocks = blockingIssues(checkGenreText(text, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message);
-      const gateBlocks = gateBlockers(runQualityGate(text, { platform: "facebook" })).map((issue) => `既有品管：${issue.message}`);
+      const gateBlocks = gateBlockers(runQualityGate(text, { platform: "facebook" }, brandId)).map((issue) => issue.code.startsWith("erick_rule:") ? issue.code : `既有品管：${issue.message}`);
       return [
         ...(comparisonCount > 1 ? [`${THREADS_COMPARISON_RULE} 實際計數：${comparisonCount} 次。`] : []),
         ...unsupportedFacts.map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
         ...genreBlocks,
         ...gateBlocks,
+        ...erickRewriteReasons(checkErickRules(text, brandId).hits),
         ...numerologyBlocks(text),
         ...citationProblems(text),
         ...(text.match(/【需補[^】]*】/g) ? ["正文仍含未補的標記，需補上依據或刪除。"] : []),
@@ -490,18 +495,22 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   });
   draft = reviewResult.post;
   const finalContrastCount = countComparisonPhrases(draft);
+  const finalErick = checkErickRules(draft, brandId).hits;
+  const erickNotes = erickMinorTitles(finalErick);
   const finalSeverity = classifyFinalReviewSeverity({
     reviewPass: reviewResult.finalReviewPass,
     failedRuleIds: reviewResult.finalFailedRuleIds,
     hardIssues: reviewResult.finalHardIssues,
     comparisonCount: finalContrastCount,
+    hasMinorIssues: erickNotes.length > 0,
   });
-  const minorReviewTitles = finalSeverity === "minor" ? minorReviewRuleTitles(reviewResult.finalFailedRuleIds) : [];
+  const modelMinorTitles = finalSeverity === "minor" ? minorReviewRuleTitles(reviewResult.finalFailedRuleIds) : [];
+  const minorReviewTitles = [...modelMinorTitles, ...erickNotes];
 
   const meta = { genre: "breakdown" as const, funnel: "warm" as const, prompt_version: PROMPT_VERSION };
   const issues = checkGenreText(draft, meta, "facebook", brandId);
   const blocks = blockingIssues(issues);
-  const gateIssues = runQualityGate(draft, { platform: "facebook" });
+  const gateIssues = runQualityGate(draft, { platform: "facebook" }, brandId);
   const gateBlocks = gateBlockers(gateIssues);
 
   const finalTitle = detectTitleStyle(firstLine(draft));
@@ -529,7 +538,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const reviewAuditNotes = [
     `內容審稿初審：${reviewResult.reviewPass ? "通過" : `未通過（${reviewResult.reviewFailedRuleIds.join("、") || "無有效審稿結果"}）`}`,
     finalReviewSummary,
-    ...(minorReviewTitles.length ? ["可再改：" + minorReviewTitles.join("、")] : []),
+    ...(modelMinorTitles.length ? ["可再改：" + modelMinorTitles.join("、")] : []),
     "final_severity：" + finalSeverity,
     `最終稿對比句計數：${finalContrastCount}（上限 1）`,
     `內容審稿重寫次數：${reviewResult.rewriteCount}`,
@@ -576,6 +585,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     reviewFailedRuleIds: reviewResult.reviewFailedRuleIds,
     finalReviewPass: reviewResult.finalReviewPass,
     finalFailedRuleIds: reviewResult.finalFailedRuleIds,
+    experimentJson: erickRuleMetadata(firstErick, finalErick),
     finalSeverity,
     minorReviewTitles,
     rewriteCount: reviewResult.rewriteCount,
@@ -655,6 +665,7 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
     const hardHits = blockingIssues(checkGenreText(draft, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message.slice(0, 80));
     problems = [
       ...offending.map((line) => `品牌名稱當主詞：${line}`),
+      ...erickRewriteReasons(checkErickRules(draft, brandId).hits),
       ...badCites.map((title) => `引用了不該出現的《${title}》`),
       ...(keepTitle && !draft.includes(`《${keepTitle}》`) ? [`原本引用的《${keepTitle}》被拿掉了，要保留原樣`] : []),
       ...hardHits,
@@ -669,11 +680,15 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
     fixes = [...fixes, ...voiceFix.fixes];
   }
 
+  const titleChanged = firstLine(draft) !== firstLine(before);
+  if (titleChanged && !allowTitle) {
+    notes.push("標題被改掉了，已自動換回上一版標題。要連標題一起換，請勾選「標題也要重寫」。");
+    draft = `${firstLine(before)}\n${draft.split("\n").slice(1).join("\n")}`;
+  }
   const issues = checkGenreText(draft, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId);
-  const gateIssues = runQualityGate(draft, { platform: "facebook" });
+  const gateIssues = runQualityGate(draft, { platform: "facebook" }, brandId);
   const uncited = unverifiedCitations(draft, keep);
   const leftover = draft.match(/【需補[^】]*】/g);
-  const titleChanged = firstLine(draft) !== firstLine(before);
 
   const blockedReason = leftover?.length
     ? `重寫後含未補的標記 ${[...new Set(leftover)].join("、")}，已保留舊稿`
@@ -681,14 +696,6 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
     ? `重寫後引用有問題：${uncited.join("、")}。已保留舊稿`
     : [...blockingIssues(issues).map((issue) => issue.message), ...gateBlockers(gateIssues).map((issue) => `品管：${issue.message}`)].join("；");
 
-  // 標題鎖住時，模型擅自改標題要換回去；解鎖時就讓它換，並且檢查新標題好不好讀
-  if (titleChanged && !allowTitle) {
-    notes.push("標題被改掉了，已自動換回上一版標題。要連標題一起換，請勾選「標題也要重寫」。");
-    if (!blockedReason) {
-      const body = draft.split("\n").slice(1).join("\n");
-      draft = `${firstLine(before)}\n${body}`;
-    }
-  }
   if (allowTitle) {
     notes.push(titleChanged ? `標題已換成「${firstLine(draft)}」` : "標題沒有換，模型認為原標題可以留。");
     const titleIssue = hardToReadTitle(draft);

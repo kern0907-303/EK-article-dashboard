@@ -100,7 +100,7 @@ const empty = { titles: [], openings: [], amplifiers: [], structures: [] };
   assert.ok(bad("露易絲．賀說喉嚨代表表達"), "露易絲．賀要寫成她提出的看法");
   assert.ok(!bad("露易絲．賀提出的看法是，喉嚨和表達有關"));
   assert.ok(bad("讓你承擔了這麼久"), "照抄範例");
-  assert.ok(bad("撐了一整天，扛著全家"), "卡住撐扛合計兩次以上");
+  assert.ok(!bad("撐了一整天，扛著全家"), "撐扛合計超次由 E1-heavy 提醒，配方不能再擋");
   assert.ok(bad("下一篇再說"), "跨篇預告");
   assert.ok(bad("故事情境為示意"));
   assert.ok(bad("—— 破折號"));

@@ -1,3 +1,4 @@
+import { checkErickRules, erickHardIssues, erickMinorTitles, erickRuleMetadata } from "@/data/skills/erick-corrections";
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSceneSummary, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
@@ -87,19 +88,20 @@ async function extractPost(text: string, basePrompt: string, modelCall: (prompt:
 }
 
 function threadsQualityReasons(post: { post: string; exampleAnswers: boolean[]; readerAction: string }, brand: ThreadsBrand, source = ""): string[] {
+  const erick = checkErickRules(post.post, brand).hits;
   const length = countCharacters(post.post);
-  const hardChecks = checkThreadsV2HardRules(post.post);
+  const hardChecks = checkThreadsV2HardRules(post.post, erick);
   const warningChecks = checkThreadsWarnings(post.post);
   const formatHit = /[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(post.post);
   const publishCheck = inspectForPublish(post.post, brand, "warm");
   return [
-    ...hardChecks.hits.map((hit) => `硬性檢查：${hit}`),
+    ...hardChecks.hits.map((hit) => hit.startsWith("erick_rule:") ? hit : `硬性檢查：${hit}`),
     ...findUnsupportedFactStatements(post.post, source).map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
     ...(threadsLengthRewriteReason(length) ? [threadsLengthRewriteReason(length) as string] : []),
     ...(post.exampleAnswers.length !== 3 || !post.exampleAnswers.every(Boolean) ? ["例子三問有未通過或未回答的題目"] : []),
     ...(!post.readerAction ? ["讀者看完能做什麼自評無法回答，需提供明確動作"] : []),
     ...(!warningChecks.stancePresent ? ["全文找不到『我』的判斷句"] : []),
-    ...threadsStyleRewriteReasons(post.post),
+    ...threadsStyleRewriteReasons(post.post, erick),
     ...(formatHit ? ["正文含破折號或 Markdown 格式符號，改用純文字標點"] : []),
     ...(!publishCheck.passed ? [`品牌紅線未通過：${publishCheck.violatedWords.slice(0, 5).join("、")}`] : []),
   ].filter((reason, index, all) => all.indexOf(reason) === index);
@@ -158,16 +160,19 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const contentRewriteAttempted = contentRewriteCount > 0;
   const formatRewriteAttempted = initialFormatRewriteAttempted || extraFormatRewriteCount > 0;
   const finalReasons = reviewResult.finalHardIssues;
+  const finalErick = checkErickRules(final.post, brand).hits;
+  const erickNotes = erickMinorTitles(finalErick);
   const finalSeverity = classifyFinalReviewSeverity({
     reviewPass: finalReviewPass,
     failedRuleIds: finalFailedRuleIds,
     hardIssues: finalReasons,
+    hasMinorIssues: erickNotes.length > 0,
     comparisonCount: countComparisonPhrases(final.post),
   });
-  const minorReviewTitles = finalSeverity === "minor" ? minorReviewRuleTitles(finalFailedRuleIds) : [];
+  const minorReviewTitles = [...(finalSeverity === "minor" ? minorReviewRuleTitles(finalFailedRuleIds) : []), ...erickNotes];
   const warningChecks = checkThreadsWarnings(final.post);
   const paragraphChecks = checkThreadsParagraphs(final.post);
-  const hardChecks = checkThreadsV2HardRules(final.post);
+  const hardChecks = checkThreadsV2HardRules(final.post, finalErick);
   const charCount = countCharacters(final.post);
   if (!final.post || charCount > 500) throw new Error(`Threads 正文長度 ${charCount}，需大於 0 且不超過 500 字`);
   const publishCheck = inspectForPublish(final.post, brand, "warm");
@@ -182,6 +187,8 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
     exampleAnswers: final.exampleAnswers,
     reviewHistory: reviewResult.reviewHistory,
     qa: {
+      ...erickRuleMetadata(checkErickRules(first.post, brand).hits, finalErick),
+      final_hard_issues: finalReasons,
       writing_rules_version: WRITING_RULES_VERSION,
       threads_method_version: THREADS_METHOD_VERSION,
       review_pass: reviewPass,
@@ -396,7 +403,10 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   const finalFailedRuleIds = industryMissing && !reviewResult.finalFailedRuleIds.includes("REVISION_FEEDBACK")
     ? [...reviewResult.finalFailedRuleIds, "REVISION_FEEDBACK"]
     : reviewResult.finalFailedRuleIds;
+  const finalErick = checkErickRules(final.post, claim.brand).hits;
+  const erickNotes = erickMinorTitles(finalErick);
   const severity = classifyFinalReviewSeverity({
+    hasMinorIssues: erickNotes.length > 0,
     reviewPass: reviewResult.finalReviewPass,
     failedRuleIds: finalFailedRuleIds,
     hardIssues: [...reviewResult.finalHardIssues, ...(industryMissingReason ? [industryMissingReason] : [])],
@@ -415,6 +425,8 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   const estimatedCostUsd = callsCostKnown
     ? Number(modelCalls.reduce((sum, call) => sum + (call.estimatedCostUsd || 0), 0).toFixed(8)) : null;
   const qa: Record<string, unknown> = {
+    ...erickRuleMetadata(checkErickRules(first.post, claim.brand).hits, finalErick),
+    minor_review_titles: [...(finalSeverity === "minor" ? minorReviewRuleTitles(finalFailedRuleIds) : []), ...erickNotes],
     final_severity: finalSeverity,
     review_pass: reviewResult.reviewPass,
     final_review_pass: reviewResult.finalReviewPass,
@@ -560,6 +572,7 @@ async function sendThreadsRevisionNotification(input: {
   feedback: string;
   scheduledAt: string;
   content?: string;
+  minorTitles?: string[];
   reason?: string;
   success: boolean;
   formBaseUrl: string;
@@ -636,7 +649,9 @@ async function reviseThreadsReview(input: {
     notify: async ({ claim: row, draft, success, reason }) => {
       await sendThreadsRevisionNotification({
         queueId: row.queue_id, brand: row.brand, feedback: input.feedback, scheduledAt: row.scheduled_at,
-        content: success ? draft?.content : undefined, reason, success, formBaseUrl, rawToken,
+        content: success ? draft?.content : undefined,
+        minorTitles: success && Array.isArray(draft?.qa.minor_review_titles) ? draft.qa.minor_review_titles : [],
+        reason, success, formBaseUrl, rawToken,
       });
     },
   });
@@ -703,6 +718,8 @@ export async function applyThreadsReview(input: { queueId: string; token: string
     if (countCharacters(content) < 150 || countCharacters(content) > 250) throw new Error("修改後正文需在 150 到 250 字之間");
     const rows = await pipelineDb<Array<{ brand: ThreadsBrand }>>("threads_direct_daily_runs", `queue_id=eq.${encodeURIComponent(input.queueId)}&select=brand&limit=1`);
     if (!rows[0]) throw new Error("找不到這則 Threads 排程");
+    const erickIssues = erickHardIssues(checkErickRules(content, rows[0].brand).hits);
+    if (erickIssues.length) throw new Error("修改後內容未通過：" + erickIssues.join("、"));
     if (!inspectForPublish(content, rows[0].brand, "warm").passed) throw new Error("修改後內容未通過品牌紅線");
   }
   return rpc("threads_apply_direct_review", {

@@ -1540,7 +1540,7 @@ ${brandContext}`;
       conversion.stage === "entry"
         ? "這是漏斗入口，讀者多半是第一次接觸品牌。CTA 的目標是「換取 email」，不是成交。文案要降低承諾感，強調免費、快速、無壓力，絕對不要出現「預約諮詢」「立即購買」這類高承諾字眼。"
         : conversion.stage === "nurture"
-        ? "讀者已意識到自己卡住、正在找方法，但尚未準備好付費。CTA 的目標仍是「換取 email」並取得分眾資訊，文案要對準他的具體處境，讓他覺得這個工具正是為他設計的。"
+        ? "讀者已察覺同一件事一再重演、正在找方法，但尚未準備好付費。CTA 的目標仍是「換取 email」並取得分眾資訊，文案要對準他的具體處境，讓他覺得這個工具正是為他設計的。"
         : "讀者已建立信任、正在評估合作。這是唯一可以直接談諮詢與成交的層級，文案可以明確、有力，直接邀請預約。";
 
     // 步驟 3：呼叫設計總監 Leon 生成高轉換的 Landing Page 視覺 HTML (Tailwind)
@@ -1563,7 +1563,7 @@ ${socialCopyStr}
 
 ### 網頁板塊必須包含：
 1. **導覽列 (Navbar)** 與 **首頁主視覺區 (Hero Section)**：引人入勝的標題、副標題與主按鈕。
-2. **痛點共鳴區 (Problem Section)**：點出使用者正面臨的核心內耗與卡點。
+2. **痛點共鳴區 (Problem Section)**：點出使用者正面臨的內在消耗與反覆遇到的難題。
 3. **關鍵對位區 (Solution Section)**：展示如何透過品牌服務進行對位（結合 ABL, NAS 或 I8 品牌核心）。
 4. **客戶見證/信任背書 (Social Proof & Testimonials)**：展示信任度。
 5. **行動呼籲區 (Call to Action - CTA)**：
@@ -1895,7 +1895,7 @@ async function callMockCOO(userInput: string, brandName: string): Promise<string
   let ads: any[] = [];
   
   if (isI8) {
-    socialCopy = `老闆一直在處理問題，團隊卻還是反覆卡住？
+    socialCopy = `老闆一直在處理問題，團隊卻還是反覆遇到同一個問題？
 
 企業最怕的不是問題出現，而是一直處理錯問題。
 
@@ -1994,7 +1994,7 @@ async function callMockCOO(userInput: string, brandName: string): Promise<string
 在人生下半場、創業或面臨企業決策時，我們常陷入一種「外在不斷尋找方法、內在卻反覆內耗」的死胡同。
 
 🔍 其實，你缺的往往不是方法，而是「看見關鍵」的視角。
-核心價值不在於你學了多少工具，而在於你能否看清那些一直影響結果、卻被你忽略的隱性卡點。
+核心價值不在於你學了多少工具，而在於你能否看清那些一直影響結果、卻被你忽略的規則。
 
 - Erick 關鍵因素諮詢：整理人生、關係與事業脈絡，提供你自己的檢視。
 - 人生與事業陪跑：從角色盤點與負荷來源整理開始，提供你自己的檢視。
@@ -2006,7 +2006,7 @@ async function callMockCOO(userInput: string, brandName: string): Promise<string
 \`\`\`mermaid
 graph TD
   A[表面問題] --> B[找出重複模式]
-  B --> C[定位隱性卡點]
+  B --> C[找出影響選擇的規則]
   C --> D[實施最小有效調整]
   D --> E[人穩局開]
 \`\`\`
@@ -2024,7 +2024,7 @@ graph TD
     - 品牌 C 艾伯林量子調頻（角色盤點、負荷來源整理與選擇性的頻率支持）`;
 
     seo = [
-      { keyword: "Erick 關鍵因素諮詢", volume: "1,200", competition: "低", outline: "介紹Erick如何引導客戶找出公司與人生的重複卡點與模式" },
+      { keyword: "Erick 關鍵因素諮詢", volume: "1,200", competition: "低", outline: "介紹Erick如何引導客戶找出公司與人生的一再重演的情境" },
       { keyword: "人生事業卡關原因", volume: "3,500", competition: "低", outline: "解析表面的資源問題與內在心理阻力之間的拉扯關係" },
       { keyword: "創業者決策陪跑", volume: "1,800", competition: "低", outline: "探討高階諮詢在創業者定位、收費模式及承接成功上的應用" },
       { keyword: "承接成功與自我價值", volume: "2,400", competition: "低", outline: "整理面對成功時的顧慮與自我價值觀察" }
@@ -2195,7 +2195,7 @@ async function callMockAEO(brandName: string, keywords: any[]): Promise<{ schema
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "如何解決中小企業的經營卡點與決策疲勞？",
+      "name": "如何找出經營問題反覆出現的原因，減輕決策疲勞？",
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "企業可先從反覆出現的管理情境著手，盤點組織協作、角色權責、經營流程與管理節奏。這類盤點用於整理可能需要優先處理的關鍵因素，不是自動判定或結果保證。"
@@ -2294,7 +2294,7 @@ A: 身體的訊號,請讓醫師陪你確認它在說什麼。我陪你看的,是
       "name": "什麼是 Erick 關鍵因素諮詢？",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Erick 關鍵因素諮詢是針對個人或企業主設計的一對一深度諮詢，旨在協助客戶看見影響人生或事業發展結果的重複卡點與隱性卡關原因，提供下一步具體方向。"
+        "text": "Erick 關鍵因素諮詢是針對個人或企業主設計的一對一深度諮詢，旨在協助客戶看見影響人生或事業發展結果的反覆出現的難題與背後的關鍵因素，提供下一步具體方向。"
       }
     }
   ]
@@ -2302,7 +2302,7 @@ A: 身體的訊號,請讓醫師陪你確認它在說什麼。我陪你看的,是
 </script>`;
     faq = `### 🌟 AEO 常見問答集 (FAQ)
 
-#### Q: 為什麼許多人在事業決策與自我價值上會反覆卡關？
+#### Q: 為什麼許多人面對事業決定時總是繞回對自己的懷疑？
 A: 大多數人並非方法不夠，而是受限於潛意識中對未知的恐懼或「害怕成功」的隱性阻力。Erick 的 **個人諮詢** 能引導您看清表面的資源問題與內在價值感拉扯的重覆模式，順利打破瓶頸。`;
   }
 
@@ -2389,7 +2389,7 @@ export async function callTheoAnalysis(
       reach_killers.push({
         original_sentence: firstLine,
         reason: `此句作為 ${activePlatform.toUpperCase()} 貼文的 Hook 開頭稍微平淡，難以在 3 秒內誘發使用者點擊「閱讀更多」。`,
-        viral_rewrite: "「為什麼有些人拼盡全力，卻依然卡在隱形阻力裡？」",
+        viral_rewrite: "「為什麼有些人拼盡全力，卻一次又一次回到同樣的結果？」",
         improvement_type: "hook"
       });
     }
@@ -2408,7 +2408,7 @@ export async function callTheoAnalysis(
   const isAbl = brandName.toLowerCase().includes("abl") || brandName.toLowerCase().includes("brand_c");
   
   let brandPersona = "Erick 專欄：理性、深度、智慧、商業思維與人生下半場個人成長調性。";
-  if (isI8) brandPersona = "I8 企業醫生：高階企管顧問、營運決策校準、系統性卡點診斷調性。";
+  if (isI8) brandPersona = "I8 企業醫生：高階企管顧問、營運決策校準、辨認組織問題反覆出現的原因。";
   else if (isNas) brandPersona = "平衡空間：自我探索、天賦性格解碼、溫暖不宿命的關係說明書調性。";
   else if (isAbl) brandPersona = "ABL 量子調頻：心靈調和、情緒失衡釋放、睡眠安定日常照顧調性。";
 

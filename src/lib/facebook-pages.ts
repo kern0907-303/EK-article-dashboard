@@ -55,7 +55,7 @@ export const FACEBOOK_PAGES: FacebookPageConfig[] = [
     name: "艾伯林量子調頻",
     pageName: "艾伯林量子調頻",
     category: "狀態調和 / 能量調頻",
-    description: "協助個人穩定情緒、校準狀態，走出反覆卡住的模式",
+    description: "協助個人穩定情緒、校準狀態，看懂反覆出現的模式",
     badge: "艾伯林量子調頻粉專",
     colorClass: "text-cyan-400",
     borderClass: "border-cyan-500/30",

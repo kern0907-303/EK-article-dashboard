@@ -3,7 +3,9 @@ import { applyMechanicalFixes, enforceCopyRules, checkConsistency, checkFormat, 
 import { prepareThreadsOutput } from "../src/lib/social-drift";
 
 const codes = (issues: { code: string }[]) => issues.map((issue) => issue.code);
-const good = "很多人以為努力就會有結果，但真正卡住的往往不是不夠努力。我們這週聊三個常見的盲點，第一個是方向，第二個是節奏，第三個是你願不願意先停下來看一看。";
+const oldOpening = "很多人以為努力就會有結果，但真正卡住的往往不是不夠努力。";
+assert.deepEqual(codes(gateBlockers(runQualityGate(oldOpening, { platform: "facebook" }))).sort(), ["erick_rule:E1-stuck", "erick_rule:E3-opener"]);
+const good = "你連著幾天加班，同一份提案卻又被退了回來。我們這週聊三個常見的盲點，第一個是方向，第二個是節奏，第三個是你願不願意先停下來看一看。";
 
 // 正常文章通過
 assert.deepEqual(gateBlockers(runQualityGate(good, { platform: "facebook" })), []);

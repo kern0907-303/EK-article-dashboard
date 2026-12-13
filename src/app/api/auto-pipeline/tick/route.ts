@@ -58,7 +58,19 @@ async function sendBatchNotice(batchId: string) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!batch || batch.test_run || batch.notified_at || !Array.isArray(batch.notification_items) || !batch.notification_items.length || !token || !chatId) return;
-  const body = `自動流水線批次 ${batchId}\n${batch.notification_items.join("\n")}`.slice(0, 3900);
+  const header = `自動流水線批次 ${batchId}\n`;
+  const items = batch.notification_items.map(String);
+  let body = header + items.join("\n");
+  if (body.length > 3900) {
+    // 一批多篇時縮短正文預覽，讓每篇稿下方的「可再改」仍然看得到。
+    const budget = Math.floor((3900 - header.length) / items.length) - 1;
+    body = header + items.map((item: string) => {
+      if (item.length <= budget) return item;
+      const footerAt = item.lastIndexOf("\n可再改：");
+      const footer = footerAt >= 0 ? item.slice(footerAt) : "";
+      return item.slice(0, Math.max(0, budget - footer.length - 1)) + "…" + footer;
+    }).join("\n").slice(0, 3900 - header.length);
+  }
   const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text: body }),
   });
@@ -139,7 +151,7 @@ export async function POST(req: NextRequest) {
       if (generated.cancelled) return NextResponse.json({ success: true, processed: true, status: "cancelled" });
       draft = generated.draft;
       const postReminders = generated.postReminders;
-      const minorReviewNote = generated.finalSeverity === "minor" && generated.minorReviewTitles.length
+      const minorReviewNote = generated.minorReviewTitles.length
         ? "可再改：" + generated.minorReviewTitles.join("、")
         : "";
       const negatedHits = generated.guardrailHits.filter((hit) => hit.negated);
@@ -147,12 +159,13 @@ export async function POST(req: NextRequest) {
         console.info("[auto-pipeline] guardrail negation pass", JSON.stringify(negatedHits.map(({ word, sentence, category }) => ({ word, sentence, category }))));
       }
       const warnings = [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...generated.styleNotes, ...numerologyNotes, ...postReminders, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`)];
-      if (minorReviewNote && !generated.warnNotes.includes(minorReviewNote)) warnings.push(minorReviewNote);
       const blockedReason = generated.blockedReason;
-      if (!await updateJob(job.id, { draft_content: draft, warnings, current_step: blockedReason ? "待人工處理" : "生成與優化完成", ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {}) }, "optimizing")) {
+      if (!await updateJob(job.id, { draft_content: draft, experiment_json: generated.experimentJson, warnings, current_step: blockedReason ? "待人工處理" : "生成與優化完成", ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {}) }, "optimizing")) {
         return NextResponse.json({ success: true, processed: true, status: "cancelled" });
       }
-      if (minorReviewNote && !blockedReason && job.test_run !== true) await addNotice(job.batch_id, `${brandName} 任務 ${job.id}：${minorReviewNote}`);
+      if (minorReviewNote && job.test_run !== true) {
+        await addNotice(job.batch_id, `${brandName} 任務 ${job.id}\n${draft}\n${minorReviewNote}`);
+      }
 
       if (postReminders.length && !blockedReason && job.test_run !== true) await addNotice(job.batch_id, `${brandName} 任務 ${job.id}：有 ${postReminders.length} 則發文前提醒（不在文章裡），請到自動流水線頁面查看`);
       if (blockedReason) {

@@ -1,3 +1,4 @@
+import { checkErickRules, erickHardIssues } from "@/data/skills/erick-corrections";
 // 品管關卡：發佈前對每一份文字做「機械可判斷」的檢查，免費、即時、一定會擋。
 // 範圍：亂碼與壞稿、AI 殘留、格式規範、平台長度、與母稿的一致性。
 // 品牌紅線與文體規則仍由 brand-guardrail、genre-check 負責，這裡不重複。
@@ -449,8 +450,13 @@ export function hardToReadTitle(text: string): string {
   return "";
 }
 
-export function runQualityGate(text: string, options: GateOptions): GateIssue[] {
+export function runQualityGate(text: string, options: GateOptions, erickBrand = options.brandId || ""): GateIssue[] {
   const issues = [...checkGarbled(text), ...checkFormat(text, options.platform)];
+  if (options.platform === "facebook" || options.platform === "threads") {
+    for (const code of erickHardIssues(checkErickRules(text, erickBrand).hits)) {
+      issues.push({ level: "block", code, message: code });
+    }
+  }
   // 標題只在 FB 主稿與官網文章有意義，社群短稿與圖卡沒有獨立標題
   if (options.platform === "facebook" || options.platform === "website") {
     const titleIssue = hardToReadTitle(text);

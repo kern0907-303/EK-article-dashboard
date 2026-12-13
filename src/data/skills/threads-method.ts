@@ -1,3 +1,4 @@
+import { ERICK_BANNED_OPENER as THREADS_BANNED_HOOK, ERICK_OPENERS, checkErickRules, erickHardIssues, erickRewriteReasons } from "@/data/skills/erick-corrections";
 import { FLOW_STRUCTURES } from "@/data/skills/flow-structures";
 import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId } from "@/data/skills/opening-styles";
 import { buildWritingRulesPrompt, WRITING_RULES_VERSION } from "@/data/skills/writing-rules";
@@ -19,7 +20,7 @@ export const THREADS_SELECTION_QUESTIONS = [
 ] as const;
 
 export const THREADS_REPLY_STEPS = [
-  "鉤子：第一句單獨成段，25 個字以內（建議 10 到 20 字）。固定用 challenge（挑戰讀者）、you（你開場）、freeinfo（開頭就給東西）其中一型；不交代背景，不以「很多人／最近／有個人／在這個時代」開頭。",
+  "鉤子：第一句單獨成段，25 個字以內（建議 10 到 20 字）。固定用 challenge（挑戰讀者）、you（你開場）、freeinfo（開頭就給東西）其中一型；不交代背景，不以「" + ERICK_OPENERS.join("／") + "」開頭。",
   "場面加表態：第二段才概括熱門場面的意思，不貼原文、不點名，並用一句話說清楚立場。",
   "拆一刀：用意識結構切出別人沒講到的一層角度，但正文不寫框架名稱；每段結尾留下讓人想讀下一段的理由。",
   "給好處：給讀者今天就能照做的動作或判斷方法，至少有明確動詞和具體做法；讓人覺得做得到、很快、不費力，不能只丟問題。",
@@ -28,7 +29,6 @@ export const THREADS_REPLY_STEPS = [
 
 export const THREADS_FRAMEWORK_NAMES = ["意識結構", "生命數字", "生命靈數", "靈數命盤", "信息場", "資訊場", "量子調頻"] as const;
 const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|填寫|填完|填入|填進|先問自己|問自己|先問|問一件|問他|問完|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|停一秒|開口|唸出|念出|蓋住|遮住|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
-const THREADS_BANNED_HOOK = /^[\s「【（(]*(?:很多人|最近|有個人|有個女生|有個男生|在這個時代)/u;
 
 const COMPARISON_NEGATIONS = ["並不是", "不是", "不在", "沒有錯", "沒有", "不需要", "不代表", "不一定", "不只", "與其"] as const;
 const COMPARISON_TURNS = ["而是", "只是", "在於", "更是", "不如", "是", "更"] as const;
@@ -94,12 +94,12 @@ export const THREADS_STANCE_RULE = "立場尺度：對事表態，不對人下�
 const BRAND_RULES: Record<ThreadsBrand, { identity: string; audience: string; redlines: string }> = {
   abl: {
     identity: "艾伯林量子調頻，情緒與頻率支持品牌。",
-    audience: "高壓力女性、人生卡關者、助人工作者、創業者與個人品牌經營者。語氣深度陪伴，溫柔但不軟弱，穩定但不冷漠。",
+    audience: "高壓力女性、同一件事一再重演的人、助人工作者、創業者與個人品牌經營者。語氣深度陪伴，溫柔但不軟弱，穩定但不冷漠。",
     redlines: "身體健康題材不下判斷；不用治療、療效、保證改善、治癒、消業障、改命、立刻翻轉等說法；不保證結果。",
   },
   nas: {
     identity: "平衡空間，以生命數字協助自我探索、理解關係與人生節奏。",
-    audience: "想自我探索的女性、關係卡住的人、父母與教育者、專業服務者。語氣溫慢、清楚、有共鳴、不宿命；數字只解釋，不判定誰對。",
+    audience: "想自我探索的女性、關係裡同樣狀況一再重演的人、父母與教育者、專業服務者。語氣溫慢、清楚、有共鳴、不宿命；數字只解釋，不判定誰對。",
     redlines: "不使用命定、改命、開運、絕對準、信息場、調頻、時空波；不把數字當作限制或對人的判決；不保證結果。",
   },
   i8: {
@@ -320,16 +320,17 @@ export function checkThreadsWarnings(text: string): {
   return { notButIsCount, comparisonPhraseCount, startsManyPeople, startsInventedPerson, stancePresent, hits };
 }
 
-export function threadsStyleRewriteReasons(text: string): string[] {
+export function threadsStyleRewriteReasons(text: string, hits = checkErickRules(text, "").hits): string[] {
   const warnings = checkThreadsWarnings(text);
   const paragraphs = checkThreadsParagraphs(text);
   return [
+    ...erickRewriteReasons(hits),
     ...(warnings.comparisonPhraseCount > 1 ? ["各種對比句型合計每篇最多一次，請刪減到一次以內"] : []),
     ...(!paragraphs.valid ? ["Threads 沒分段或段落不符規格：正文需 3 到 5 段、段間空一行、每段最多 80 字"] : []),
   ];
 }
 
-export function checkThreadsV2HardRules(text: string): {
+export function checkThreadsV2HardRules(text: string, erickHits = checkErickRules(text, "").hits): {
   paragraphCount: number;
   paragraphLengths: number[];
   hookLength: number;
@@ -348,7 +349,7 @@ export function checkThreadsV2HardRules(text: string): {
   const hookLength = Array.from(hook).length;
   const hookSentenceCount = (hook.match(/[。！？!?]/gu) || []).length;
   const hookSingleSentence = hookLength > 0 && hookSentenceCount <= 1;
-  const bannedHookParagraphs = paragraphs.flatMap((paragraph, index) => THREADS_BANNED_HOOK.test(paragraph) ? [index + 1] : []);
+  const bannedHookParagraphs = paragraphs.flatMap((paragraph, index) => paragraph.split(/\r?\n/u).some(line => THREADS_BANNED_HOOK.test(line)) ? [index + 1] : []);
   const bannedHook = bannedHookParagraphs.length > 0;
   const notButIsCount = (body.match(/不是[^。！？\n]{0,60}是/gu) || []).length;
   const comparisonPhraseCount = countComparisonPhrases(body);
@@ -356,6 +357,7 @@ export function checkThreadsV2HardRules(text: string): {
   const forbiddenFrameworks = THREADS_FRAMEWORK_NAMES.filter((term) => body.includes(term));
   const paragraphCheck = checkThreadsParagraphs(body);
   const hits = [
+    ...erickHardIssues(erickHits),
     ...paragraphCheck.hits,
     ...(hookLength > 25 ? ["hook_over_25_chars"] : []),
     ...(!hookSingleSentence ? ["hook_not_single_sentence"] : []),

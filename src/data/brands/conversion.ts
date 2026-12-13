@@ -64,7 +64,7 @@ export function funnelEntryPath(funnel: TrafficFunnel | null): string | null {
 /** 品牌在信任漏斗中的位置，決定該用什麼強度的 CTA */
 export type FunnelStage =
   | "entry"    // 入口：對陌生人，目標是換 email，不談成交
-  | "nurture"  // 培育：已知道自己卡住，目標仍是換 email＋分眾
+  | "nurture"  // 培育：已察覺同一件事一再重演，目標仍是換 email＋分眾
   | "close";   // 承接：已有信任，可以談合作
 
 export interface BrandConversion {
@@ -125,7 +125,7 @@ export const BRAND_CONVERSIONS: Record<string, BrandConversion> = {
     ctaLabel: "預約關鍵因素諮詢",
     ctaUrl: "https://erickfirm.com/#contact",
     leadMagnet:
-      "一對一諮詢，先看清楚真正讓你卡住的關鍵因素，再決定下一步怎麼調整。",
+      "一對一諮詢，先看清楚讓同一件事一再重演的關鍵因素，再決定下一步怎麼調整。",
     socialCommentText: "閱讀完整文章",
   },
 };

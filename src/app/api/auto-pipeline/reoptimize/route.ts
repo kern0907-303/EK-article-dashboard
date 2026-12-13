@@ -164,7 +164,7 @@ export async function POST(req: NextRequest) {
       const { row } = item;
       try {
         if (platform === "facebook") {
-          const fresh = await pipelineDb<any[]>("publish_queue", `id=eq.${encodeURIComponent(row.queue_id)}&status=eq.pending&select=id,scheduled_at&limit=1`);
+          const fresh = await pipelineDb<any[]>("publish_queue", `id=eq.${encodeURIComponent(row.queue_id)}&status=eq.pending&select=id,scheduled_at,experiment_json,updated_at&limit=1`);
           if (!fresh.length) { skipped.push({ jobId: row.id, reason: "排程已不是待發狀態" }); continue; }
           if (new Date(fresh[0].scheduled_at).getTime() < cutoff) { skipped.push({ jobId: row.id, reason: "距離發佈時間太近" }); continue; }
 
@@ -177,9 +177,9 @@ export async function POST(req: NextRequest) {
 
           // 標題換了，圖卡也要重做。圖卡失敗沿用舊圖，不影響換稿。
           const card = await makeCardUrl(String(row.brand_id), generated.draft);
-          const patch: Record<string, unknown> = { content: generated.draft, updated_at: new Date().toISOString() };
+          const patch: Record<string, unknown> = { content: generated.draft, experiment_json: { ...fresh[0].experiment_json, ...generated.experimentJson }, updated_at: new Date().toISOString() };
           if (card.url) patch.image_url = card.url;
-          const res = await fetch(`${env.url}/rest/v1/publish_queue?id=eq.${encodeURIComponent(row.queue_id)}&status=eq.pending`, {
+          const res = await fetch(`${env.url}/rest/v1/publish_queue?id=eq.${encodeURIComponent(row.queue_id)}&status=eq.pending&updated_at=eq.${encodeURIComponent(fresh[0].updated_at)}`, {
             method: "PATCH", headers: supabaseHeaders(env.key, { Prefer: "return=representation" }), body: JSON.stringify(patch),
           });
           if (!res.ok) throw new Error(`更新排程文案失敗（${res.status}）`);
@@ -197,7 +197,7 @@ export async function POST(req: NextRequest) {
           await pipelineDb("auto_pipeline_jobs", `id=eq.${encodeURIComponent(row.id)}`, {
             method: "PATCH",
             body: JSON.stringify({
-              draft_content: generated.draft,
+              draft_content: generated.draft, experiment_json: generated.experimentJson,
               warnings: [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...priorReminders, ...generated.postReminders, ...notes],
               current_step: `已用 ${RULES_VERSION} 重新優化主稿`,
               social_results: previous, reviewed: false, updated_at: new Date().toISOString(),

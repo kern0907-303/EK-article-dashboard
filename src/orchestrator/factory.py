@@ -16,7 +16,7 @@ class ContentFactory:
             "target_audience": {
                 "profile": brand_info.get("target_audience", "創業家、顧問與自由職業主。"),
                 "pain_points": [
-                    "時間被廉價諮詢綁架，無法突破營收卡點",
+                    "時間被廉價諮詢綁架，營收總是停在同一個水準",
                     "缺乏高單價後端服務路徑"
                 ]
             },
