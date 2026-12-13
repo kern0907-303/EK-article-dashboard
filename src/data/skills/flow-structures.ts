@@ -284,7 +284,7 @@ export const FLOW_STRUCTURES: Record<string, FlowStructure> = {
     id: "C1", family: "chiukaun", name: "重演告白",
     use: "用自己最近又遇到的一個老問題，講一個心理機制與解法。",
     brands: ["abl", "nas", "erick"], genres: ["fan", "breakdown"], length: [1200, 2400],
-    sourceMove: "開場就承認卡很久的一個關；寫「明明懂了還是做不到」；自問為什麼並答出背後的心理；講一個自我強化的迴圈；跨到另一個生活領域證明它通用；解法分信念與行動兩條路；好處清單句首統一；輕鬆收尾。",
+    sourceMove: "開場就承認同一個問題反覆出現很久；寫「明明懂了還是做不到」；自問為什麼並答出背後的心理；講一個自我強化的迴圈；跨到另一個生活領域證明它通用；解法分信念與行動兩條路；好處清單句首統一；輕鬆收尾。",
     erickTwist: "重演的情境用艾瑞克親身遇過或讀者熟悉的例子；收尾不用「那是另一篇文章的主題」這類預告。",
     checkpoints: [
       cp("C1-1", "說出重演的事", "開頭直接說出自己又遇到了哪個老問題"),
@@ -313,7 +313,7 @@ export const FLOW_STRUCTURES: Record<string, FlowStructure> = {
   },
   C3: {
     id: "C3", family: "chiukaun", name: "親身長期實驗記",
-    use: "寫自己卡了很多年的一件事，換一個全新的角度面對它。",
+    use: "寫自己多年反覆面對的一件事，換一個全新的角度面對它。",
     brands: ["erick", "nas", "abl"], genres: ["case", "fan"], length: [1500, 2800], firstPersonReal: true,
     sourceMove: "從小時候的一個畫面開場，列出一串試過又失敗的方法，接「所以我開始相信我就是這樣的人」；直到有一天一個工具或一句話讓人愣住；用一個貫穿全文的隱喻；自己整理出幾個小原則；最後誠實說「我還沒做到，但這次不一樣」。",
     erickTwist: "轉折工具用艾瑞克自己的生命數字或 TimeWaver 經驗；只寫他說過的真實經歷；不寫成工具治好了什麼。",

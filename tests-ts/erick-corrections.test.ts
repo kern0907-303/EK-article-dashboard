@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { checkErickRules, ERICK_OPENERS, ERICK_RULES_VERSION, erickHardIssues, erickMinorTitles, erickRuleMetadata } from "../src/data/skills/erick-corrections";
+import { checkErickRules, E1_CARD_WHITELIST, ERICK_OPENERS, ERICK_RULES_VERSION, erickHardIssues, erickMinorTitles, erickRuleMetadata } from "../src/data/skills/erick-corrections";
 import { checkThreadsV2HardRules, threadsStyleRewriteReasons } from "../src/data/skills/threads-method";
 import { classifyFinalReviewSeverity, reviewWithRewrites } from "../src/data/skills/threads-content-review";
 import { checkNumerologyText } from "../src/data/skills/numerology-compare";
@@ -45,6 +45,17 @@ assert.deepEqual(erickHardIssues(hits(good)), []);
 for (const word of ["卡住", "卡著", "卡關", "卡在", "卡點"]) {
   assert.deepEqual(hits(word).map(hit => hit.id), ["E1-stuck"]);
 }
+assert.equal(E1_CARD_WHITELIST.includes("信用卡"), true);
+assert.equal(hits("用帶孩子的方式和一個成年人聊，每次都會卡一下、說不清楚。").find(hit => hit.id === "E1-stuck")?.word, "卡一");
+assert.equal(hits("越卡越懷疑自己。").find(hit => hit.id === "E1-stuck")?.word, "越卡");
+assert.equal(hits("最近工作很卡。").find(hit => hit.id === "E1-stuck")?.word, "很卡");
+assert.equal(hits("心裡卡卡的。").find(hit => hit.id === "E1-stuck")?.word, "卡卡");
+for (const sample of [
+  "今天的 365 寶石卡已經送出。",
+  "先去打卡，再把圖卡存起來。",
+  "卡點五型自我檢查",
+  "用信用卡付款。",
+]) assert.deepEqual(hits(sample), []);
 for (const word of ERICK_OPENERS) {
   const body = "我說：" + word + "只是引句。\r\n\r\n  「【（(" + word + "怎麼想？";
   assert.deepEqual(hits(body).map(hit => hit.word), [word]);
