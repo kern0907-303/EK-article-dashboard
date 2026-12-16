@@ -40,3 +40,9 @@ services:
         sync: false
       - key: SOCIAL_PUBLISH_URL
         value: https://erick303.app.n8n.cloud/webhook/social-publish
+      - key: WECHAT_MP_APPID
+        sync: false
+      - key: WECHAT_MP_APPSECRET
+        sync: false
+      - key: WECHAT_MP_AUTHOR
+        sync: false

@@ -1,0 +1,53 @@
+import { NextRequest, NextResponse } from "next/server";
+import { completeText } from "@/lib/social-image-server";
+import { getWechatArticle, updateWechatArticle } from "@/lib/wechat-server";
+import type { WechatBlock } from "@/lib/wechat-render";
+
+export const maxDuration = 300;
+
+const SYSTEM = `你是和频共振服务号的中文编辑。只输出合法 JSON，不要 Markdown 代码围栏。
+使用简体中文和大陆自然口语，正文 1500 到 2200 字，标题最多 32 字，摘要最多 120 字。
+从一个真实存在的物理现象切入（例如共振、阻尼、惯性、拍频），先讲清楚它，再用心理学角度分析日常处境；物理只作比喻。
+一篇只讲一个论点；段落 1 到 3 句；h2 共 3 到 4 个，key 共 1 到 3 个，image 2 到 3 个并各附英文图片描述，cta 最多一个。
+不说物理学证明了心理或报告结论，不宣称频率能改变身体或情绪，不编造研究、数据、书名、客户见证；不确定就不写。
+不写价格，不预告下一篇，不用破折号，不留待补标记，不加故事为示意声明。少用卡住、撑、扛，改写成生活画面。
+唯一商品名称是个人分析报告，只有题目需要时才提，并保留：使用信息场分析设备，其作用机制尚未得到科学证实。
+输出对象必须有 title、digest、blocks、coverPrompt。blocks 只能是 {type:"p"|"h2"|"key"|"image"|"cta",text}，图片额外有 url、alt、prompt。`;
+
+function parseGenerated(raw: string): { title: string; digest: string; blocks: WechatBlock[]; coverPrompt: string } {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const value = JSON.parse(cleaned) as Record<string, unknown>;
+  if (typeof value.title !== "string" || typeof value.digest !== "string" || !Array.isArray(value.blocks) || typeof value.coverPrompt !== "string") throw new Error("模型回传缺少文章字段");
+  const blocks = value.blocks.flatMap((item): WechatBlock[] => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    if (row.type === "image") return [{ type: "image", url: "", alt: String(row.alt || ""), prompt: String(row.prompt || "") }];
+    if (row.type === "p" || row.type === "h2" || row.type === "key" || row.type === "cta") return [{ type: row.type, text: String(row.text || "") }];
+    return [];
+  });
+  if (!blocks.some((item) => item.type !== "image" && item.text.trim())) throw new Error("模型回传的正文为空");
+  if (blocks.filter((item) => item.type === "image").length < 2) throw new Error("模型回传的内文图少于两张");
+  return { title: value.title.trim().slice(0, 32), digest: value.digest.trim().slice(0, 120), blocks: blocks.slice(0, 80), coverPrompt: value.coverPrompt.trim() };
+}
+
+async function generate(topic: string, retry: boolean): Promise<ReturnType<typeof parseGenerated>> {
+  const user = `题目：${topic}\n请直接输出 JSON。${retry ? "上一次不是合法 JSON，这次只输出一个可由 JSON.parse 读取的对象，不要任何说明。" : ""}`;
+  return parseGenerated(await completeText(SYSTEM, user, 8000, 150_000));
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json().catch(() => ({}));
+    const id = typeof body.id === "string" ? body.id : "";
+    const topic = typeof body.topic === "string" ? body.topic.trim().slice(0, 200) : "";
+    if (!id || !topic) return NextResponse.json({ success: false, error: "缺少文章 ID 或题目" }, { status: 400 });
+    const article = await getWechatArticle(id);
+    if (!article) return NextResponse.json({ success: false, error: "找不到这篇文章" }, { status: 404 });
+    if (article.status === "sending") return NextResponse.json({ success: false, error: "文章正在送出，请稍候" }, { status: 409 });
+    if (article.status === "unknown") return NextResponse.json({ success: false, error: "结果不明，请先确认草稿箱，不会自动重送" }, { status: 409 });
+    let generated: ReturnType<typeof parseGenerated>;
+    try { generated = await generate(topic, false); } catch { try { generated = await generate(topic, true); } catch { return NextResponse.json({ success: false, error: "文章生成失败：模型没有回传可读取的 JSON，已保留原内容" }, { status: 502 }); } }
+    const updated = await updateWechatArticle(id, { topic, title: generated.title, digest: generated.digest, body: generated.blocks, cover_prompt: generated.coverPrompt, cover_url: null, status: "draft", last_error: null, guard_result: null });
+    return NextResponse.json({ success: true, article: updated });
+  } catch (error) { return NextResponse.json({ success: false, error: error instanceof Error ? error.message : "文章生成失败" }, { status: 500 }); }
+}
