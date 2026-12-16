@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { sendWechatDraft, WechatApiError, type WechatDraftInput } from "../src/lib/wechat-client";
+import { findWechatDraftByTitle, resetWechatTokenCache, sendWechatDraft, WechatApiError, type WechatDraftInput } from "../src/lib/wechat-client";
 
 const input: WechatDraftInput = {
   title: "一篇文章",
@@ -64,5 +64,37 @@ for (const code of [40164, 48001]) {
 
 const source = readFileSync("src/lib/wechat-client.ts", "utf8");
 assert.ok(!/freepublish|message\/mass\/sendall|message\/mass\/send/.test(source), "不可包含發布或群發接口");
+
+resetWechatTokenCache();
+{
+  const fakeFetch: typeof fetch = async (url) => {
+    if (String(url).includes("stable_token")) return response({ access_token: "LOOKUP_TOKEN", expires_in: 7200 });
+    if (String(url).includes("draft/batchget")) return response({ total_count: 1, item: [{ media_id: "FOUND_MEDIA", content: { news_item: [{ title: "完全相同标题", digest: "完全相同摘要" }] } }] });
+    throw new Error("unexpected");
+  };
+  assert.equal(await findWechatDraftByTitle("完全相同标题", "完全相同摘要", { fetchImpl: fakeFetch, appId: "LOOKUP_APP", appSecret: "LOOKUP_SECRET" }), "FOUND_MEDIA");
+}
+
+resetWechatTokenCache();
+{
+  const fakeFetch: typeof fetch = async (url) => {
+    if (String(url).includes("stable_token")) return response({ access_token: "LOOKUP_TOKEN_2", expires_in: 7200 });
+    if (String(url).includes("draft/batchget")) return response({ total_count: 1, item: [{ media_id: "OTHER_MEDIA", content: { news_item: [{ title: "其他标题", digest: "其他摘要" }] } }] });
+    throw new Error("unexpected");
+  };
+  assert.equal(await findWechatDraftByTitle("找不到", "找不到", { fetchImpl: fakeFetch, appId: "LOOKUP_APP_2", appSecret: "LOOKUP_SECRET_2" }), null);
+}
+
+resetWechatTokenCache();
+{
+  let batchgetCalls = 0;
+  const fakeFetch: typeof fetch = async (url) => {
+    if (String(url).includes("stable_token")) return response({ access_token: "LOOKUP_TOKEN_3", expires_in: 7200 });
+    if (String(url).includes("draft/batchget")) { batchgetCalls += 1; return response({ errcode: 48001, errmsg: "no permission" }); }
+    throw new Error("unexpected");
+  };
+  await assert.rejects(() => findWechatDraftByTitle("查询失败", "查询失败", { fetchImpl: fakeFetch, appId: "LOOKUP_APP_3", appSecret: "LOOKUP_SECRET_3" }), (error: unknown) => error instanceof WechatApiError && error.code === 48001);
+  assert.equal(batchgetCalls, 1, "batchget 失败时只查询一次，呼叫端应保持 unknown 不变");
+}
 console.log("wechat-client 測試通過");
 })();

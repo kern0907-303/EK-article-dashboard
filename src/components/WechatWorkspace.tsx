@@ -141,8 +141,8 @@ export default function WechatWorkspace() {
     if (!selected) return;
     setBusy("unknown");
     try {
-      const result = await callApi<{ article: Article }>("/api/wechat/articles", { method: "PATCH", body: JSON.stringify({ id: selected.id, status: hasDraft ? "unknown" : "failed", last_error: hasDraft ? "已确认草稿箱里有，但尚未取得 media_id；不会自动重送" : "草稿箱里没有这份草稿，请确认后再送出" }) });
-      replaceArticle(result.article); setNotice({ kind: "info", text: hasDraft ? "已记录草稿箱里有这份草稿；请勿自动重送。" : "已记录草稿箱里没有这份草稿，重新送出前请先确认内容。" });
+      const result = await callApi<{ article: Article; found?: boolean }>("/api/wechat/draft/resolve", { method: "POST", body: JSON.stringify({ id: selected.id, confirmed: hasDraft ? "has" : "missing" }) });
+      replaceArticle(result.article); setNotice({ kind: "info", text: hasDraft ? (result.found ? "已找到草稿箱里的同标题草稿，可以继续编辑或更新。" : "没找到同标题草稿，文章已改为失败，可确认后重新送出。") : "已记录草稿箱里没有这份草稿，确认后可重新送出。" });
     } catch (error) { setNotice({ kind: "error", text: error instanceof Error ? error.message : "记录结果失败" }); }
     finally { setBusy(""); }
   };

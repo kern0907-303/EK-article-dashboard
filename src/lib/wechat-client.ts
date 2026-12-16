@@ -41,6 +41,7 @@ const IMAGE_ENDPOINT = "https://api.weixin.qq.com/cgi-bin/media/uploadimg";
 const COVER_ENDPOINT = "https://api.weixin.qq.com/cgi-bin/material/add_material";
 const DRAFT_ADD_ENDPOINT = "https://api.weixin.qq.com/cgi-bin/draft/add";
 const DRAFT_UPDATE_ENDPOINT = "https://api.weixin.qq.com/cgi-bin/draft/update";
+const DRAFT_BATCHGET_ENDPOINT = "https://api.weixin.qq.com/cgi-bin/draft/batchget";
 
 let tokenCache: { token: string; expiresAt: number; appId: string } | null = null;
 const draftRequests = new Map<string, Promise<{ mediaId: string; updated: boolean }>>();
@@ -169,6 +170,26 @@ export function sendWechatDraft(input: WechatDraftInput, rawOptions: WechatClien
   const request = sendWechatDraftOnce(input, rawOptions).finally(() => { draftRequests.delete(key); });
   draftRequests.set(key, request);
   return request;
+}
+
+/** 只讀查詢草稿箱，依標題與摘要完全相符找回 draft media_id。 */
+export async function findWechatDraftByTitle(title: string, digest: string, rawOptions: WechatClientOptions = {}): Promise<string | null> {
+  const options = optionsWithEnv(rawOptions);
+  const token = await accessToken(options);
+  const data = await request(options, `${DRAFT_BATCHGET_ENDPOINT}?access_token=${encodeURIComponent(token)}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ offset: 0, count: 20, no_content: 1 }),
+  }, "查询草稿箱");
+  const items = Array.isArray(data.item) ? data.item : [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const content = row.content && typeof row.content === "object" ? row.content as Record<string, unknown> : null;
+    const newsItems = content && Array.isArray(content.news_item) ? content.news_item : [];
+    const first = newsItems[0] && typeof newsItems[0] === "object" ? newsItems[0] as Record<string, unknown> : null;
+    if (first && first.title === title && first.digest === digest && typeof row.media_id === "string") return row.media_id;
+  }
+  return null;
 }
 
 export function resetWechatTokenCache(): void {

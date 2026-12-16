@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
       : bodyBlock?.type === "image" ? bodyBlock.prompt : "A calm editorial scene";
     const source = file
       ? Buffer.from(await file.arrayBuffer())
-      : (await generateImageBuffer(`${prompt || savedPrompt}. ${imagePromptRules}`, kind === "cover" ? "1536x1024" : "1024x1024")).buffer;
+      : (await generateImageBuffer(`${prompt || savedPrompt}. ${imagePromptRules}`, "1536x1024")).buffer;
     const url = await storeBuffer(source, kind);
     const nextStatus = "draft";
     if (kind === "cover") {
