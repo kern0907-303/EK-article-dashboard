@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import Button from "@/components/ui/Button";
 import SchedulePicker from "@/components/SchedulePicker";
 import { renderWechatHtml, type WechatBlock } from "@/lib/wechat-render";
+import { buildWechatCopyHtml, buildWechatCopyText, checkWechatCopyGuard, getWechatImageDownloads } from "@/lib/wechat-copy";
+import type { WechatGuardHit } from "@/lib/wechat-guard";
 
 type Article = {
   id: string; topic: string; title: string; digest: string; body: WechatBlock[]; cover_url: string | null; cover_prompt: string | null;
@@ -42,6 +44,8 @@ export default function WechatWorkspace() {
   const [dirty, setDirty] = useState(false);
   const [draftMissing, setDraftMissing] = useState(false);
   const [titleVisible, setTitleVisible] = useState("");
+  const [copyBusy, setCopyBusy] = useState<"title" | "digest" | "body" | "images" | "">("");
+  const [copyGuardHits, setCopyGuardHits] = useState<WechatGuardHit[]>([]);
 
   const selected = articles.find((article) => article.id === selectedId) || null;
   const sameMonthCount = useMemo(() => {
@@ -151,6 +155,63 @@ export default function WechatWorkspace() {
   const previewHtml = renderWechatHtml(previewBlocks);
   const currentTopic = topic || selected?.topic || "";
 
+  const runCopyGuard = (): WechatGuardHit[] => {
+    if (!selected) return [];
+    const hits = checkWechatCopyGuard(selected.title, selected.digest, selected.body, buildWechatCopyHtml(selected.body));
+    setCopyGuardHits(hits);
+    return hits;
+  };
+
+  const copyText = async (kind: "title" | "digest" | "body") => {
+    if (!selected) return;
+    const hits = runCopyGuard();
+    setCopyBusy(kind);
+    try {
+      const text = kind === "title" ? selected.title : kind === "digest" ? selected.digest : buildWechatCopyText(selected.body);
+      if (kind === "body" && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        const html = buildWechatCopyHtml(selected.body);
+        await navigator.clipboard.write([new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([text], { type: "text/plain" }),
+        })]);
+        setNotice({ kind: hits.length ? "info" : "ok", text: hits.length ? `正文已复制；请先看 ${hits.length} 项红线提醒。` : "正文已复制（含格式），可以贴到微信编辑器。" });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setNotice({ kind: hits.length ? "info" : "ok", text: hits.length ? `已复制纯文字；请先看 ${hits.length} 项红线提醒。` : "已复制纯文字。" });
+      } else throw new Error("浏览器不支持剪贴板");
+    } catch (error) {
+      if (kind === "body" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(buildWechatCopyText(selected.body));
+          setNotice({ kind: "info", text: "浏览器不支持富文本，已退回复制纯文字。" });
+        } catch { setNotice({ kind: "error", text: "复制失败，请检查浏览器剪贴板权限。" }); }
+      } else setNotice({ kind: "error", text: error instanceof Error ? error.message : "复制失败，请检查浏览器剪贴板权限。" });
+    } finally { setCopyBusy(""); }
+  };
+
+  const downloadImages = async () => {
+    if (!selected) return;
+    const downloads = getWechatImageDownloads(selected.cover_url, selected.body);
+    if (!downloads.length) { setNotice({ kind: "info", text: "目前没有可下载的封面或内文图片。" }); return; }
+    setCopyBusy("images");
+    try {
+      for (const download of downloads) {
+        const response = await fetch(download.url, { credentials: "same-origin" });
+        if (!response.ok) throw new Error(`${download.filename} 下载失败（${response.status}）`);
+        const blob = await response.blob();
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = download.filename;
+        anchor.click();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+      }
+      setNotice({ kind: "ok", text: `已开始下载 ${downloads.length} 张图片。` });
+    } catch (error) { setNotice({ kind: "error", text: error instanceof Error ? error.message : "图片下载失败" }); }
+    finally { setCopyBusy(""); }
+  };
+
   return (
     <main className="min-h-dvh bg-slate-950 text-slate-100 p-4 sm:p-6">
       <div className="mx-auto max-w-[1680px] space-y-4">
@@ -173,7 +234,7 @@ export default function WechatWorkspace() {
           <section className={`${tab === "edit" ? "" : "hidden lg:block"} min-w-0 rounded-xl border border-slate-800 bg-slate-900/50 p-4`}>
             {!selected ? <div className="flex min-h-[420px] items-center justify-center text-sm text-slate-500">先输入题目并生成一篇文章</div> : <>
               <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-bold text-white">编辑内容</h2><div className="flex gap-2"><Button size="sm" variant="secondary" loading={busy === "save"} onClick={() => save({ title: selected.title, digest: selected.digest, body: selected.body, planned_at: selected.planned_at })}>保存</Button><Button size="sm" variant="primary" loading={busy === "send"} disabled={!configured || selected.status === "sending"} onClick={sendDraft}>送到服务号草稿箱</Button></div></div>
-              {!configured && <p className="mt-2 text-xs text-amber-300">等服务号认证通过并填好密钥后启用</p>}
+              {!configured && <p className="mt-2 text-xs text-amber-300">目前用复制贴上；服务号认证通过并填好密钥后才启用送入草稿箱。</p>}
               {selected.draft_media_id && selected.status !== "in_draft_box" && <p className="mt-2 text-xs text-amber-300">草稿箱里是旧版本，请保存后重新送出。</p>}
               {selected.last_error && <p className="mt-2 text-xs text-rose-300">{selected.last_error}</p>}
               {draftMissing && <Button size="sm" variant="secondary" className="mt-2" onClick={() => { setDraftMissing(false); void save({ status: "draft", draft_media_id: null, last_error: null }); }}>另存为新草稿</Button>}
@@ -186,7 +247,22 @@ export default function WechatWorkspace() {
               <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/60 p-3"><div className="text-xs font-bold text-slate-400">预定时间（提醒用，要到微信后台设定）</div><SchedulePicker value={localInputValue(selected.planned_at)} onChange={(value) => change({ planned_at: value ? new Date(value).toISOString() : null })} /><div className="mt-1 text-[11px] text-slate-500">这里只保存提醒时间，不代表微信已经排程。</div>{sameMonthCount >= 4 && <div className="mt-2 text-xs text-amber-300">这个月已有 4 篇，请在微信后台安排时错开。</div>}</div>
             </>}
           </section>
-          <section className={`${tab === "preview" ? "" : "hidden lg:block"} rounded-xl border border-slate-800 bg-slate-900/50 p-4`}><div className="mb-3 text-xs font-bold text-slate-400">手机预览 · 390px</div><div className="mx-auto w-[390px] max-w-full overflow-hidden rounded-[28px] border-8 border-slate-800 bg-white shadow-2xl"><iframe title="文章手机预览" sandbox="" srcDoc={previewHtml} className="h-[680px] w-full border-0 bg-white" /></div>{selected?.status === "in_draft_box" && !dirty && <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200"><p className="font-bold">已进草稿箱</p><ol className="mt-2 list-decimal space-y-1 pl-4"><li>打开微信后台的草稿箱</li><li>用手机预览并修改</li><li>按「发表」旁的「定时发表」，选择预定时间</li></ol><Button size="sm" className="mt-3" onClick={() => window.open("https://mp.weixin.qq.com", "_blank", "noopener,noreferrer")}>打开微信后台</Button></div>}</section>
+          <section className={`${tab === "preview" ? "" : "hidden lg:block"} rounded-xl border border-slate-800 bg-slate-900/50 p-4`}>
+            <div className="mb-3 text-xs font-bold text-slate-400">手机预览 · 390px</div>
+            {selected && <div className="mb-4 rounded-lg border border-teal-500/30 bg-teal-500/5 p-3">
+              <div className="text-xs font-bold text-teal-200">手动贴到微信</div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button size="sm" loading={copyBusy === "title"} onClick={() => void copyText("title")}>复制标题</Button>
+                <Button size="sm" loading={copyBusy === "digest"} onClick={() => void copyText("digest")}>复制摘要</Button>
+                <Button size="sm" variant="primary" loading={copyBusy === "body"} onClick={() => void copyText("body")}>复制正文（含格式）</Button>
+                <Button size="sm" loading={copyBusy === "images"} onClick={() => void downloadImages()}>下载全部图片</Button>
+              </div>
+              <p className="mt-2 text-[11px] text-slate-400">正文会同时复制富文本和纯文字；浏览器不支持时自动退回纯文字。</p>
+              {copyGuardHits.length > 0 && <div className="mt-3 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-xs text-rose-200"><p className="font-bold">复制前检查发现 {copyGuardHits.length} 项红线／禁用词（仍可继续复制）</p><ul className="mt-1 list-disc space-y-1 pl-4">{copyGuardHits.map((hit, index) => <li key={`${hit.field}-${hit.word}-${index}`}>「{hit.word}」：{hit.sentence}</li>)}</ul></div>}
+            </div>}
+            <div className="mx-auto w-[390px] max-w-full overflow-hidden rounded-[28px] border-8 border-slate-800 bg-white shadow-2xl"><iframe title="文章手机预览" sandbox="" srcDoc={previewHtml} className="h-[680px] w-full border-0 bg-white" /></div>
+            {selected?.status === "in_draft_box" && !dirty && <div className="mt-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200"><p className="font-bold">已进草稿箱</p><ol className="mt-2 list-decimal space-y-1 pl-4"><li>打开微信后台的草稿箱</li><li>用手机预览并修改</li><li>按「发表」旁的「定时发表」，选择预定时间</li></ol><Button size="sm" className="mt-3" onClick={() => window.open("https://mp.weixin.qq.com", "_blank", "noopener,noreferrer")}>打开微信后台</Button></div>}
+          </section>
         </div>
         <p className="text-right text-[11px] text-slate-600">{currentTopic ? `当前题目：${currentTopic}` : "文章与图片内容使用简体中文"}</p>
       </div>
