@@ -1,3 +1,5 @@
+import { anthropicFor } from "./anthropic-cache";
+const anthropicFetch = anthropicFor("src/lib/social-image-server.ts");
 // Instagram 配圖：依文章內容產生情境圖（圖上不放字），裁成 4:5、轉 JPEG，上傳到 Supabase 公開儲存桶。
 // 只在伺服器端使用；密鑰都來自環境變數，不會送到瀏覽器。
 
@@ -37,7 +39,7 @@ export async function buildImagePrompt(article: string, brand: BrandKey): Promis
 
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
   if (anthropicKey) {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await anthropicFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
@@ -171,7 +173,7 @@ export async function completeText(system: string, user: string, maxTokens = 900
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
   if (anthropicKey) {
     try {
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+      const res = await anthropicFetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-6", max_tokens: maxTokens, system, messages: [{ role: "user", content: user }] }),
@@ -395,7 +397,7 @@ export async function completeJson(
   if (!anthropicKey) failures.push({ provider: "anthropic", reason: "未設定 ANTHROPIC_API_KEY" });
   else {
     try {
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+      const res = await anthropicFetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({

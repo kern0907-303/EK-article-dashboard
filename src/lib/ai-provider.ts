@@ -1,3 +1,5 @@
+import { anthropicFor } from "./anthropic-cache";
+const anthropicFetch = anthropicFor("src/lib/ai-provider.ts");
 import { ChatMessage, TheoAnalysis, ReachKillerItem } from "./storage";
 import { stripMarkdown, stripDashes } from "@/lib/plain-text";
 import { splitPostReminders } from "@/lib/post-reminders";
@@ -1813,7 +1815,15 @@ async function callAnthropic(messages: any[], config: AIProviderConfig, opts?: P
       content: m.content
     }));
 
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
+  // Keep platform and brand instructions at system priority.
+  const stableSystem = typeof systemInstruction === "string" && systemInstruction.startsWith(ERICK_SYSTEM_PROMPT)
+    ? [
+        { type: "text", text: ERICK_SYSTEM_PROMPT, cache_control: { type: "ephemeral" } },
+        { type: "text", text: systemInstruction.slice(ERICK_SYSTEM_PROMPT.length).trim(), cache_control: { type: "ephemeral" } },
+      ].filter(block => block.text)
+    : systemInstruction;
+
+  const response = await anthropicFetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1822,7 +1832,7 @@ async function callAnthropic(messages: any[], config: AIProviderConfig, opts?: P
     },
     body: JSON.stringify({
       model: model,
-      system: systemInstruction,
+      system: stableSystem,
       messages: anthropicMessages,
       max_tokens: opts?.maxTokens || 4000,
       temperature: 0.7

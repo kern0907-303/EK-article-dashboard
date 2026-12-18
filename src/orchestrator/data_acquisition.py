@@ -1,3 +1,4 @@
+from src.anthropic_cache import cached_payload, log_usage
 import json
 import os
 import uuid
@@ -1308,7 +1309,12 @@ def _smoke_request(request):
     for attempt in range(2):
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
-                response.read()
+                raw = response.read()
+                if "api.anthropic.com" in request.full_url:
+                    try:
+                        log_usage(json.loads(raw), "api_smoke")
+                    except (ValueError, TypeError, AttributeError):
+                        pass
             return None
         except Exception as error:
             if isinstance(error, urllib.error.HTTPError):
@@ -1346,7 +1352,7 @@ def run_api_smoke_check():
         payload = {"model": "claude-haiku-4-5", "max_tokens": 5, "messages": [{"role": "user", "content": "ping"}]}
         req = urllib.request.Request(
             "https://api.anthropic.com/v1/messages",
-            data=json.dumps(payload).encode("utf-8"),
+            data=json.dumps(cached_payload(payload)).encode("utf-8"),
             headers={"x-api-key": ant_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
         )
         errors["Anthropic"] = _smoke_request(req)
