@@ -1,3 +1,5 @@
+import { anthropicFor } from "./anthropic-cache";
+const anthropicFetch = anthropicFor("src/lib/derivatives-ai.ts");
 import "server-only";
 import { getAIConfig, resolveProvider, robustJSONParse } from "@/lib/ai-provider";
 import { DERIVATIVES_SYSTEM_PROMPT, DERIVATIVES_PROMPT_VERSION } from "@/data/prompts/derivatives-v1";
@@ -28,7 +30,7 @@ async function callOneProvider(provider: string, model: string, system: string, 
     });
   } else if (provider === "anthropic") {
     if (!config.anthropicApiKey) throw new Error("未設定 Anthropic API 金鑰");
-    response = await fetch("https://api.anthropic.com/v1/messages", {
+    response = await anthropicFetch("https://api.anthropic.com/v1/messages", {
       method: "POST", headers: { "Content-Type": "application/json", "x-api-key": config.anthropicApiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model, system, messages: [{ role: "user", content: prompt }], max_tokens: 6000 }),
       signal: AbortSignal.timeout(90_000),

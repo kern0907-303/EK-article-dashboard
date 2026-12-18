@@ -1,3 +1,4 @@
+from src.anthropic_cache import cached_payload, log_usage
 import os
 import json
 import urllib.request
@@ -52,17 +53,13 @@ def clean_content(raw_markdown: str) -> dict:
     data = {
         "model": "claude-3-5-sonnet-20241022",
         "max_tokens": 2040,
-        "messages": [
-            {
-                "role": "user",
-                "content": f"{prompt}\n\nRaw Markdown:\n{raw_markdown}"
-            }
-        ]
+        "system": [{"type": "text", "text": prompt, "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": "Raw Markdown:\n" + raw_markdown}],
     }
     
     req = urllib.request.Request(
         url,
-        data=json.dumps(data).encode('utf-8'),
+        data=json.dumps(cached_payload(data)).encode('utf-8'),
         headers={
             'x-api-key': api_key,
             'anthropic-version': '2023-06-01',
@@ -73,6 +70,7 @@ def clean_content(raw_markdown: str) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             result = json.loads(response.read().decode('utf-8'))
+            log_usage(result, "claude_agent")
             response_text = result['content'][0]['text'].strip()
             # Clean possible markdown wrapping if Claude adds it despite instruction
             if response_text.startswith("```json"):

@@ -1,3 +1,5 @@
+import { anthropicFor } from "./anthropic-cache";
+const anthropicFetch = anthropicFor("src/lib/ai-text.ts");
 import "server-only";
 import { getAIConfig, resolveProvider } from "@/lib/ai-provider";
 
@@ -8,6 +10,8 @@ export interface TextModelCallUsage {
   model: string;
   inputTokens: number | null;
   outputTokens: number | null;
+  cacheCreationInputTokens?: number;
+  cacheReadInputTokens?: number;
   estimatedCostUsd: number | null;
   succeeded: boolean;
   error?: string;
@@ -38,13 +42,16 @@ function usageFromPayload(provider: ProviderName, model: string, payload: any): 
   const outputTokens = Number(provider === "openai" ? usage?.completion_tokens
     : provider === "anthropic" ? usage?.output_tokens
     : usage?.candidatesTokenCount);
+  const cacheWrite = provider === "anthropic" ? Number(usage?.cache_creation_input_tokens || 0) : 0;
+  const cacheRead = provider === "anthropic" ? Number(usage?.cache_read_input_tokens || 0) : 0;
   const hasUsage = Number.isFinite(inputTokens) && Number.isFinite(outputTokens);
   const rates = provider === "anthropic" && model === "claude-sonnet-4-6" ? { input: 3, output: 15 } : null;
   return {
     provider, model,
-    inputTokens: hasUsage ? inputTokens : null,
+    inputTokens: hasUsage ? inputTokens + cacheWrite + cacheRead : null,
+    ...(provider === "anthropic" ? { cacheCreationInputTokens: cacheWrite, cacheReadInputTokens: cacheRead } : {}),
     outputTokens: hasUsage ? outputTokens : null,
-    estimatedCostUsd: hasUsage && rates ? Number(((inputTokens * rates.input + outputTokens * rates.output) / 1_000_000).toFixed(8)) : null,
+    estimatedCostUsd: hasUsage && rates ? Number((((inputTokens + 1.25 * cacheWrite + 0.1 * cacheRead) * rates.input + outputTokens * rates.output) / 1_000_000).toFixed(8)) : null,
     succeeded: true,
   };
 }
@@ -73,7 +80,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     });
   } else if (provider === "anthropic") {
     if (!config.anthropicApiKey) throw new Error("Anthropic 金鑰未設定");
-    response = await fetch("https://api.anthropic.com/v1/messages", {
+    response = await anthropicFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": config.anthropicApiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({ model, max_tokens: outputLimit, messages: [{ role: "user", content: prompt }] }),

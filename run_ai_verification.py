@@ -1,3 +1,4 @@
+from src.anthropic_cache import cached_payload, log_usage
 import os
 import sys
 import json
@@ -66,7 +67,7 @@ def call_anthropic_api(api_key, model):
     }
     req = urllib.request.Request(
         url,
-        data=json.dumps(payload).encode('utf-8'),
+        data=json.dumps(cached_payload(payload)).encode('utf-8'),
         headers={
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
@@ -75,6 +76,7 @@ def call_anthropic_api(api_key, model):
     )
     with urllib.request.urlopen(req, timeout=15) as response:
         res = json.loads(response.read().decode('utf-8'))
+        log_usage(res, "api_verification")
         usage = res.get("usage", {})
         prompt = usage.get("input_tokens", 0)
         completion = usage.get("output_tokens", 0)
