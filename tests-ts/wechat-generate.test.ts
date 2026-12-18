@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { completeJson, JsonCompletionError } from "../src/lib/social-image-server";
-import { ARTICLE_JSON_SCHEMA, buildGenerateUser, parseGenerated, publicModelError, SYSTEM } from "../src/app/api/wechat/generate/route";
+import { ARTICLE_JSON_SCHEMA, buildGenerateUser, mergeSupplement, parseGenerated, publicModelError, SYSTEM } from "../src/app/api/wechat/generate/route";
 import { WECHAT_REVIEW_TIMEOUTS } from "../src/lib/wechat-review";
+import type { WechatBlock } from "../src/lib/wechat-render";
 
 const originalFetch = globalThis.fetch;
 const originalKeys = { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, gemini: process.env.GEMINI_API_KEY };
@@ -93,10 +94,17 @@ void (async () => {
   assert.ok(!routeSource.includes("completeText"), "generate 不應退回 completeText");
   assert.ok(routeSource.includes('console.error("[wechat/generate]"'), "generate 失敗要寫入可查的 Render log");
   assert.ok(routeSource.includes("审稿失败："), "審稿失敗原因要顯示在文章錯誤欄");
+  assert.ok(routeSource.includes("review_error"), "審稿失敗原因要寫入 review_error");
   assert.ok(!routeSource.includes("模型没有回传可读取的 JSON"), "不可再把所有錯誤混成舊訊息");
   assert.match(SYSTEM, /能量/, "SYSTEM 應明確告訴模型避開能量紅線");
   assert.match(SYSTEM, /卡住/, "SYSTEM 應明確告訴模型避開卡字紅線");
   assert.match(SYSTEM, /正文 1800 到 2300 字（不含标题与图片描述，写不满 1800 字视为未完成）/);
+  assert.match(SYSTEM, /正文少于 1800 字视为未完成，请继续写满/);
+  const supplementBase: WechatBlock[] = [{ type: "p", text: "原有段落" }, { type: "image", url: "", alt: "图一", prompt: "one" }, { type: "h2", text: "标题" }, { type: "image", url: "", alt: "图二", prompt: "two" }];
+  const supplementBlocks: WechatBlock[] = [{ type: "p", text: "新增段落一" }, { type: "p", text: "新增段落二" }];
+  const supplemented = mergeSupplement({ ...validArticle, blocks: supplementBase }, { ...validArticle, blocks: supplementBlocks });
+  assert.equal(supplemented.blocks[0].type === "image" ? "" : supplemented.blocks[0].text, "原有段落", "补写不可覆盖原有段落");
+  assert.ok(supplemented.blocks.some((block) => block.type === "p" && block.text === "新增段落一"));
   const briefUser = buildGenerateUser("原题", { title: "固定标题", readerQuestion: "读者问题", physics: "共振现象", psychology: "心理落点", unitTitle: "单元", unitQuestion: "单元问题" }, "看不见的规则", 7);
   for (const text of ["固定标题", "读者问题", "共振现象", "心理落点", "单元问题"]) assert.ok(briefUser.includes(text));
   const noUnitUser = buildGenerateUser("原题", { title: "固定标题", readerQuestion: "读者问题", physics: "共振现象", psychology: "心理落点", unitTitle: "", unitQuestion: "" }, "看不见的规则", 1);

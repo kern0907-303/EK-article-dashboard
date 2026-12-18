@@ -39,10 +39,12 @@ export interface WechatArticle {
   original_body: WechatBlock[] | null;
   review_changes: Array<{ original: string; revised: string; reason: string }>;
   review_status: "成功" | "失敗" | "無效" | null;
+  review_error: string | null;
 }
 
 const tableMissing = "和频共振文章表尚未建立，请先执行 docs/sql/2026-12-16_wechat_articles.sql。";
 export const briefColumnsMissing = "请先执行 2026-12-18_wechat_articles_brief.sql";
+export const reviewColumnsMissing = "请先执行 2026-12-18_wechat_review_error.sql";
 const sendLocks = new Set<string>();
 
 function cleanBody(value: unknown): WechatBlock[] {
@@ -82,6 +84,7 @@ function normalizeRow(row: Record<string, unknown>): WechatArticle {
     original_body: Array.isArray(row.original_body) ? cleanBody(row.original_body) : null,
     review_changes: Array.isArray(row.review_changes) ? row.review_changes.filter((item): item is { original: string; revised: string; reason: string } => Boolean(item && typeof item === "object" && typeof (item as Record<string, unknown>).original === "string" && typeof (item as Record<string, unknown>).revised === "string" && typeof (item as Record<string, unknown>).reason === "string")) : [],
     review_status: row.review_status === "成功" || row.review_status === "失敗" || row.review_status === "無效" ? row.review_status : null,
+    review_error: typeof row.review_error === "string" ? row.review_error : null,
   };
 }
 
@@ -95,7 +98,7 @@ async function db<T>(query: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     if (response.status === 404 || /relation .*wechat_articles|does not exist/i.test(detail)) {
-      throw new Error(/brief|series|original_body|review_changes|review_status/i.test(detail) ? briefColumnsMissing : tableMissing);
+      throw new Error(/review_error/i.test(detail) ? reviewColumnsMissing : /brief|series|original_body|review_changes|review_status/i.test(detail) ? briefColumnsMissing : tableMissing);
     }
     throw new Error(`和频共振文章资料操作失败（${response.status}）`);
   }
@@ -148,7 +151,7 @@ export interface ParsedSeriesRow {
 
 export async function updateWechatArticle(id: string, patch: Record<string, unknown>): Promise<WechatArticle | null> {
   const safe: Record<string, unknown> = {};
-  for (const key of ["topic", "title", "digest", "body", "cover_url", "cover_prompt", "planned_at", "guard_result", "last_error", "status", "draft_media_id", "draft_sent_at", "push_started_at", "brief", "series", "series_no", "original_body", "review_changes", "review_status"]) {
+  for (const key of ["topic", "title", "digest", "body", "cover_url", "cover_prompt", "planned_at", "guard_result", "last_error", "status", "draft_media_id", "draft_sent_at", "push_started_at", "brief", "series", "series_no", "original_body", "review_changes", "review_status", "review_error"]) {
     if (key in patch) safe[key] = patch[key];
   }
   safe.updated_at = new Date().toISOString();

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkWechatGuard } from "@/lib/wechat-guard";
+import { applyWechatGuardOverride, checkWechatGuard } from "@/lib/wechat-guard";
 import { renderWechatHtml } from "@/lib/wechat-render";
 import { publicImagePrefix } from "@/lib/social-image-server";
 import { WechatApiError, sendWechatDraft } from "@/lib/wechat-client";
@@ -7,11 +7,18 @@ import { claimWechatArticle, downloadOwnedImage, getWechatArticle, markStaleSend
 
 export const maxDuration = 300;
 
+function evaluateGuard(article: { title: string; digest: string; body: import("@/lib/wechat-render").WechatBlock[]; cover_url: string | null }, html: string, prefix: string, allowRedLines: boolean, overrideAt: string) {
+  const guard = checkWechatGuard({ title: article.title, digest: article.digest, body: article.body, coverUrl: article.cover_url }, html, { publicImagePrefix: prefix });
+  return applyWechatGuardOverride(guard, allowRedLines, overrideAt);
+}
+
 export async function POST(req: NextRequest) {
   let id = "";
   try {
     const body = await req.json().catch(() => ({}));
     id = typeof body.id === "string" ? body.id : "";
+    const allowRedLines = body.allowRedLines === true;
+    const overrideAt = new Date().toISOString();
     if (!id) return NextResponse.json({ success: false, error: "缺少文章 ID" }, { status: 400 });
     let article = await getWechatArticle(id);
     if (!article) return NextResponse.json({ success: false, error: "找不到这篇文章" }, { status: 404 });
@@ -20,7 +27,7 @@ export async function POST(req: NextRequest) {
     const prefix = publicImagePrefix();
     if (!prefix) return NextResponse.json({ success: false, error: "后台未设置 Supabase 图片储存桶" }, { status: 503 });
     const html = renderWechatHtml(article.body);
-    const guard = checkWechatGuard({ title: article.title, digest: article.digest, body: article.body, coverUrl: article.cover_url }, html, { publicImagePrefix: prefix });
+    const guard = evaluateGuard(article, html, prefix, allowRedLines, overrideAt);
     if (!guard.passed) {
       await updateWechatArticle(id, { guard_result: guard, last_error: "文章未通过红线或格式检查" });
       return NextResponse.json({ success: false, error: "文章未通过检查，请先修正标红项目", guard }, { status: 422 });
@@ -29,7 +36,7 @@ export async function POST(req: NextRequest) {
     if (!claimed) return NextResponse.json({ success: false, error: "正在送出，请不要重复按" }, { status: 409 });
     try {
       const claimedHtml = renderWechatHtml(claimed.body);
-      const claimedGuard = checkWechatGuard({ title: claimed.title, digest: claimed.digest, body: claimed.body, coverUrl: claimed.cover_url }, claimedHtml, { publicImagePrefix: prefix });
+      const claimedGuard = evaluateGuard(claimed, claimedHtml, prefix, allowRedLines, overrideAt);
       if (!claimedGuard.passed) {
         await updateWechatArticle(id, { status: "draft", guard_result: claimedGuard, last_error: "文章未通过红线或格式检查" });
         return NextResponse.json({ success: false, error: "文章未通过检查，请先修正标红项目", guard: claimedGuard }, { status: 422 });

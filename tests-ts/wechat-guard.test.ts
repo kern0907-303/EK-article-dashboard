@@ -23,6 +23,13 @@ assert.equal(blocked("最近第一次听见共振频率这个词。").passed, tr
 assert.equal(blocked("不是玄学，能治疗焦虑。").passed, false, "跨分句的否定不能放行后面的医疗词");
 assert.equal(blocked("NASA 的任务资料与本文无关。").passed, true, "NASA 不应命中 NAS");
 assert.equal(blocked("你之所以卡住，是因为一直用旧规则判断。 ").passed, false, "描述读者卡住必须挡下");
+assert.equal(blocked("但那不是唯一的版本。").passed, true, "否定句中的唯一应豁免");
+const uniqueBlocked = blocked("唯一的方法就是这样。");
+assert.equal(uniqueBlocked.passed, false, "没有否定的唯一仍要挡下");
+assert.equal(uniqueBlocked.blockers.find((hit) => hit.word === "唯一")?.sentence, "唯一的方法就是这样。", "命中要保留完整原句");
+assert.equal(blocked("但这不是保证结果。").passed, true, "否定句中的保证应豁免");
+const indexed = blocked("这一段有能量红线。");
+assert.equal(indexed.blockers.find((hit) => hit.field === "body")?.blockIndex, 0, "正文红线要带区块位置");
 assert.equal(checkWechatGuard({ ...base, title: "" }, okHtml, { publicImagePrefix: PREFIX }).passed, false);
 assert.equal(checkWechatGuard({ ...base, title: "字".repeat(33) }, okHtml, { publicImagePrefix: PREFIX }).passed, false);
 assert.equal(checkWechatGuard({ ...base, coverUrl: "https://evil.example/cover.jpg" }, okHtml, { publicImagePrefix: PREFIX }).passed, false);

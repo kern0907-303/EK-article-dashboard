@@ -29,5 +29,10 @@ const complete = async (...args: unknown[]) => { const [, user, , maxTokens, tim
   const protectedResult = await reviewWechatBlocks({ title: "标题", digest: "摘要", body: protectedBody }, async () => ({ blocks: [{ type: "p", text: "资料被删掉。" }], changes: [] }));
   assert.equal(protectedResult.review_status, "失敗");
   assert.deepEqual(protectedResult.body, protectedBody);
+  const shortOriginal: WechatBlock[] = [{ type: "p", text: "原文".repeat(714) }];
+  const shortPass = await reviewWechatBlocks({ title: "标题", digest: "摘要", body: shortOriginal }, async () => ({ blocks: [{ type: "p", text: "改稿".repeat(700) }], changes: [] }));
+  assert.equal(shortPass.review_status, "成功", "原文 1428 字時，審後 1400 字應通過");
+  const shortFail = await reviewWechatBlocks({ title: "标题", digest: "摘要", body: shortOriginal }, async () => ({ blocks: [{ type: "p", text: "改稿".repeat(650) }], changes: [] }));
+  assert.equal(shortFail.review_status, "失敗", "原文 1428 字時，審後 1300 字應失敗");
   console.log("wechat-review 測試通過");
 })().catch((error) => { throw error; });
