@@ -46,8 +46,9 @@ export function validateWechatSeriesRows(rows: unknown): ParsedWechatSeriesRow[]
   return rows.map((item, index) => {
     if (!item || typeof item !== "object") throw new Error(`第 ${index + 1} 篇资料格式无效`);
     const row = item as Record<string, unknown>;
-    const fields = ["series", "title", "readerQuestion", "physics", "psychology", "unitTitle", "unitQuestion"] as const;
+    const fields = ["series", "title", "readerQuestion", "physics", "psychology"] as const;
     if (fields.some((field) => typeof row[field] !== "string" || !String(row[field]).trim())) throw new Error(`第 ${index + 1} 篇四栏资料不完整`);
+    for (const field of ["unitTitle", "unitQuestion"] as const) if (typeof row[field] !== "string") throw new Error(`第 ${index + 1} 篇单元资料格式无效`);
     const seriesNo = Number(row.series_no);
     if (!Number.isInteger(seriesNo) || seriesNo < 1) throw new Error(`第 ${index + 1} 篇编号无效`);
     if ([...String(row.title)].length > 32) throw new Error(`第 ${index + 1} 篇标题超过 32 字`);

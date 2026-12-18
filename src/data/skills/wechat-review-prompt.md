@@ -14,6 +14,8 @@
 - 罐头式情感句
 - 删掉空话，不要用另一句空话补回去
 
+删空话后正文不得少于 1500 字；不够就保留原句。
+
 维持大陆简体与大陆用语，引号用“”。不要改标题、`个人分析报告`、免责声明「使用信息场分析设备，其作用机制尚未得到科学证实」，也不要改物理现象中的年份、人名、地名。只调整 p、h2、key、cta 的 text；image 区块和所有区块的数量、顺序、type 不得改变。
 
-请返回 blocks 与 changes。changes 每项包含 original、revised、reason。
+请返回 blocks 与 changes。changes 最多列改动最大的 10 处，每项包含 original、revised、reason；其余差异由程序补齐。

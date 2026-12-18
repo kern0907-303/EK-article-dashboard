@@ -29,4 +29,6 @@ assert.equal(rows[4].unitQuestion, "為什麼我會這樣");
 assert.equal(rows[8].unitQuestion, "那我該怎麼辦");
 assert.equal(validateWechatSeriesRows(rows).length, 12);
 assert.equal(parseWechatSeriesText("第一单元：测试（回答「问题」）\n1\t正式标题\t读者问题\t物理\t心理", "系列")[0].unitQuestion, "问题");
+const noUnit = parseWechatSeriesText("1\t没有单元的标题\t读者问题\t物理\t心理", "系列");
+assert.equal(validateWechatSeriesRows(noUnit)[0].unitQuestion, "");
 console.log("wechat-series 測試通過");

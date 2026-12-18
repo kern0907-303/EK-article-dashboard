@@ -11,7 +11,7 @@ export const maxDuration = 360;
 const PROMPT_RED_LINES = RED_LINES.filter((word) => !["—", "─", "–"].includes(word));
 
 export const SYSTEM = `你是和频共振服务号的中文编辑。只输出合法 JSON，不要 Markdown 代码围栏。
-使用简体中文和大陆自然口语，正文 1500 到 2200 字（不含标题与图片描述，写不满 1500 字视为未完成），标题最多 32 字，摘要最多 120 字。
+使用简体中文和大陆自然口语，正文 1800 到 2300 字（不含标题与图片描述，写不满 1800 字视为未完成），标题最多 32 字，摘要最多 120 字。
 从一个真实存在的物理现象切入（例如共振、阻尼、惯性、拍频），先讲清楚它，再用心理学角度分析日常处境；物理只作比喻。
 一篇只讲一个论点；段落 1 到 3 句；h2 共 3 到 4 个，key 共 1 到 3 个，image 2 到 3 个并各附英文图片描述，cta 最多一个。
 不说物理学证明了心理或报告结论，不宣称频率能改变身体或情绪，不编造研究、数据、书名、客户见证；不确定就不写。
@@ -114,7 +114,8 @@ ARTICLE_JSON_SCHEMA.validate = (value) => { parseGenerated(value); };
 
 export function buildGenerateUser(topic: string, brief?: WechatBrief | null, series?: string | null, seriesNo?: number | null): string {
   if (!brief) return `题目：${topic}\n请直接输出符合结构的 JSON。`;
-  return `系列：${series || ""}，第 ${seriesNo || ""} 篇；本单元要回答：${brief.unitQuestion}
+  const unitLine = brief.unitQuestion ? `本单元要回答：${brief.unitQuestion}` : "";
+  return `系列：${series || ""}，第 ${seriesNo || ""} 篇${unitLine ? `；${unitLine}` : ""}
 标题（固定，不要改）：${brief.title}
 读者心里的问题：${brief.readerQuestion}
 切入的物理现象：${brief.physics}（只讲这个现象，讲清楚它真实的样子；年份、人名、地点只写有把握的）
@@ -162,7 +163,9 @@ export async function POST(req: NextRequest) {
     const updated = await updateWechatArticle(id, {
       topic, title: fixedTitle, digest: generated.digest, body: reviewed.body, original_body: reviewed.original_body,
       review_changes: reviewed.review_changes, review_status: reviewed.review_status,
-      cover_prompt: generated.coverPrompt, cover_url: null, status: "draft", last_error: null, guard_result: null,
+      cover_prompt: generated.coverPrompt, cover_url: null, status: "draft",
+      last_error: reviewed.review_status === "失敗" ? `审稿失败：${reviewed.failure_reason || "未知原因，已保留原文"}` : null,
+      guard_result: null,
     });
     return NextResponse.json({ success: true, article: updated });
   } catch (error) {
