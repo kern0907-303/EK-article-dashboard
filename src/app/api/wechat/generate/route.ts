@@ -3,8 +3,10 @@ import { completeJson, JsonCompletionError, type JsonCompletionSchema } from "@/
 import { getWechatArticle, updateWechatArticle } from "@/lib/wechat-server";
 import type { WechatBlock } from "@/lib/wechat-render";
 import { RED_LINES } from "@/lib/wechat-guard";
+import { reviewWechatBlocks } from "@/lib/wechat-review";
+import type { WechatArticle, WechatBrief } from "@/lib/wechat-server";
 
-export const maxDuration = 300;
+export const maxDuration = 360;
 
 const PROMPT_RED_LINES = RED_LINES.filter((word) => !["—", "─", "–"].includes(word));
 
@@ -110,8 +112,19 @@ export function parseGenerated(raw: string | unknown): GeneratedArticle {
 
 ARTICLE_JSON_SCHEMA.validate = (value) => { parseGenerated(value); };
 
-async function generate(topic: string): Promise<GeneratedArticle> {
-  const user = `题目：${topic}\n请直接输出符合结构的 JSON。`;
+export function buildGenerateUser(topic: string, brief?: WechatBrief | null, series?: string | null, seriesNo?: number | null): string {
+  if (!brief) return `题目：${topic}\n请直接输出符合结构的 JSON。`;
+  return `系列：${series || ""}，第 ${seriesNo || ""} 篇；本单元要回答：${brief.unitQuestion}
+标题（固定，不要改）：${brief.title}
+读者心里的问题：${brief.readerQuestion}
+切入的物理现象：${brief.physics}（只讲这个现象，讲清楚它真实的样子；年份、人名、地点只写有把握的）
+心理学落点：${brief.psychology}
+文章要回答读者心里的问题，物理现象只作比喻。
+请直接输出符合结构的 JSON。`;
+}
+
+async function generate(article: Pick<WechatArticle, "topic" | "brief" | "series" | "series_no">): Promise<GeneratedArticle> {
+  const user = buildGenerateUser(article.topic, article.brief, article.series, article.series_no);
   // 三家各一次；Anthropic 給足生成時間，總模型等待時間仍限制在 240 秒內。
   return parseGenerated(await completeJson(SYSTEM, user, ARTICLE_JSON_SCHEMA, 8000, { anthropic: 130_000, openai: 50_000, gemini: 50_000, total: 240_000 }));
 }
@@ -138,12 +151,19 @@ export async function POST(req: NextRequest) {
     if (article.status === "unknown") return NextResponse.json({ success: false, error: "结果不明，请先确认草稿箱，不会自动重送" }, { status: 409 });
     let generated: GeneratedArticle;
     try {
-      generated = await generate(topic);
+      generated = await generate({ topic, brief: article.brief, series: article.series, series_no: article.series_no });
     } catch (error) {
       console.error("[wechat/generate]", modelErrorLog(error));
       return NextResponse.json({ success: false, error: `文章生成失败：${publicModelError(error)}，已保留原内容` }, { status: 502 });
     }
-    const updated = await updateWechatArticle(id, { topic, title: generated.title, digest: generated.digest, body: generated.blocks, cover_prompt: generated.coverPrompt, cover_url: null, status: "draft", last_error: null, guard_result: null });
+    const fixedTitle = article.brief?.title || generated.title;
+    const reviewed = await reviewWechatBlocks({ title: fixedTitle, digest: generated.digest, body: generated.blocks });
+    if (reviewed.review_status === "失敗") console.error("[wechat/generate] 微信文章审稿失败", { reason: reviewed.failure_reason || "未知原因" });
+    const updated = await updateWechatArticle(id, {
+      topic, title: fixedTitle, digest: generated.digest, body: reviewed.body, original_body: reviewed.original_body,
+      review_changes: reviewed.review_changes, review_status: reviewed.review_status,
+      cover_prompt: generated.coverPrompt, cover_url: null, status: "draft", last_error: null, guard_result: null,
+    });
     return NextResponse.json({ success: true, article: updated });
   } catch (error) {
     console.error("[wechat/generate]", { error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300) });

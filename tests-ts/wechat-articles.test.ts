@@ -14,4 +14,7 @@ const saveAsNew = buildWechatArticlePatch({ status: "draft", draft_media_id: nul
 assert.equal(saveAsNew.ok, true);
 if (saveAsNew.ok) assert.equal(saveAsNew.patch.draft_media_id, null);
 
+const brief = buildWechatArticlePatch({ brief: { title: "系列标题", readerQuestion: "问题", physics: "现象", psychology: "落点", unitTitle: "单元", unitQuestion: "单元问题" } }, current);
+assert.equal(brief.ok, true, "四栏资料可保存");
+
 console.log("wechat-articles 測試通過");

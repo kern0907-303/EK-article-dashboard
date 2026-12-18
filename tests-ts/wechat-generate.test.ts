@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { completeJson, JsonCompletionError } from "../src/lib/social-image-server";
-import { ARTICLE_JSON_SCHEMA, parseGenerated, publicModelError, SYSTEM } from "../src/app/api/wechat/generate/route";
+import { ARTICLE_JSON_SCHEMA, buildGenerateUser, parseGenerated, publicModelError, SYSTEM } from "../src/app/api/wechat/generate/route";
 
 const originalFetch = globalThis.fetch;
 const originalKeys = { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, gemini: process.env.GEMINI_API_KEY };
@@ -95,6 +95,8 @@ void (async () => {
   assert.match(SYSTEM, /能量/, "SYSTEM 應明確告訴模型避開能量紅線");
   assert.match(SYSTEM, /卡住/, "SYSTEM 應明確告訴模型避開卡字紅線");
   assert.match(SYSTEM, /正文 1500 到 2200 字（不含标题与图片描述，写不满 1500 字视为未完成）/);
+  const briefUser = buildGenerateUser("原题", { title: "固定标题", readerQuestion: "读者问题", physics: "共振现象", psychology: "心理落点", unitTitle: "单元", unitQuestion: "单元问题" }, "看不见的规则", 7);
+  for (const text of ["固定标题", "读者问题", "共振现象", "心理落点", "单元问题"]) assert.ok(briefUser.includes(text));
 
   globalThis.fetch = originalFetch;
   if (originalKeys.anthropic === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = originalKeys.anthropic;
