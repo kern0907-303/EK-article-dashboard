@@ -59,6 +59,7 @@ assert.equal(failed.final, i8Text);
 
 const prompt = readFileSync("src/data/skills/article-review-prompt.md", "utf8");
 assert.ok(prompt.includes('"needs_confirm"'));
+assert.ok(prompt.includes("不准用「卡」形容讀者的狀態"));
 const migration = readFileSync("docs/sql/2026-12-18_article_review.sql", "utf8");
 for (const field of ["original_text", "review_changes", "review_needs_confirm", "review_status"]) assert.ok(migration.includes(field), `${field} 要由 migration 新增`);
 const auto = readFileSync("src/lib/auto-generate.ts", "utf8");
