@@ -24,7 +24,7 @@ export interface WechatGuardOptions {
   publicImagePrefix: string;
 }
 
-const RED_LINES = [
+export const RED_LINES = [
   "算命", "运势", "占卜", "风水", "脉轮", "灵魂", "能量", "量子", "疗愈", "觉醒", "玄学", "命理", "开运", "改命",
   "卡住", "卡点", "卡关",
   "诊断", "治疗", "疗效", "治愈", "根治", "调理", "止痛", "改善睡眠", "抑郁症", "焦虑症", "心理咨询",

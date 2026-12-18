@@ -255,6 +255,14 @@ export type JsonCompletionFailure = {
   rawPreview?: string;
 };
 
+export type JsonCompletionTimeouts = {
+  anthropic?: number;
+  openai?: number;
+  gemini?: number;
+  /** 所有供應商合計的硬上限。 */
+  total?: number;
+};
+
 export class JsonCompletionError extends Error {
   readonly failures: JsonCompletionFailure[];
   readonly kind: "call" | "format";
@@ -359,10 +367,18 @@ export async function completeJson(
   user: string,
   schema: JsonCompletionSchema,
   maxTokens = 900,
-  timeoutMs = 60_000,
+  timeoutMs: number | JsonCompletionTimeouts = 60_000,
 ): Promise<unknown> {
   const failures: JsonCompletionFailure[] = [];
   const serializableSchema = apiSchema(schema);
+  const timeoutConfig: Required<JsonCompletionTimeouts> = typeof timeoutMs === "number"
+    ? { anthropic: timeoutMs, openai: timeoutMs, gemini: timeoutMs, total: timeoutMs * 3 }
+    : { anthropic: timeoutMs.anthropic ?? 60_000, openai: timeoutMs.openai ?? 60_000, gemini: timeoutMs.gemini ?? 60_000, total: timeoutMs.total ?? 240_000 };
+  const startedAt = Date.now();
+  const providerTimeout = (provider: JsonCompletionFailure["provider"]): number => {
+    const remaining = timeoutConfig.total - (Date.now() - startedAt);
+    return Math.max(1, Math.min(timeoutConfig[provider], remaining));
+  };
 
   const accept = (provider: JsonCompletionFailure["provider"], value: unknown): unknown => {
     try {
@@ -390,7 +406,7 @@ export async function completeJson(
           tools: [{ name: "write_article", description: "輸出一篇和頻共振服務號文章", input_schema: serializableSchema }],
           tool_choice: { type: "tool", name: "write_article" },
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(providerTimeout("anthropic")),
       });
       if (!res.ok) failures.push({ provider: "anthropic", reason: `HTTP ${res.status}：${diagnosticBody(await res.text())}` });
       else {
@@ -424,7 +440,7 @@ export async function completeJson(
           max_completion_tokens: maxTokens,
           response_format: { type: "json_schema", json_schema: { name: "write_article", schema: serializableSchema, strict: true } },
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(providerTimeout("openai")),
       });
       if (!res.ok) failures.push({ provider: "openai", reason: `HTTP ${res.status}：${diagnosticBody(await res.text())}` });
       else {
@@ -456,7 +472,7 @@ export async function completeJson(
           contents: [{ role: "user", parts: [{ text: user }] }],
           generationConfig: { maxOutputTokens: maxTokens, responseMimeType: "application/json", responseSchema: geminiSchema(serializableSchema) },
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(providerTimeout("gemini")),
       });
       if (!res.ok) failures.push({ provider: "gemini", reason: `HTTP ${res.status}：${diagnosticBody(await res.text())}` });
       else {

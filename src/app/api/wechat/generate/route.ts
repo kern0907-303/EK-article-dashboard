@@ -2,17 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { completeJson, JsonCompletionError, type JsonCompletionSchema } from "@/lib/social-image-server";
 import { getWechatArticle, updateWechatArticle } from "@/lib/wechat-server";
 import type { WechatBlock } from "@/lib/wechat-render";
+import { RED_LINES } from "@/lib/wechat-guard";
 
 export const maxDuration = 300;
 
+const PROMPT_RED_LINES = RED_LINES.filter((word) => !["—", "─", "–"].includes(word));
+
 export const SYSTEM = `你是和频共振服务号的中文编辑。只输出合法 JSON，不要 Markdown 代码围栏。
-使用简体中文和大陆自然口语，正文 1500 到 2200 字，标题最多 32 字，摘要最多 120 字。
+使用简体中文和大陆自然口语，正文 1500 到 2200 字（不含标题与图片描述，写不满 1500 字视为未完成），标题最多 32 字，摘要最多 120 字。
 从一个真实存在的物理现象切入（例如共振、阻尼、惯性、拍频），先讲清楚它，再用心理学角度分析日常处境；物理只作比喻。
 一篇只讲一个论点；段落 1 到 3 句；h2 共 3 到 4 个，key 共 1 到 3 个，image 2 到 3 个并各附英文图片描述，cta 最多一个。
 不说物理学证明了心理或报告结论，不宣称频率能改变身体或情绪，不编造研究、数据、书名、客户见证；不确定就不写。
 不写价格，不预告下一篇，不用破折号，不留待补标记，不加故事为示意声明。不要用卡住、卡点、卡关描述读者的处境，核心说法是内在规则的对齐；少用撑、扛，改写成生活画面。
 唯一商品名称是个人分析报告，只有题目需要时才提，并保留：使用信息场分析设备，其作用机制尚未得到科学证实。
-输出对象必须有 title、digest、blocks、coverPrompt。blocks 只能是 {type:"p"|"h2"|"key"|"image"|"cta",text}，图片额外有 url、alt、prompt。`;
+输出对象必须有 title、digest、blocks、coverPrompt。blocks 只能是 {type:"p"|"h2"|"key"|"image"|"cta",text}，图片额外有 url、alt、prompt。
+以下词一律不要出现：${PROMPT_RED_LINES.join("、")}。`;
 
 type GeneratedArticle = { title: string; digest: string; blocks: WechatBlock[]; coverPrompt: string };
 
@@ -108,8 +112,8 @@ ARTICLE_JSON_SCHEMA.validate = (value) => { parseGenerated(value); };
 
 async function generate(topic: string): Promise<GeneratedArticle> {
   const user = `题目：${topic}\n请直接输出符合结构的 JSON。`;
-  // 三家各一次，70 秒上限，總模型等待時間不超過 210 秒。
-  return parseGenerated(await completeJson(SYSTEM, user, ARTICLE_JSON_SCHEMA, 8000, 70_000));
+  // 三家各一次；Anthropic 給足生成時間，總模型等待時間仍限制在 240 秒內。
+  return parseGenerated(await completeJson(SYSTEM, user, ARTICLE_JSON_SCHEMA, 8000, { anthropic: 130_000, openai: 50_000, gemini: 50_000, total: 240_000 }));
 }
 
 export function publicModelError(error: unknown): string {

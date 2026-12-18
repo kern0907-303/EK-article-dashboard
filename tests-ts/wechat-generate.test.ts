@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { completeJson, JsonCompletionError } from "../src/lib/social-image-server";
-import { ARTICLE_JSON_SCHEMA, parseGenerated, publicModelError } from "../src/app/api/wechat/generate/route";
+import { ARTICLE_JSON_SCHEMA, parseGenerated, publicModelError, SYSTEM } from "../src/app/api/wechat/generate/route";
 
 const originalFetch = globalThis.fetch;
 const originalKeys = { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, gemini: process.env.GEMINI_API_KEY };
@@ -92,6 +92,9 @@ void (async () => {
   assert.ok(!routeSource.includes("completeText"), "generate 不應退回 completeText");
   assert.ok(routeSource.includes('console.error("[wechat/generate]"'), "generate 失敗要寫入可查的 Render log");
   assert.ok(!routeSource.includes("模型没有回传可读取的 JSON"), "不可再把所有錯誤混成舊訊息");
+  assert.match(SYSTEM, /能量/, "SYSTEM 應明確告訴模型避開能量紅線");
+  assert.match(SYSTEM, /卡住/, "SYSTEM 應明確告訴模型避開卡字紅線");
+  assert.match(SYSTEM, /正文 1500 到 2200 字（不含标题与图片描述，写不满 1500 字视为未完成）/);
 
   globalThis.fetch = originalFetch;
   if (originalKeys.anthropic === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = originalKeys.anthropic;
