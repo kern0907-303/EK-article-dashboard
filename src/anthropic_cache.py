@@ -3,7 +3,8 @@ import json
 
 def cached_payload(payload):
     payload = dict(payload)
-    payload["cache_control"] = {"type": "ephemeral"}
+    if not payload.get("system"):
+        payload["cache_control"] = {"type": "ephemeral"}
     return payload
 
 def log_usage(payload, operation):
