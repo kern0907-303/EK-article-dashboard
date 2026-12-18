@@ -255,7 +255,7 @@ export default function WechatWorkspace() {
                 <Button size="sm" loading={copyBusy === "title"} onClick={() => void copyText("title")}>复制标题</Button>
                 <Button size="sm" loading={copyBusy === "digest"} onClick={() => void copyText("digest")}>复制摘要</Button>
                 <Button size="sm" variant="primary" loading={copyBusy === "body"} onClick={() => void copyText("body")}>复制正文（含格式）</Button>
-                <Button size="sm" loading={copyBusy === "images"} onClick={() => void downloadImages}>下载全部图片</Button>
+                <Button size="sm" loading={copyBusy === "images"} onClick={() => void downloadImages()}>下载全部图片</Button>
               </div>
               <p className="mt-2 text-[11px] text-slate-400">正文会同时复制富文本和纯文字；浏览器不支持时自动退回纯文字。</p>
               {copyGuardHits.length > 0 && <div className="mt-3 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-xs text-rose-200"><p className="font-bold">复制前检查发现 {copyGuardHits.length} 项红线／禁用词（仍可继续复制）</p><ul className="mt-1 list-disc space-y-1 pl-4">{copyGuardHits.map((hit, index) => <li key={`${hit.field}-${hit.word}-${index}`}>「{hit.word}」：{hit.sentence}</li>)}</ul></div>}
