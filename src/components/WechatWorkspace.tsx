@@ -6,11 +6,15 @@ import SchedulePicker from "@/components/SchedulePicker";
 import { renderWechatHtml, type WechatBlock } from "@/lib/wechat-render";
 import { buildWechatCopyHtml, buildWechatCopyText, checkWechatCopyGuard, getWechatImageDownloads } from "@/lib/wechat-copy";
 import type { WechatGuardHit } from "@/lib/wechat-guard";
+import { parseWechatSeriesText, type ParsedWechatSeriesRow } from "@/lib/wechat-series";
 
 type Article = {
   id: string; topic: string; title: string; digest: string; body: WechatBlock[]; cover_url: string | null; cover_prompt: string | null;
   planned_at: string | null; status: "draft" | "sending" | "in_draft_box" | "failed" | "unknown"; guard_result: { blockers?: Array<{ field: string; word: string; sentence: string }> } | null;
   draft_media_id: string | null; last_error: string | null; updated_at: string;
+  brief: { title: string; readerQuestion: string; physics: string; psychology: string; unitTitle: string; unitQuestion: string } | null;
+  series: string | null; series_no: number | null; original_body: WechatBlock[] | null;
+  review_changes: Array<{ original: string; revised: string; reason: string }>; review_status: "成功" | "失敗" | "無效" | null;
 };
 
 const PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
@@ -46,8 +50,19 @@ export default function WechatWorkspace() {
   const [titleVisible, setTitleVisible] = useState("");
   const [copyBusy, setCopyBusy] = useState<"title" | "digest" | "body" | "images" | "">("");
   const [copyGuardHits, setCopyGuardHits] = useState<WechatGuardHit[]>([]);
+  const [seriesImportOpen, setSeriesImportOpen] = useState(false);
+  const [seriesName, setSeriesName] = useState("");
+  const [seriesText, setSeriesText] = useState("");
+  const [seriesPreview, setSeriesPreview] = useState<ParsedWechatSeriesRow[]>([]);
+  const [seriesBusy, setSeriesBusy] = useState(false);
 
   const selected = articles.find((article) => article.id === selectedId) || null;
+  const displayArticles = useMemo(() => [...articles].sort((a, b) => {
+    if (a.series && b.series && a.series === b.series && a.series_no !== null && b.series_no !== null) return a.series_no - b.series_no;
+    if (a.series && !b.series) return -1;
+    if (!a.series && b.series) return 1;
+    return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+  }), [articles]);
   const sameMonthCount = useMemo(() => {
     if (!selected?.planned_at) return 0;
     const target = new Date(selected.planned_at);
@@ -82,6 +97,27 @@ export default function WechatWorkspace() {
     replaceArticle(result.article); setTopic(""); return result.article;
   };
 
+  const previewSeries = () => {
+    try {
+      const parsed = parseWechatSeriesText(seriesText, seriesName);
+      if (!seriesName.trim() || !parsed.length) throw new Error("请先输入系列名称，并贴上至少一篇有效资料");
+      setSeriesPreview(parsed); setNotice({ kind: "info", text: `已解析 ${parsed.length} 篇，请确认四栏内容后建立。` });
+    } catch (error) { setSeriesPreview([]); setNotice({ kind: "error", text: error instanceof Error ? error.message : "系列表解析失败" }); }
+  };
+
+  const createSeries = async () => {
+    if (!seriesPreview.length) return;
+    setSeriesBusy(true);
+    try {
+      const result = await callApi<{ created: Article[]; skipped: number }>("/api/wechat/series", { method: "POST", body: JSON.stringify({ rows: seriesPreview }) });
+      setArticles((items) => [...result.created, ...items]);
+      if (result.created[0]) setSelectedId(result.created[0].id);
+      setSeriesPreview([]); setSeriesText(""); setSeriesImportOpen(false);
+      setNotice({ kind: "ok", text: `已建立 ${result.created.length} 篇，跳过重复 ${result.skipped} 篇。` });
+    } catch (error) { setNotice({ kind: "error", text: error instanceof Error ? error.message : "建立系列文章失败" }); }
+    finally { setSeriesBusy(false); }
+  };
+
   const generate = async () => {
     setBusy("generate"); setNotice(null); setStep("文章");
     try {
@@ -111,7 +147,7 @@ export default function WechatWorkspace() {
   const persistCurrent = async (): Promise<Article | null> => {
     if (!selected) return null;
     if (!dirty) return selected;
-    const result = await callApi<{ article: Article }>("/api/wechat/articles", { method: "PATCH", body: JSON.stringify({ id: selected.id, title: selected.title, digest: selected.digest, body: selected.body, cover_prompt: selected.cover_prompt, planned_at: selected.planned_at, ...(selected.status === "in_draft_box" ? { status: "draft" } : {}) }) });
+    const result = await callApi<{ article: Article }>("/api/wechat/articles", { method: "PATCH", body: JSON.stringify({ id: selected.id, title: selected.title, digest: selected.digest, body: selected.body, brief: selected.brief, cover_prompt: selected.cover_prompt, planned_at: selected.planned_at, ...(selected.status === "in_draft_box" ? { status: "draft" } : {}) }) });
     replaceArticle(result.article); setDirty(false); return result.article;
   };
   const changeBlock = (index: number, patch: Partial<WechatBlock>) => { if (!selected) return; change({ body: selected.body.map((block, itemIndex) => itemIndex === index ? ({ ...block, ...patch } as WechatBlock) : block) }); };
@@ -154,6 +190,7 @@ export default function WechatWorkspace() {
   const previewBlocks = selected?.body.map((block) => block.type === "image" && !block.url ? { ...block, url: PLACEHOLDER } : block) || [];
   const previewHtml = renderWechatHtml(previewBlocks);
   const currentTopic = topic || selected?.topic || "";
+  const selectedBodyChars = selected?.body.filter((block) => block.type !== "image").reduce((total, block) => total + block.text.length, 0) || 0;
 
   const runCopyGuard = (): WechatGuardHit[] => {
     if (!selected) return [];
@@ -226,7 +263,9 @@ export default function WechatWorkspace() {
         <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)_410px]">
           <aside className={`${tab === "article" ? "" : "hidden lg:block"} rounded-xl border border-slate-800 bg-slate-900/50 p-3`}>
             <div className="mb-3 text-xs font-bold text-slate-400">文章列表</div>
-            <div className="space-y-2">{articles.map((article) => <button type="button" key={article.id} onClick={() => { if (dirty && !window.confirm("当前文章有未保存修改，要切换吗？")) return; setDirty(false); setSelectedId(article.id); setTopic(""); setTab("edit"); }} className={`w-full rounded-lg border p-2 text-left transition active:scale-95 ${article.id === selectedId ? "border-teal-400/60 bg-teal-500/10" : "border-slate-800 bg-slate-950/40 hover:border-slate-700"}`}><div className="truncate text-xs font-bold">{article.title || article.topic}</div><div className="mt-1 text-[10px] text-slate-500">{statusText[article.status]}</div></button>)}</div>
+            <div className="space-y-2">{displayArticles.map((article) => <button type="button" key={article.id} onClick={() => { if (dirty && !window.confirm("当前文章有未保存修改，要切换吗？")) return; setDirty(false); setSelectedId(article.id); setTopic(""); setTab("edit"); }} className={`w-full rounded-lg border p-2 text-left transition active:scale-95 ${article.id === selectedId ? "border-teal-400/60 bg-teal-500/10" : "border-slate-800 bg-slate-950/40 hover:border-slate-700"}`}><div className="truncate text-xs font-bold">{article.series_no !== null ? `#${article.series_no} ` : ""}{article.title || article.topic}</div><div className="mt-1 text-[10px] text-slate-500">{article.series ? `${article.series} · ` : ""}{statusText[article.status]}</div></button>)}</div>
+            <Button className="mt-3 w-full" variant="secondary" onClick={() => setSeriesImportOpen((value) => !value)}>匯入系列表</Button>
+            {seriesImportOpen && <div className="mt-3 rounded-lg border border-slate-700 bg-slate-950 p-2"><label className="block text-[11px] text-slate-400">系列名称<input value={seriesName} onChange={(event) => setSeriesName(event.target.value)} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" placeholder="看不见的规则" /></label><textarea value={seriesText} onChange={(event) => setSeriesText(event.target.value)} rows={8} className="mt-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" placeholder="贴上含 Tab 的系列表" /><Button size="sm" className="mt-2 w-full" onClick={previewSeries}>预览</Button>{seriesPreview.length > 0 && <><div className="mt-2 max-h-48 space-y-1 overflow-auto text-[10px] text-slate-300">{seriesPreview.map((row) => <div key={row.series_no} className="rounded border border-slate-800 p-1">#{row.series_no} {row.title}<br />{row.unitTitle} · {row.readerQuestion}</div>)}</div><Button size="sm" variant="primary" loading={seriesBusy} className="mt-2 w-full" onClick={() => void createSeries()}>建立 {seriesPreview.length} 篇</Button></>}</div>}
             <label className="mt-4 block text-xs text-slate-400">新题目<input value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="输入一个想讨论的题目" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white outline-none focus:border-teal-400" /></label>
             <Button className="mt-2 w-full" variant="primary" loading={busy === "generate" || busy === "image"} onClick={generate}>一键生成文章和图片</Button>
             {(busy === "generate" || busy === "image") && <p className="mt-2 text-[11px] text-teal-300">当前步骤：{step}</p>}
@@ -241,9 +280,11 @@ export default function WechatWorkspace() {
               {selected.status === "unknown" && <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200"><p>结果不明，请先到草稿箱确认，不会自动重送。</p><div className="mt-2 flex flex-wrap gap-2"><Button size="sm" variant="success" loading={busy === "unknown"} onClick={() => resolveUnknown(true)}>草稿箱里有</Button><Button size="sm" variant="danger" loading={busy === "unknown"} onClick={() => resolveUnknown(false)}>草稿箱里没有</Button></div></div>}
               {selected.guard_result?.blockers?.length ? <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200"><p className="font-bold">检查挡下的项目</p><ul className="mt-1 list-disc space-y-1 pl-4">{selected.guard_result.blockers.map((blocker, index) => <li key={`${blocker.field}-${index}`}>「{blocker.word}」：{blocker.sentence}</li>)}</ul></div> : null}
               <label className="mt-4 block text-xs text-slate-400">标题 <span className="text-slate-600">{[...selected.title].length}/32</span><input value={selected.title} maxLength={32} onChange={(event) => change({ title: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white outline-none focus:border-teal-400" /></label>
+              {selected.brief && <div className="mt-3 rounded-lg border border-teal-500/30 bg-teal-500/5 p-3"><div className="mb-2 text-xs font-bold text-teal-200">系列四栏 · {selected.series || ""} #{selected.series_no || ""}</div>{([ ["readerQuestion", "客人心里的问题"], ["physics", "物理现象"], ["psychology", "心理学落点"], ["unitTitle", "单元标题"], ["unitQuestion", "单元要回答的问题"] ] as const).map(([key, label]) => <label key={key} className="mt-2 block text-[11px] text-slate-400">{label}<textarea value={selected.brief?.[key] || ""} onChange={(event) => change({ brief: selected.brief ? { ...selected.brief, [key]: event.target.value } : null })} rows={key === "physics" || key === "psychology" ? 3 : 2} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /></label>)}</div>}
               <label className="mt-3 block text-xs text-slate-400">摘要 <span className="text-slate-600">{[...selected.digest].length}/120</span><textarea value={selected.digest} maxLength={120} onChange={(event) => change({ digest: event.target.value })} rows={2} className="mt-1 w-full resize-y rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-teal-400" /></label>
+              {selected.review_status && <details className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3"><summary className="cursor-pointer text-xs font-bold text-amber-200">去 AI 味审稿：{selected.review_status === "成功" ? `改了 ${selected.review_changes.length} 处` : "审稿失败，保留原文"}</summary>{selected.review_changes.length > 0 && <div className="mt-2 space-y-2 text-xs text-slate-300">{selected.review_changes.map((item, index) => <div key={index} className="border-t border-slate-800 pt-2"><div>原句：{item.original}</div><div>改后：{item.revised}</div><div className="text-slate-500">原因：{item.reason}</div></div>)}</div>}{selected.original_body && <Button size="sm" variant="secondary" className="mt-3" onClick={() => { change({ body: selected.original_body || selected.body, review_status: "無效" }); void save({ body: selected.original_body || selected.body, review_status: "無效" }); }}>还原原文</Button>}</details>}
               <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/60 p-3"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-400">封面</span><div className="flex gap-2"><Button size="sm" onClick={() => regenerateImage("cover")} loading={busy === "image"}>重新生成</Button><label className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-slate-700 px-2.5 text-[11px] font-bold text-slate-300">上传<input type="file" accept="image/jpeg,image/png" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("cover", undefined, file); }} /></label></div></div>{selected.cover_url ? <img src={selected.cover_url} alt="封面" className="mt-2 h-28 w-full rounded object-cover" /> : <div className="mt-2 flex h-28 items-center justify-center rounded bg-slate-900 text-xs text-slate-600">尚未生成封面</div>}</div>
-              <div className="mt-4 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-400">正文区块</span><div className="flex flex-wrap gap-1">{(["p", "h2", "key", "image", "cta"] as const).map((type) => <Button key={type} size="sm" variant="ghost" onClick={() => addBlock(type)}>+{type}</Button>)}</div></div>{selected.body.map((block, index) => <div key={`${index}-${block.type}`} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-500"><span>{block.type} · 区块 {index + 1}</span><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => moveBlock(index, -1)}>上移</Button><Button size="sm" variant="ghost" onClick={() => moveBlock(index, 1)}>下移</Button><Button size="sm" variant="danger" onClick={() => deleteBlock(index)}>删除</Button></div></div>{block.type === "image" ? <><input value={block.alt} onChange={(event) => changeBlock(index, { alt: event.target.value })} placeholder="图片说明" className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><input value={block.prompt} onChange={(event) => changeBlock(index, { prompt: event.target.value })} placeholder="英文图片描述" className="mt-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><div className="mt-2 flex gap-2"><Button size="sm" onClick={() => regenerateImage("body", index)} loading={busy === "image"}>重新生成</Button><label className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-slate-700 px-2.5 text-[11px] font-bold text-slate-300">上传<input type="file" accept="image/jpeg,image/png" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("body", index, file); }} /></label></div></> : <textarea value={block.text} onChange={(event) => changeBlock(index, { text: event.target.value })} rows={block.type === "h2" ? 2 : 4} className="w-full resize-y rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm leading-7 text-white outline-none focus:border-teal-400" />}</div>)}</div>
+              <div className="mt-4 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-400">正文区块 <span className={selectedBodyChars < 1500 ? "text-amber-300" : "text-slate-500"}>· {selectedBodyChars} 字</span></span><div className="flex flex-wrap gap-1">{(["p", "h2", "key", "image", "cta"] as const).map((type) => <Button key={type} size="sm" variant="ghost" onClick={() => addBlock(type)}>+{type}</Button>)}</div></div>{selectedBodyChars < 1500 && <p className="text-xs text-amber-300">正文少于 1500 字，建议补足后再送出。</p>}{selected.body.map((block, index) => <div key={`${index}-${block.type}`} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-500"><span>{block.type} · 区块 {index + 1}</span><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => moveBlock(index, -1)}>上移</Button><Button size="sm" variant="ghost" onClick={() => moveBlock(index, 1)}>下移</Button><Button size="sm" variant="danger" onClick={() => deleteBlock(index)}>删除</Button></div></div>{block.type === "image" ? <><input value={block.alt} onChange={(event) => changeBlock(index, { alt: event.target.value })} placeholder="图片说明" className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><input value={block.prompt} onChange={(event) => changeBlock(index, { prompt: event.target.value })} placeholder="英文图片描述" className="mt-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><div className="mt-2 flex gap-2"><Button size="sm" onClick={() => regenerateImage("body", index)} loading={busy === "image"}>重新生成</Button><label className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-slate-700 px-2.5 text-[11px] font-bold text-slate-300">上传<input type="file" accept="image/jpeg,image/png" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("body", index, file); }} /></label></div></> : <textarea value={block.text} onChange={(event) => changeBlock(index, { text: event.target.value })} rows={block.type === "h2" ? 2 : 4} className="w-full resize-y rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm leading-7 text-white outline-none focus:border-teal-400" />}</div>)}</div>
               <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/60 p-3"><div className="text-xs font-bold text-slate-400">预定时间（提醒用，要到微信后台设定）</div><SchedulePicker value={localInputValue(selected.planned_at)} onChange={(value) => change({ planned_at: value ? new Date(value).toISOString() : null })} /><div className="mt-1 text-[11px] text-slate-500">这里只保存提醒时间，不代表微信已经排程。</div>{sameMonthCount >= 4 && <div className="mt-2 text-xs text-amber-300">这个月已有 4 篇，请在微信后台安排时错开。</div>}</div>
             </>}
           </section>

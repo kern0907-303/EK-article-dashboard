@@ -6,6 +6,15 @@ import type { WechatBlock } from "@/lib/wechat-render";
 
 export type WechatArticleStatus = "draft" | "sending" | "in_draft_box" | "failed" | "unknown";
 
+export interface WechatBrief {
+  title: string;
+  readerQuestion: string;
+  physics: string;
+  psychology: string;
+  unitTitle: string;
+  unitQuestion: string;
+}
+
 export interface WechatArticle {
   id: string;
   topic: string;
@@ -24,9 +33,16 @@ export interface WechatArticle {
   archived: boolean;
   created_at: string;
   updated_at: string;
+  brief: WechatBrief | null;
+  series: string | null;
+  series_no: number | null;
+  original_body: WechatBlock[] | null;
+  review_changes: Array<{ original: string; revised: string; reason: string }>;
+  review_status: "成功" | "失敗" | "無效" | null;
 }
 
 const tableMissing = "和频共振文章表尚未建立，请先执行 docs/sql/2026-12-16_wechat_articles.sql。";
+export const briefColumnsMissing = "请先执行 2026-12-18_wechat_articles_brief.sql";
 const sendLocks = new Set<string>();
 
 function cleanBody(value: unknown): WechatBlock[] {
@@ -41,6 +57,14 @@ function cleanBody(value: unknown): WechatBlock[] {
   });
 }
 
+function cleanBrief(value: unknown): WechatBrief | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const fields = ["title", "readerQuestion", "physics", "psychology", "unitTitle", "unitQuestion"] as const;
+  if (fields.some((field) => typeof row[field] !== "string")) return null;
+  return Object.fromEntries(fields.map((field) => [field, String(row[field])])) as unknown as WechatBrief;
+}
+
 function normalizeRow(row: Record<string, unknown>): WechatArticle {
   return {
     id: String(row.id || ""), topic: String(row.topic || ""), title: String(row.title || ""), digest: String(row.digest || ""),
@@ -53,6 +77,11 @@ function normalizeRow(row: Record<string, unknown>): WechatArticle {
     push_started_at: typeof row.push_started_at === "string" ? row.push_started_at : null,
     last_error: typeof row.last_error === "string" ? row.last_error : null,
     archived: row.archived === true, created_at: String(row.created_at || ""), updated_at: String(row.updated_at || ""),
+    brief: cleanBrief(row.brief), series: typeof row.series === "string" ? row.series : null,
+    series_no: Number.isInteger(row.series_no) ? Number(row.series_no) : null,
+    original_body: Array.isArray(row.original_body) ? cleanBody(row.original_body) : null,
+    review_changes: Array.isArray(row.review_changes) ? row.review_changes.filter((item): item is { original: string; revised: string; reason: string } => Boolean(item && typeof item === "object" && typeof (item as Record<string, unknown>).original === "string" && typeof (item as Record<string, unknown>).revised === "string" && typeof (item as Record<string, unknown>).reason === "string")) : [],
+    review_status: row.review_status === "成功" || row.review_status === "失敗" || row.review_status === "無效" ? row.review_status : null,
   };
 }
 
@@ -65,7 +94,9 @@ async function db<T>(query: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
-    if (response.status === 404 || /relation .*wechat_articles|does not exist/i.test(detail)) throw new Error(tableMissing);
+    if (response.status === 404 || /relation .*wechat_articles|does not exist/i.test(detail)) {
+      throw new Error(/brief|series|original_body|review_changes|review_status/i.test(detail) ? briefColumnsMissing : tableMissing);
+    }
     throw new Error(`和频共振文章资料操作失败（${response.status}）`);
   }
   const text = await response.text();
@@ -88,9 +119,36 @@ export async function createWechatArticle(topic: string): Promise<WechatArticle>
   return normalizeRow(rows[0]);
 }
 
+export async function createWechatSeriesArticles(rows: Array<ParsedSeriesRow>): Promise<{ created: WechatArticle[]; skipped: number }> {
+  const existing = await db<Array<Record<string, unknown>>>("archived=eq.false&select=id,series,series_no&limit=1000");
+  const keys = new Set(existing.map((row) => `${String(row.series || "")}#${String(row.series_no || "")}`));
+  const created: WechatArticle[] = [];
+  let skipped = 0;
+  for (const row of rows) {
+    const key = `${row.series}#${row.series_no}`;
+    if (keys.has(key)) { skipped += 1; continue; }
+    const inserted = await db<Record<string, unknown>[]>("", { method: "POST", body: JSON.stringify({ topic: row.title, title: row.title, body: [], status: "draft", brief: { title: row.title, readerQuestion: row.readerQuestion, physics: row.physics, psychology: row.psychology, unitTitle: row.unitTitle, unitQuestion: row.unitQuestion }, series: row.series, series_no: row.series_no }) });
+    if (!inserted[0]) throw new Error("建立系列文章失败：资料库没有回传资料");
+    created.push(normalizeRow(inserted[0]));
+    keys.add(key);
+  }
+  return { created, skipped };
+}
+
+export interface ParsedSeriesRow {
+  series: string;
+  series_no: number;
+  title: string;
+  readerQuestion: string;
+  physics: string;
+  psychology: string;
+  unitTitle: string;
+  unitQuestion: string;
+}
+
 export async function updateWechatArticle(id: string, patch: Record<string, unknown>): Promise<WechatArticle | null> {
   const safe: Record<string, unknown> = {};
-  for (const key of ["topic", "title", "digest", "body", "cover_url", "cover_prompt", "planned_at", "guard_result", "last_error", "status", "draft_media_id", "draft_sent_at", "push_started_at"]) {
+  for (const key of ["topic", "title", "digest", "body", "cover_url", "cover_prompt", "planned_at", "guard_result", "last_error", "status", "draft_media_id", "draft_sent_at", "push_started_at", "brief", "series", "series_no", "original_body", "review_changes", "review_status"]) {
     if (key in patch) safe[key] = patch[key];
   }
   safe.updated_at = new Date().toISOString();
