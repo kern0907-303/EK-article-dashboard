@@ -10,11 +10,11 @@ import { parseWechatSeriesText, type ParsedWechatSeriesRow } from "@/lib/wechat-
 
 type Article = {
   id: string; topic: string; title: string; digest: string; body: WechatBlock[]; cover_url: string | null; cover_prompt: string | null;
-  planned_at: string | null; status: "draft" | "sending" | "in_draft_box" | "failed" | "unknown"; guard_result: { blockers?: Array<{ field: string; word: string; sentence: string }> } | null;
+  planned_at: string | null; status: "draft" | "sending" | "in_draft_box" | "failed" | "unknown"; guard_result: { passed?: boolean; blockers?: Array<{ field: string; word: string; sentence: string; blockIndex?: number }>; override?: { at: string; words: string[] } } | null;
   draft_media_id: string | null; last_error: string | null; updated_at: string;
   brief: { title: string; readerQuestion: string; physics: string; psychology: string; unitTitle: string; unitQuestion: string } | null;
   series: string | null; series_no: number | null; original_body: WechatBlock[] | null;
-  review_changes: Array<{ original: string; revised: string; reason: string }>; review_status: "成功" | "失敗" | "無效" | null;
+  review_changes: Array<{ original: string; revised: string; reason: string }>; review_status: "成功" | "失敗" | "無效" | null; review_error: string | null;
 };
 
 const PLACEHOLDER = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
@@ -25,8 +25,37 @@ async function callApi<T>(url: string, init?: RequestInit): Promise<T> {
   if (!(init?.body instanceof FormData)) headers.set("Content-Type", "application/json");
   const response = await fetch(url, { ...init, headers });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "请求失败");
+  if (!response.ok) {
+    const error = new Error(data.error || "请求失败") as Error & { data?: unknown };
+    error.data = data;
+    throw error;
+  }
   return data as T;
+}
+
+const GUARD_FIELD_LABEL: Record<string, string> = { title: "标题", digest: "摘要", body: "正文", image_alt: "图片说明", format: "格式" };
+
+function highlightGuardText(text: string, words: string[]): React.ReactNode {
+  if (!words.length) return text;
+  const lower = text.toLocaleLowerCase();
+  const candidates = words.filter(Boolean).sort((a, b) => b.length - a.length).map((word) => word.toLocaleLowerCase());
+  const result: React.ReactNode[] = [];
+  let cursor = 0;
+  let partIndex = 0;
+  while (cursor < text.length) {
+    let foundAt = -1;
+    let foundLength = 0;
+    for (const word of candidates) {
+      const index = lower.indexOf(word, cursor);
+      if (index >= 0 && (foundAt < 0 || index < foundAt || (index === foundAt && word.length > foundLength))) { foundAt = index; foundLength = word.length; }
+    }
+    if (foundAt < 0) { result.push(<React.Fragment key={`tail-${partIndex++}`}>{text.slice(cursor)}</React.Fragment>); break; }
+    if (foundAt > cursor) result.push(<React.Fragment key={`text-${partIndex++}`}>{text.slice(cursor, foundAt)}</React.Fragment>);
+    const matched = text.slice(foundAt, foundAt + foundLength);
+    result.push(<mark key={`hit-${partIndex++}`} className="bg-rose-500/50 text-rose-100 underline decoration-2 underline-offset-2">{matched}</mark>);
+    cursor = foundAt + foundLength;
+  }
+  return result;
 }
 
 function localInputValue(value: string | null): string {
@@ -55,19 +84,21 @@ export default function WechatWorkspace() {
   const [seriesText, setSeriesText] = useState("");
   const [seriesPreview, setSeriesPreview] = useState<ParsedWechatSeriesRow[]>([]);
   const [seriesBusy, setSeriesBusy] = useState(false);
+  const [focusedGuardKey, setFocusedGuardKey] = useState("");
 
   const selected = articles.find((article) => article.id === selectedId) || null;
+  const guardHits = selected?.guard_result?.blockers || [];
   const displayArticles = useMemo(() => [...articles].sort((a, b) => {
     if (a.series && b.series && a.series === b.series && a.series_no !== null && b.series_no !== null) return a.series_no - b.series_no;
     if (a.series && !b.series) return -1;
     if (!a.series && b.series) return 1;
     return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
   }), [articles]);
-  const sameMonthCount = useMemo(() => {
+  const sameMonthCount = (() => {
     if (!selected?.planned_at) return 0;
     const target = new Date(selected.planned_at);
     return articles.filter((item) => { if (!item.planned_at) return false; const d = new Date(item.planned_at); return d.getFullYear() === target.getFullYear() && d.getMonth() === target.getMonth(); }).length;
-  }, [articles, selected]);
+  })();
 
   useEffect(() => {
     void Promise.all([
@@ -90,6 +121,27 @@ export default function WechatWorkspace() {
   }, [dirty]);
 
   const replaceArticle = (article: Article | null) => { if (!article) return; setArticles((items) => items.some((item) => item.id === article.id) ? items.map((item) => item.id === article.id ? article : item) : [article, ...items]); setSelectedId(article.id); };
+
+  const focusGuardHit = (hit: { field: string; blockIndex?: number; word: string }) => {
+    const targetId = hit.field === "title" ? "wechat-title" : hit.field === "digest" ? "wechat-digest" : hit.field === "body" || hit.field === "image_alt" ? `wechat-block-${hit.blockIndex ?? 0}` : "wechat-title";
+    const target = document.getElementById(targetId);
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const key = `${hit.field}-${hit.blockIndex ?? ""}-${hit.word}`;
+    setFocusedGuardKey(key);
+    window.setTimeout(() => setFocusedGuardKey((current) => current === key ? "" : current), 2200);
+  };
+
+  const refreshGuard = async (articleId: string): Promise<Article | null> => {
+    try {
+      const result = await callApi<{ article: Article }>("/api/wechat/guard", { method: "POST", body: JSON.stringify({ id: articleId }) });
+      replaceArticle(result.article);
+      return result.article;
+    } catch (error) {
+      const data = (error as Error & { data?: { article?: Article; guard?: Article["guard_result"] } }).data;
+      if (data?.article) replaceArticle(data.article);
+      return data?.article || null;
+    }
+  };
 
   const createArticle = async () => {
     if (!topic.trim()) { setNotice({ kind: "error", text: "请先输入题目" }); return null; }
@@ -138,7 +190,7 @@ export default function WechatWorkspace() {
   const save = async (next: Partial<Article> = {}) => {
     if (!selected) return;
     setBusy("save");
-    try { const result = await callApi<{ article: Article }>("/api/wechat/articles", { method: "PATCH", body: JSON.stringify({ id: selected.id, ...next, ...(selected.status === "in_draft_box" ? { status: "draft" } : {}) }) }); replaceArticle(result.article); setDirty(false); setNotice({ kind: "ok", text: "已保存" }); }
+    try { const result = await callApi<{ article: Article }>("/api/wechat/articles", { method: "PATCH", body: JSON.stringify({ id: selected.id, ...next, ...(selected.status === "in_draft_box" ? { status: "draft" } : {}) }) }); replaceArticle(result.article); setDirty(false); await refreshGuard(result.article.id); setNotice({ kind: "ok", text: "已保存，并重新检查文字红线。" }); }
     catch (error) { setNotice({ kind: "error", text: error instanceof Error ? error.message : "保存失败" }); }
     finally { setBusy(""); }
   };
@@ -169,12 +221,23 @@ export default function WechatWorkspace() {
     finally { setBusy(""); }
   };
 
-  const sendDraft = async () => {
+  const sendDraft = async (allowRedLines = false) => {
     if (!selected || !configured) return;
     setBusy("send"); setNotice(null);
-    try { const base = await persistCurrent(); if (!base) return; const result = await callApi<{ article: Article }>("/api/wechat/draft", { method: "POST", body: JSON.stringify({ id: base.id }) }); replaceArticle(result.article); setDirty(false); setDraftMissing(false); setNotice({ kind: "ok", text: "已进草稿箱" }); }
-    catch (error) { const message = error instanceof Error ? error.message : "送出草稿失败"; setDraftMissing(message.includes("另存为新草稿")); setNotice({ kind: "error", text: message }); }
+    try { const base = await persistCurrent(); if (!base) return; const result = await callApi<{ article: Article }>("/api/wechat/draft", { method: "POST", body: JSON.stringify({ id: base.id, allowRedLines }) }); replaceArticle(result.article); setDirty(false); setDraftMissing(false); setNotice({ kind: "ok", text: allowRedLines ? "已记录确认并送进草稿箱" : "已进草稿箱" }); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : "送出草稿失败";
+      const data = (error as Error & { data?: { article?: Article; guard?: Article["guard_result"] } }).data;
+      if (data?.article) replaceArticle(data.article);
+      if (data?.guard && selected) replaceArticle({ ...selected, guard_result: data.guard });
+      setDraftMissing(message.includes("另存为新草稿")); setNotice({ kind: "error", text: message });
+    }
     finally { setBusy(""); }
+  };
+
+  const confirmOverride = () => {
+    if (!selected || !guardHits.length || guardHits.some((hit) => hit.field === "format")) return;
+    if (window.confirm("你确认这些文字可以使用吗？确认后只会跳过文字红线，格式与图片检查仍会执行。")) void sendDraft(true);
   };
 
   const resolveUnknown = async (hasDraft: boolean) => {
@@ -272,19 +335,19 @@ export default function WechatWorkspace() {
           </aside>
           <section className={`${tab === "edit" ? "" : "hidden lg:block"} min-w-0 rounded-xl border border-slate-800 bg-slate-900/50 p-4`}>
             {!selected ? <div className="flex min-h-[420px] items-center justify-center text-sm text-slate-500">先输入题目并生成一篇文章</div> : <>
-              <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-bold text-white">编辑内容</h2><div className="flex gap-2"><Button size="sm" variant="secondary" loading={busy === "save"} onClick={() => save({ title: selected.title, digest: selected.digest, body: selected.body, planned_at: selected.planned_at })}>保存</Button><Button size="sm" variant="primary" loading={busy === "send"} disabled={!configured || selected.status === "sending"} onClick={sendDraft}>送到服务号草稿箱</Button></div></div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-bold text-white">编辑内容</h2><div className="flex gap-2"><Button size="sm" variant="secondary" loading={busy === "save"} onClick={() => void save({ title: selected.title, digest: selected.digest, body: selected.body, planned_at: selected.planned_at })}>保存</Button><Button size="sm" variant="primary" loading={busy === "send"} disabled={!configured || selected.status === "sending"} onClick={() => void sendDraft()}>送到服务号草稿箱</Button></div></div>
               {!configured && <p className="mt-2 text-xs text-amber-300">目前用复制贴上；服务号认证通过并填好密钥后才启用送入草稿箱。</p>}
               {selected.draft_media_id && selected.status !== "in_draft_box" && <p className="mt-2 text-xs text-amber-300">草稿箱里是旧版本，请保存后重新送出。</p>}
               {selected.last_error && <p className="mt-2 text-xs text-rose-300">{selected.last_error}</p>}
               {draftMissing && <Button size="sm" variant="secondary" className="mt-2" onClick={() => { setDraftMissing(false); void save({ status: "draft", draft_media_id: null, last_error: null }); }}>另存为新草稿</Button>}
               {selected.status === "unknown" && <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200"><p>结果不明，请先到草稿箱确认，不会自动重送。</p><div className="mt-2 flex flex-wrap gap-2"><Button size="sm" variant="success" loading={busy === "unknown"} onClick={() => resolveUnknown(true)}>草稿箱里有</Button><Button size="sm" variant="danger" loading={busy === "unknown"} onClick={() => resolveUnknown(false)}>草稿箱里没有</Button></div></div>}
-              {selected.guard_result?.blockers?.length ? <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200"><p className="font-bold">检查挡下的项目</p><ul className="mt-1 list-disc space-y-1 pl-4">{selected.guard_result.blockers.map((blocker, index) => <li key={`${blocker.field}-${index}`}>「{blocker.word}」：{blocker.sentence}</li>)}</ul></div> : null}
-              <label className="mt-4 block text-xs text-slate-400">标题 <span className="text-slate-600">{[...selected.title].length}/32</span><input value={selected.title} maxLength={32} onChange={(event) => change({ title: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white outline-none focus:border-teal-400" /></label>
+              {guardHits.length > 0 && <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-100"><p className="font-bold">检查挡下的项目（点击可跳到原文）</p><div className="mt-2 space-y-1.5">{guardHits.map((blocker, index) => { const key = `${blocker.field}-${blocker.blockIndex ?? ""}-${blocker.word}`; return <button type="button" key={`${key}-${index}`} onClick={() => focusGuardHit(blocker)} className="block w-full rounded border border-rose-500/20 bg-rose-950/30 p-2 text-left hover:border-rose-400"><span className="font-bold">{GUARD_FIELD_LABEL[blocker.field] || blocker.field}{blocker.field === "body" || blocker.field === "image_alt" ? ` · 第 ${(blocker.blockIndex ?? 0) + 1} 段` : ""}</span> · 「{blocker.word}」<span className="mt-1 block text-rose-200">{blocker.sentence}</span></button>; })}</div>{guardHits.every((hit) => hit.field !== "format") && configured && <Button size="sm" variant="danger" className="mt-3" loading={busy === "send"} onClick={confirmOverride}>这些我确认可以用，仍要送出</Button>}{guardHits.every((hit) => hit.field !== "format") && !configured && <p className="mt-2 text-[11px] text-amber-200">服务号密钥未设置，暂时只能复制贴上。</p>}</div>}
+              <label id="wechat-title" className={`mt-4 block rounded-lg p-1 text-xs text-slate-400 ${guardHits.some((hit) => hit.field === "title") ? "border-2 border-rose-500 bg-rose-500/10" : ""}`}>标题 <span className="text-slate-600">{[...selected.title].length}/32</span>{guardHits.some((hit) => hit.field === "title") && <span className="mt-1 block text-rose-200">{highlightGuardText(guardHits.filter((hit) => hit.field === "title").map((hit) => hit.sentence).join("；"), guardHits.filter((hit) => hit.field === "title").map((hit) => hit.word))}</span>}<input value={selected.title} maxLength={32} onChange={(event) => change({ title: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-base text-white outline-none focus:border-teal-400" /></label>
               {selected.brief && <div className="mt-3 rounded-lg border border-teal-500/30 bg-teal-500/5 p-3"><div className="mb-2 text-xs font-bold text-teal-200">系列四栏 · {selected.series || ""} #{selected.series_no || ""}</div>{([ ["readerQuestion", "客人心里的问题"], ["physics", "物理现象"], ["psychology", "心理学落点"], ["unitTitle", "单元标题"], ["unitQuestion", "单元要回答的问题"] ] as const).map(([key, label]) => <label key={key} className="mt-2 block text-[11px] text-slate-400">{label}<textarea value={selected.brief?.[key] || ""} onChange={(event) => change({ brief: selected.brief ? { ...selected.brief, [key]: event.target.value } : null })} rows={key === "physics" || key === "psychology" ? 3 : 2} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /></label>)}</div>}
-              <label className="mt-3 block text-xs text-slate-400">摘要 <span className="text-slate-600">{[...selected.digest].length}/120</span><textarea value={selected.digest} maxLength={120} onChange={(event) => change({ digest: event.target.value })} rows={2} className="mt-1 w-full resize-y rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-teal-400" /></label>
-              {selected.review_status && <details className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3"><summary className="cursor-pointer text-xs font-bold text-amber-200">去 AI 味审稿：{selected.review_status === "成功" ? `改了 ${selected.review_changes.length} 处` : "审稿失败，保留原文"}</summary>{selected.review_changes.length > 0 && <div className="mt-2 space-y-2 text-xs text-slate-300">{selected.review_changes.map((item, index) => <div key={index} className="border-t border-slate-800 pt-2"><div>原句：{item.original}</div><div>改后：{item.revised}</div><div className="text-slate-500">原因：{item.reason}</div></div>)}</div>}{selected.original_body && <Button size="sm" variant="secondary" className="mt-3" onClick={() => { change({ body: selected.original_body || selected.body, review_status: "無效" }); void save({ body: selected.original_body || selected.body, review_status: "無效" }); }}>还原原文</Button>}</details>}
+              <label id="wechat-digest" className={`mt-3 block rounded-lg p-1 text-xs text-slate-400 ${guardHits.some((hit) => hit.field === "digest") ? "border-2 border-rose-500 bg-rose-500/10" : ""}`}>摘要 <span className="text-slate-600">{[...selected.digest].length}/120</span>{guardHits.some((hit) => hit.field === "digest") && <span className="mt-1 block text-rose-200">{highlightGuardText(guardHits.filter((hit) => hit.field === "digest").map((hit) => hit.sentence).join("；"), guardHits.filter((hit) => hit.field === "digest").map((hit) => hit.word))}</span>}<textarea value={selected.digest} maxLength={120} onChange={(event) => change({ digest: event.target.value })} rows={2} className="mt-1 w-full resize-y rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-teal-400" /></label>
+              {selected.review_status && <details className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3"><summary className="cursor-pointer text-xs font-bold text-amber-200">去 AI 味审稿：{selected.review_status === "成功" ? `成功，改 ${selected.review_changes.length} 处` : `失败：${selected.review_error || "未知原因"}`}</summary>{selected.review_changes.length > 0 && <div className="mt-2 space-y-2 text-xs text-slate-300">{selected.review_changes.map((item, index) => <div key={index} className="border-t border-slate-800 pt-2"><div>原句：{item.original}</div><div>改后：{item.revised}</div><div className="text-slate-500">原因：{item.reason}</div></div>)}</div>}{selected.original_body && <Button size="sm" variant="secondary" className="mt-3" onClick={() => { change({ body: selected.original_body || selected.body, review_status: "無效" }); void save({ body: selected.original_body || selected.body, review_status: "無效" }); }}>还原原文</Button>}</details>}
               <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/60 p-3"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-400">封面</span><div className="flex gap-2"><Button size="sm" onClick={() => regenerateImage("cover")} loading={busy === "image"}>重新生成</Button><label className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-slate-700 px-2.5 text-[11px] font-bold text-slate-300">上传<input type="file" accept="image/jpeg,image/png" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("cover", undefined, file); }} /></label></div></div>{selected.cover_url ? <img src={selected.cover_url} alt="封面" className="mt-2 h-28 w-full rounded object-cover" /> : <div className="mt-2 flex h-28 items-center justify-center rounded bg-slate-900 text-xs text-slate-600">尚未生成封面</div>}</div>
-              <div className="mt-4 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-400">正文区块 <span className={selectedBodyChars < 1500 ? "text-amber-300" : "text-slate-500"}>· {selectedBodyChars} 字</span></span><div className="flex flex-wrap gap-1">{(["p", "h2", "key", "image", "cta"] as const).map((type) => <Button key={type} size="sm" variant="ghost" onClick={() => addBlock(type)}>+{type}</Button>)}</div></div>{selectedBodyChars < 1500 && <p className="text-xs text-amber-300">正文少于 1500 字，建议补足后再送出。</p>}{selected.body.map((block, index) => <div key={`${index}-${block.type}`} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3"><div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-500"><span>{block.type} · 区块 {index + 1}</span><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => moveBlock(index, -1)}>上移</Button><Button size="sm" variant="ghost" onClick={() => moveBlock(index, 1)}>下移</Button><Button size="sm" variant="danger" onClick={() => deleteBlock(index)}>删除</Button></div></div>{block.type === "image" ? <><input value={block.alt} onChange={(event) => changeBlock(index, { alt: event.target.value })} placeholder="图片说明" className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><input value={block.prompt} onChange={(event) => changeBlock(index, { prompt: event.target.value })} placeholder="英文图片描述" className="mt-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><div className="mt-2 flex gap-2"><Button size="sm" onClick={() => regenerateImage("body", index)} loading={busy === "image"}>重新生成</Button><label className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-slate-700 px-2.5 text-[11px] font-bold text-slate-300">上传<input type="file" accept="image/jpeg,image/png" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("body", index, file); }} /></label></div></> : <textarea value={block.text} onChange={(event) => changeBlock(index, { text: event.target.value })} rows={block.type === "h2" ? 2 : 4} className="w-full resize-y rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm leading-7 text-white outline-none focus:border-teal-400" />}</div>)}</div>
+              <div className="mt-4 space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-bold text-slate-400">正文区块 <span className={selectedBodyChars < 1500 ? "text-amber-300" : "text-slate-500"}>· {selectedBodyChars} 字</span></span><div className="flex flex-wrap gap-1">{(["p", "h2", "key", "image", "cta"] as const).map((type) => <Button key={type} size="sm" variant="ghost" onClick={() => addBlock(type)}>+{type}</Button>)}</div></div>{selectedBodyChars < 1500 && <p className="text-xs text-amber-300">正文少于 1500 字，建议补足后再送出。</p>}{selected.body.map((block, index) => { const blockHits = guardHits.filter((hit) => (hit.field === "body" || hit.field === "image_alt") && hit.blockIndex === index); const highlighted = focusedGuardKey && blockHits.some((hit) => `${hit.field}-${hit.blockIndex ?? ""}-${hit.word}` === focusedGuardKey); const blockClass = blockHits.length || highlighted ? "border-2 border-rose-500 bg-rose-500/10" : "border-slate-800 bg-slate-950/50"; return <div id={`wechat-block-${index}`} key={`${index}-${block.type}`} className={`rounded-lg border p-3 ${blockClass}`}><div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-500"><span>{block.type} · 区块 {index + 1}</span><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={() => moveBlock(index, -1)}>上移</Button><Button size="sm" variant="ghost" onClick={() => moveBlock(index, 1)}>下移</Button><Button size="sm" variant="danger" onClick={() => deleteBlock(index)}>删除</Button></div></div>{blockHits.length > 0 && <div className="mb-2 rounded bg-rose-950/50 p-2 text-xs text-rose-100">{highlightGuardText(blockHits.map((hit) => hit.sentence).join("；"), blockHits.map((hit) => hit.word))}</div>}{block.type === "image" ? <><input value={block.alt} onChange={(event) => changeBlock(index, { alt: event.target.value })} placeholder="图片说明" className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><input value={block.prompt} onChange={(event) => changeBlock(index, { prompt: event.target.value })} placeholder="英文图片描述" className="mt-2 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white" /><div className="mt-2 flex gap-2"><Button size="sm" onClick={() => regenerateImage("body", index)} loading={busy === "image"}>重新生成</Button><label className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-slate-700 px-2.5 text-[11px] font-bold text-slate-300">上传<input type="file" accept="image/jpeg,image/png" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void uploadImage("body", index, file); }} /></label></div></> : <textarea value={block.text} onChange={(event) => changeBlock(index, { text: event.target.value })} rows={block.type === "h2" ? 2 : 4} className="w-full resize-y rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm leading-7 text-white outline-none focus:border-teal-400" />}</div>; })}</div>
               <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/60 p-3"><div className="text-xs font-bold text-slate-400">预定时间（提醒用，要到微信后台设定）</div><SchedulePicker value={localInputValue(selected.planned_at)} onChange={(value) => change({ planned_at: value ? new Date(value).toISOString() : null })} /><div className="mt-1 text-[11px] text-slate-500">这里只保存提醒时间，不代表微信已经排程。</div>{sameMonthCount >= 4 && <div className="mt-2 text-xs text-amber-300">这个月已有 4 篇，请在微信后台安排时错开。</div>}</div>
             </>}
           </section>
