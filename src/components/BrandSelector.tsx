@@ -1,14 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
-import { ChevronDown, Brain, Compass, Sparkles, Activity, Check, Facebook } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { ChevronDown, Brain, Compass, Sparkles, Activity, Check, Facebook, MessageCircle, ExternalLink, Loader2 } from "lucide-react";
 
 export interface Brand {
   id: string;
   name: string;
   desc: string;
   fbPageName: string;
-  icon: React.ComponentType<any>;
+  icon: React.ComponentType<{ className?: string }>;
   colorClass: string;
   borderClass: string;
   textClass: string;
@@ -63,12 +64,21 @@ interface BrandSelectorProps {
 }
 
 export default function BrandSelector({ activeBrandId, onChangeBrand }: BrandSelectorProps) {
+  const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
+  const [isNavigatingWechat, setIsNavigatingWechat] = useState(false);
   const activeBrand = BRANDS.find((b) => b.id === activeBrandId) || BRANDS[0];
 
   const handleSelect = (id: string) => {
     onChangeBrand(id);
     setIsOpen(false);
+  };
+
+  const handleWechatSelect = () => {
+    if (isNavigatingWechat) return;
+    setIsNavigatingWechat(true);
+    setIsOpen(false);
+    router.push("/wechat");
   };
 
   const ActiveIcon = activeBrand.icon;
@@ -150,6 +160,28 @@ export default function BrandSelector({ activeBrandId, onChangeBrand }: BrandSel
                 </li>
               );
             })}
+            <li className="mt-1 border-t border-slate-800/80 pt-1">
+              <button
+                type="button"
+                onClick={handleWechatSelect}
+                disabled={isNavigatingWechat}
+                className="active:scale-95 w-full flex items-center justify-between px-4 py-2.5 text-left transition-transform hover:bg-slate-800/60 disabled:cursor-wait"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="shrink-0 rounded-md bg-teal-500/10 p-1.5 text-teal-400">
+                    {isNavigatingWechat ? <Loader2 className="h-4 w-4 animate-spin" /> : <MessageCircle className="h-4 w-4" />}
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block truncate text-sm font-semibold text-slate-300">和频共振</span>
+                    <span className="block truncate text-xs text-slate-500">上海服务号发文（独立页面）</span>
+                    <span className="mt-0.5 flex items-center gap-1 text-[10px] text-teal-400/90">
+                      <ExternalLink className="h-2.5 w-2.5" />
+                      <span>{isNavigatingWechat ? "前往中…" : "前往 /wechat"}</span>
+                    </span>
+                  </div>
+                </div>
+              </button>
+            </li>
           </ul>
         </>
       )}

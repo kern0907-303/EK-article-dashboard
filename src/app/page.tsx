@@ -118,6 +118,7 @@ export default function DashboardPage() {
           {autoPipelineEnabled && <Link href="/auto-pipeline" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 sm:text-xs">自動流水線</Link>}
           <NeedsAttentionEntry />
           <DerivativesEntry />
+          <Link href="/wechat" className="hidden rounded-lg border border-teal-500/30 bg-teal-500/10 px-2.5 py-2 text-[10px] font-semibold text-teal-200 transition active:scale-95 hover:bg-teal-500/20 sm:inline-flex sm:text-xs">和频共振服务号</Link>
         </div>
       </header>
 
@@ -232,6 +233,9 @@ export default function DashboardPage() {
               </Link>
               <Link href="/structure-check" onClick={() => setIsDrawerOpen(false)} className="flex items-center gap-2 rounded-xl border border-violet-500/25 bg-violet-500/10 px-3 py-2 text-xs font-semibold text-violet-200 transition active:scale-95 hover:bg-violet-500/15">
                 <BookOpen className="h-4 w-4" />流量結構對照檢視
+              </Link>
+              <Link href="/wechat" onClick={() => setIsDrawerOpen(false)} className="flex items-center gap-2 rounded-xl border border-teal-500/25 bg-teal-500/10 px-3 py-2 text-xs font-semibold text-teal-200 transition active:scale-95 hover:bg-teal-500/15">
+                <BookOpen className="h-4 w-4" />和频共振服务号
               </Link>
               <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-slate-400 bg-slate-950/30 border border-slate-850 rounded-xl">
                 <Network className="w-3.5 h-3.5 text-slate-500" />
@@ -355,6 +359,9 @@ export default function DashboardPage() {
             </Link>
             <Link href="/structure-check" className="flex items-center gap-2 rounded-xl border border-violet-500/25 bg-violet-500/10 px-3 py-2 text-xs font-semibold text-violet-200 transition active:scale-95 hover:bg-violet-500/15">
               <BookOpen className="h-4 w-4" />流量結構對照檢視
+            </Link>
+            <Link href="/wechat" className="flex items-center gap-2 rounded-xl border border-teal-500/25 bg-teal-500/10 px-3 py-2 text-xs font-semibold text-teal-200 transition active:scale-95 hover:bg-teal-500/15">
+              <BookOpen className="h-4 w-4" />和频共振服务号
             </Link>
             <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-slate-400 bg-slate-950/30 border border-slate-850 rounded-xl">
               <Network className="w-3.5 h-3.5 text-slate-500" />

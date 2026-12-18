@@ -76,13 +76,13 @@ export async function buildImagePrompt(article: string, brand: BrandKey): Promis
   return text;
 }
 
-async function requestImage(model: string, prompt: string): Promise<Buffer> {
+async function requestImage(model: string, prompt: string, size = "1024x1536"): Promise<Buffer> {
   const key = process.env.OPENAI_API_KEY;
   if (!key) throw new Error("後台沒有設定 OPENAI_API_KEY，無法生成圖片");
   const res = await fetch("https://api.openai.com/v1/images/generations", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model, prompt, size: "1024x1536", quality: "medium", n: 1 }),
+    body: JSON.stringify({ model, prompt, size, quality: "medium", n: 1 }),
     signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) {
@@ -102,14 +102,14 @@ async function requestImage(model: string, prompt: string): Promise<Buffer> {
 }
 
 /** 先用設定的模型，失敗再退回 gpt-image-1 一次 */
-export async function generateImageBuffer(prompt: string): Promise<{ buffer: Buffer; model: string }> {
+export async function generateImageBuffer(prompt: string, size = "1024x1536"): Promise<{ buffer: Buffer; model: string }> {
   const primary = process.env.IMAGE_MODEL || "gpt-image-2.5-flare";
   try {
-    return { buffer: await requestImage(primary, prompt), model: primary };
+    return { buffer: await requestImage(primary, prompt, size), model: primary };
   } catch (first) {
     if (primary === "gpt-image-1") throw first;
     try {
-      return { buffer: await requestImage("gpt-image-1", prompt), model: "gpt-image-1" };
+      return { buffer: await requestImage("gpt-image-1", prompt, size), model: "gpt-image-1" };
     } catch {
       throw first;
     }
@@ -165,7 +165,7 @@ export async function uploadPublicJpeg(buffer: Buffer, brand: BrandKey | string)
  * 原因是這支只有 Anthropic 與 OpenAI 兩家、沒有 Gemini，而且 Anthropic 失敗
  * 被安靜吞掉查不到原因。改成三家依序，每一家失敗都留下紀錄。
  */
-export async function completeText(system: string, user: string, maxTokens = 900): Promise<string> {
+export async function completeText(system: string, user: string, maxTokens = 900, timeoutMs = 60_000): Promise<string> {
   const failures: string[] = [];
 
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
@@ -175,7 +175,7 @@ export async function completeText(system: string, user: string, maxTokens = 900
         method: "POST",
         headers: { "x-api-key": anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || "claude-sonnet-4-6", max_tokens: maxTokens, system, messages: [{ role: "user", content: user }] }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) {
         const json = (await res.json()) as { content?: { type: string; text?: string }[]; stop_reason?: string };
@@ -198,7 +198,7 @@ export async function completeText(system: string, user: string, maxTokens = 900
         method: "POST",
         headers: { Authorization: `Bearer ${openaiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({ model: process.env.OPENAI_MODEL || "gpt-5.4-mini", messages: [{ role: "system", content: system }, { role: "user", content: user }], max_completion_tokens: maxTokens }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) {
         const json = (await res.json()) as { choices?: { message?: { content?: string }; finish_reason?: string }[] };
@@ -222,7 +222,7 @@ export async function completeText(system: string, user: string, maxTokens = 900
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig: { maxOutputTokens: maxTokens } }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) {
         const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[] };
