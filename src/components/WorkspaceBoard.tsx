@@ -46,6 +46,7 @@ import PublishQueuePanel from "./PublishQueuePanel";
 import PerformanceTab from "./PerformanceTab";
 import type { QueueItem } from "@/lib/publish-queue";
 import { hasUsableSocialCopy, isSocialCopyPlaceholder } from "@/lib/expert-routing";
+import ArticleReviewPanel from "@/components/ArticleReviewPanel";
 
 // 沒有 API 憑證、無法排程的粉專（與 src/lib/publish-queue.ts 的 UNSCHEDULABLE_PAGE_IDS 保持一致；
 // 那個檔案含伺服器端金鑰讀取，不能在 client 元件裡當值 import，所以這裡另存一份常數）
@@ -355,6 +356,10 @@ function WorkspaceBoardInner({ activeBrandId, aiProvider }: WorkspaceBoardProps)
                 webArticle={data.web_article}
                 webArticleMeta={data.web_article_meta}
                 webSourceCopy={pickWebSourceCopy(data)}
+                originalText={data.original_text}
+                reviewChanges={data.review_changes}
+                reviewNeedsConfirm={data.review_needs_confirm}
+                reviewStatus={data.review_status}
               />
             )}
             {activeTab === "architecture" && (
@@ -444,7 +449,11 @@ const SocialTabContent = memo(function SocialTabContent({
   suggestedScheduleAt,
   webArticle,
   webArticleMeta,
-  webSourceCopy
+  webSourceCopy,
+  originalText,
+  reviewChanges,
+  reviewNeedsConfirm,
+  reviewStatus,
 }: { 
   brandId: string; 
   socialCopy: string; 
@@ -466,6 +475,10 @@ const SocialTabContent = memo(function SocialTabContent({
   webArticle?: string;
   webArticleMeta?: WebArticleMeta;
   webSourceCopy?: string;
+  originalText?: string;
+  reviewChanges?: Array<{ original: string; reason: string; revised: string }>;
+  reviewNeedsConfirm?: string[];
+  reviewStatus?: "成功" | "失敗" | "無效";
 }) {
   // 發文／粉專／官網分類／主題一律用「有效品牌」：一般品牌是自己，階段專案是所屬品牌
   const [parentTick, setParentTick] = useState(0);
@@ -1131,6 +1144,18 @@ const SocialTabContent = memo(function SocialTabContent({
 
   const handleSave = () => {
     saveWorkspace(brandId, { social_copy: val });
+  };
+
+  const restoreReviewedOriginal = () => {
+    if (platform !== "facebook" || !originalText) return;
+    setVal(originalText);
+    void saveWorkspace(brandId, {
+      social_copy: originalText,
+      original_text: originalText,
+      review_changes: reviewChanges,
+      review_needs_confirm: reviewNeedsConfirm,
+      review_status: reviewStatus,
+    });
   };
 
   const loadStoryArgumentCandidates = async () => {
@@ -2526,6 +2551,16 @@ const SocialTabContent = memo(function SocialTabContent({
           )}
         </div>
       )}
+
+      {platform === "facebook" && (reviewStatus || reviewChanges?.length || reviewNeedsConfirm?.length) ? (
+        <ArticleReviewPanel
+          originalText={originalText}
+          changes={reviewChanges}
+          needsConfirm={reviewNeedsConfirm}
+          status={reviewStatus}
+          onRestore={originalText ? restoreReviewedOriginal : undefined}
+        />
+      ) : null}
 
       {mode === "edit" ? (
         <div className="flex-1 flex flex-col space-y-3">

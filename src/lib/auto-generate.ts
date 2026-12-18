@@ -42,6 +42,7 @@ import { buildWritingRulesPrompt } from "@/data/skills/writing-rules";
 import { countComparisonPhrases, THREADS_COMPARISON_RULE } from "@/data/skills/threads-method";
 import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence, type FinalReviewSeverity } from "@/data/skills/threads-content-review";
 import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
+import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -299,6 +300,7 @@ export interface GenerateResult {
   rewriteCount: number;
   finalContrastCount: number;
   reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
+  articleReview?: ArticleReviewResult;
   cancelled?: true;
 }
 
@@ -373,6 +375,16 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   });
   let mechanical = applyMechanicalFixes(draft);
   draft = mechanical.text;
+
+  // 去 AI 味審稿放在社群長文生成與既有禁用詞／品牌紅線檢查之間。
+  // 審稿模型失敗時 reviewArticle 會回原文，後面的既有品管照常執行，不能卡住流水線。
+  const articleReview = await reviewArticle({
+    brand: brandId.toUpperCase() === "ERICK" ? "Erick" : brandId.toUpperCase(),
+    platform: "facebook",
+    article: draft,
+  });
+  draft = articleReview.final;
+  mechanical = { text: draft, fixes: mechanical.fixes };
 
   // 案例文本來就是寫真實個案，第一人稱見證句是對的；其他文體的人物是虛構的，不可以這樣寫
   const allowsRealClient = readGenreFromPrompt(prompt) === "case";
@@ -577,7 +589,10 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
 
   return {
     draft, postReminders, styleNotes,
-    fixes: mechanical.fixes,
+    fixes: [
+      ...mechanical.fixes,
+      ...(articleReview.review_status === "失敗" ? ["去 AI 味審稿失敗，已保留原文並繼續既有品管。"] : []),
+    ],
     warnNotes: [...issues.filter((issue) => issue.level === "warn").map((issue) => issue.message), ...gateWarnings(gateIssues).map((issue) => issue.message), ...reviewAuditNotes],
     blockedReason, titleStyle: plan.titleStyle, openingStyle: plan.openingStyle, amplifier: plan.amplifier, structure: plan.structure,
     guardrailHits: issues.guardrailHits,
@@ -591,6 +606,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     rewriteCount: reviewResult.rewriteCount,
     finalContrastCount,
     reviewHistory: reviewResult.reviewHistory,
+    articleReview,
   };
 }
 

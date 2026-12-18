@@ -322,8 +322,19 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
           if (res.ok) {
             const data = await res.json();
             if (data.dispatchData) {
-              await saveWorkspace(activeBrandId, data.dispatchData, { generated: true });
-              return data.dispatchData;
+              const review = data.dispatchData.article_review;
+              const { article_review: _articleReview, ...dispatchWithoutReview } = data.dispatchData;
+              const dispatchData = review && typeof review === "object"
+                ? {
+                    ...dispatchWithoutReview,
+                    original_text: review.original_text,
+                    review_changes: review.review_changes,
+                    review_needs_confirm: review.review_needs_confirm,
+                    review_status: review.review_status,
+                  }
+                : data.dispatchData;
+              await saveWorkspace(activeBrandId, dispatchData, { generated: true });
+              return dispatchData;
             } else {
               throw new Error(data.error || "後端未傳回專家結果資料；請重試，對話上下文已自動限制為最近 12 則。");
             }

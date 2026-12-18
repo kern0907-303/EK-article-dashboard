@@ -151,6 +151,10 @@ export async function POST(req: NextRequest) {
       if (generated.cancelled) return NextResponse.json({ success: true, processed: true, status: "cancelled" });
       draft = generated.draft;
       const postReminders = generated.postReminders;
+      const articleReview = generated.articleReview;
+      const articleReviewNote = articleReview
+        ? `去 AI 味審稿：${articleReview.review_status}${articleReview.review_changes.length ? `，改 ${articleReview.review_changes.length} 處` : ""}`
+        : "";
       const minorReviewNote = generated.minorReviewTitles.length
         ? "可再改：" + generated.minorReviewTitles.join("、")
         : "";
@@ -158,9 +162,38 @@ export async function POST(req: NextRequest) {
       if (negatedHits.length) {
         console.info("[auto-pipeline] guardrail negation pass", JSON.stringify(negatedHits.map(({ word, sentence, category }) => ({ word, sentence, category }))));
       }
-      const warnings = [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...generated.styleNotes, ...numerologyNotes, ...postReminders, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`)];
+      const warnings = [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...generated.styleNotes, ...numerologyNotes, ...postReminders, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`), ...(articleReviewNote ? [articleReviewNote] : []), ...(articleReview?.failure_reason ? [`去 AI 味審稿失敗：${articleReview.failure_reason}`] : [])];
       const blockedReason = generated.blockedReason;
-      if (!await updateJob(job.id, { draft_content: draft, experiment_json: generated.experimentJson, warnings, current_step: blockedReason ? "待人工處理" : "生成與優化完成", ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {}) }, "optimizing")) {
+      const reviewFields = articleReview ? {
+        original_text: articleReview.original_text,
+        review_changes: articleReview.review_changes,
+        review_needs_confirm: articleReview.review_needs_confirm,
+        review_status: articleReview.review_status,
+      } : {};
+      let saved = false;
+      try {
+        saved = await updateJob(job.id, {
+        draft_content: draft,
+        experiment_json: generated.experimentJson,
+        warnings,
+        ...reviewFields,
+        current_step: blockedReason ? "待人工處理" : "生成與優化完成",
+        ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {})
+        }, "optimizing");
+      } catch (error) {
+        // migration 尚未套用時，審稿欄位不能讓原本的 FB 流水線整篇失敗；先保存正文，待 migration 後新稿會完整留下紀錄。
+        const message = error instanceof Error ? error.message : String(error);
+        if (!articleReview || !/column .*does not exist|schema cache/iu.test(message)) throw error;
+        console.warn("[auto-pipeline] article review columns unavailable; saving draft without review metadata");
+        saved = await updateJob(job.id, {
+          draft_content: draft,
+          experiment_json: generated.experimentJson,
+          warnings,
+          current_step: blockedReason ? "待人工處理" : "生成與優化完成",
+          ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {})
+        }, "optimizing");
+      }
+      if (!saved) {
         return NextResponse.json({ success: true, processed: true, status: "cancelled" });
       }
       if (minorReviewNote && job.test_run !== true) {

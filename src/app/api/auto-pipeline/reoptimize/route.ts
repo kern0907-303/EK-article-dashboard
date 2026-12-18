@@ -194,15 +194,35 @@ export async function POST(req: NextRequest) {
           const previous = markDerivativesStale(row.social_results, Boolean(item.articleId));
           const notes = [...generated.styleNotes, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`),
             hadDerivatives ? "主稿換了，官網、IG、Threads 要再各自重寫一次才會同步。" : ""].filter(Boolean);
-          await pipelineDb("auto_pipeline_jobs", `id=eq.${encodeURIComponent(row.id)}`, {
-            method: "PATCH",
-            body: JSON.stringify({
-              draft_content: generated.draft, experiment_json: generated.experimentJson,
-              warnings: [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...priorReminders, ...generated.postReminders, ...notes],
-              current_step: `已用 ${RULES_VERSION} 重新優化主稿`,
-              social_results: previous, reviewed: false, updated_at: new Date().toISOString(),
-            }),
-          });
+          const review = generated.articleReview;
+          const reviewNote = review
+            ? `去 AI 味審稿：${review.review_status}${review.review_changes.length ? `，改 ${review.review_changes.length} 處` : ""}`
+            : "";
+          const jobPatch = {
+            draft_content: generated.draft, experiment_json: generated.experimentJson,
+            ...(review ? {
+              original_text: review.original_text,
+              review_changes: review.review_changes,
+              review_needs_confirm: review.review_needs_confirm,
+              review_status: review.review_status,
+            } : {}),
+            warnings: [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...priorReminders, ...generated.postReminders, ...notes, ...(reviewNote ? [reviewNote] : []), ...(review?.failure_reason ? [`去 AI 味審稿失敗：${review.failure_reason}`] : [])],
+            current_step: `已用 ${RULES_VERSION} 重新優化主稿`,
+            social_results: previous, reviewed: false, updated_at: new Date().toISOString(),
+          };
+          try {
+            await pipelineDb("auto_pipeline_jobs", `id=eq.${encodeURIComponent(row.id)}`, {
+              method: "PATCH", body: JSON.stringify(jobPatch),
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            if (!review || !/column .*does not exist|schema cache/iu.test(message)) throw error;
+            console.warn("[auto-pipeline/reoptimize] article review columns unavailable; saving without review metadata");
+            const { original_text: _original, review_changes: _changes, review_needs_confirm: _needsConfirm, review_status: _status, ...legacyPatch } = jobPatch;
+            await pipelineDb("auto_pipeline_jobs", `id=eq.${encodeURIComponent(row.id)}`, {
+              method: "PATCH", body: JSON.stringify(legacyPatch),
+            });
+          }
           done.push({
             jobId: row.id, brandName: brandNameOf(row.brand_id), scheduledAt: item.dueAt,
             before: headline(item.current), after: headline(generated.draft),

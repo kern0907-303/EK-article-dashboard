@@ -103,6 +103,11 @@ export interface WorkspaceData {
   flow_structure_meta?: { id: string; name: string; family: string; prompt_version: string } | null;
   /** 各平台社群文案的時間戳記：generated_at = AI 生成/改寫時間，edited_at = 手動編輯儲存時間（毫秒） */
   social_copy_meta?: Record<string, { generated_at?: number; edited_at?: number }>;
+  /** FB 長文生成後的去 AI 味審稿紀錄，顯示在文章外，不會混進正文。 */
+  original_text?: string;
+  review_changes?: Array<{ original: string; reason: string; revised: string }>;
+  review_needs_confirm?: string[];
+  review_status?: "成功" | "失敗" | "無效";
 }
 
 // --- LocalStorage Mock Event Emitter for Local Real-Time Sync ---
@@ -247,6 +252,15 @@ export async function saveWorkspace(
     !newCopy.startsWith("❌") &&
     !newCopy.startsWith("⚠️") &&
     updatedFields.active_platform === undefined;
+  // 手動改寫或另一條生成路徑寫入新的 FB 文案時，舊的審稿紀錄不能跟著殘留。
+  // 帶有新審稿欄位的生成結果則保留本次紀錄。
+  const hasReviewRecord = updatedFields.original_text !== undefined || updatedFields.review_status !== undefined;
+  if (isRealCopy && newCopy !== current.social_copy && (finalData.active_platform || "threads") === "facebook" && !hasReviewRecord) {
+    delete finalData.original_text;
+    delete finalData.review_changes;
+    delete finalData.review_needs_confirm;
+    delete finalData.review_status;
+  }
   if (isRealCopy && newCopy !== current.social_copy) {
     const plat = finalData.active_platform || "threads";
     const meta = { ...(current.social_copy_meta || {}) };

@@ -4,6 +4,7 @@ import { isGuardBrandKey, scanChatPayload, describeMismatch, GUARD_BRAND_LABEL }
 import { getStoryArgumentSelectionError, type StoryArgumentSelection } from "@/data/skills/story-argument";
 import { hasUsableSocialCopy } from "@/lib/expert-routing";
 import { ThreadsAdaptationLimitError, ThreadsRequiredPassagesError } from "@/lib/social-drift";
+import { reviewArticle } from "@/lib/article-review";
 
 export async function POST(req: NextRequest) {
   try {
@@ -50,10 +51,19 @@ export async function POST(req: NextRequest) {
 
     // 呼叫模組化 AI 服務（Erick 營運長）
     const result = await callErickCOO(history || [], brandName, aiProvider, stage, expertType, subPrompts, brandGuidelines, prevData, platform, copywritingFramework, genre, storyArgument, storyReselection);
+    let dispatchData = result.dispatchData || null;
+    // 只接 FB 長文。Threads、IG 改寫與官網流程維持原樣。
+    if (stage === "expert" && expertType === "maya_iris" && platform === "facebook" && typeof dispatchData?.social_copy === "string" && dispatchData.social_copy.trim()) {
+      const brand = isGuardBrandKey(brandKey)
+        ? (brandKey.toUpperCase() === "ERICK" ? "Erick" : brandKey.toUpperCase())
+        : String(brandName || "Erick");
+      const review = await reviewArticle({ brand, platform: "facebook", article: dispatchData.social_copy });
+      dispatchData = { ...dispatchData, social_copy: review.final, article_review: review };
+    }
 
     return NextResponse.json({
       content: result.content,
-      dispatchData: result.dispatchData || null
+      dispatchData,
     });
   } catch (error: any) {
     console.error("API Error in /api/chat:", error);
