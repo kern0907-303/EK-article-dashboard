@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { hasSentenceRepairCandidates } from "../src/lib/auto-generate";
 import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairModelInput } from "../src/lib/sentence-repair";
+import { findComparisonPhraseSentences } from "../src/data/skills/threads-method";
 
 const source = readFileSync("src/lib/sentence-repair.ts", "utf8");
 assert.match(source, /reviseMode:\s*true/);
@@ -76,6 +78,46 @@ assert.match(newContrast.notes[0], /仍含對比句/);
 
 const adjacentTargets = sentenceRepairTargets("第一段不是員工問題。是備援設計沒有完成。第二段不是忙亂，而是分工不清。", "i8");
 assert.ok(adjacentTargets.some((target) => target.original === "第二段不是忙亂，而是分工不清。"), "相鄰句對比要點名實際存在的句子");
+
+// 有 F1 等其他硬問題時，三類逐句修正仍應啟動；其他問題留給原本流程處理。
+assert.equal(hasSentenceRepairCandidates(["F1 程式事實檢查：需要人工核對", "全篇最多一次對比句 實際計數：3 次"]), true);
+const mixed = [
+  "自然標題",
+  "",
+  "不是第一個版本，而是第二個版本。",
+  "",
+  "不是第三個版本，而是第四個版本。",
+  "",
+  "不是第五個版本，而是第六個版本。",
+].join("\n");
+const mixedTargets = sentenceRepairTargets(mixed, "i8");
+const mixedResult = await repairNamedSentences(mixed, mixedTargets, {
+  model: async (input) => ({ replacement: input.target.category === "comparison" ? "這是改好的直述句。" : input.target.original, provider: "openai" as const }),
+});
+assert.equal(findComparisonPhraseSentences(mixed).length, 3);
+assert.ok(findComparisonPhraseSentences(mixedResult.text).length <= 1, "有其他問題時，三句對比仍應修到只剩一處");
+
+// 第一次替換不合格時，第二次要帶著上一版與原因重試，並採用第二次直述句。
+let retryCalls = 0;
+let retryInput: SentenceRepairModelInput | null = null;
+const retryResult = await repairNamedSentences("自然標題\n\n不是原句，而是原句。", [
+  { original: "不是原句，而是原句。", category: "comparison" },
+], {
+  model: async (input) => {
+    retryCalls += 1;
+    if (retryCalls === 2) retryInput = input;
+    return retryCalls === 1
+      ? { replacement: "這句不是舊說法，而是新說法。", provider: "openai" as const }
+      : { replacement: "真正要處理的是新說法。", provider: "openai" as const };
+  },
+});
+assert.equal(retryCalls, 2);
+const retrySnapshot = retryInput as SentenceRepairModelInput | null;
+assert.ok(retrySnapshot);
+assert.ok(retrySnapshot.previousVersion?.includes("這句不是舊說法"));
+assert.ok(retrySnapshot.retryReason?.includes("對比句"));
+assert.match(retryResult.text, /真正要處理的是新說法/u);
+assert.equal(retryResult.skipped, 0);
 
 console.log("sentence-repair tests passed");
 })().catch((error) => {

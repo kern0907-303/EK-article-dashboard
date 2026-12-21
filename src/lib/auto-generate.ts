@@ -300,10 +300,18 @@ export interface GenerateResult {
   minorReviewTitles: string[];
   rewriteCount: number;
   finalContrastCount: number;
-  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean };
+  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean; finalHardIssues: string[] };
   reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
   articleReview?: ArticleReviewResult;
   cancelled?: true;
+}
+
+export function isSentenceRepairIssue(issue: string): boolean {
+  return /全篇最多一次對比句|實際計數：\d+ 次|標題不可以用先否定再肯定|標題.*對比|段落不要用很多人、大多數人等開頭|erick_rule:E3-opener/u.test(issue);
+}
+
+export function hasSentenceRepairCandidates(issues: string[]): boolean {
+  return issues.some(isSentenceRepairIssue);
 }
 
 /**
@@ -523,21 +531,20 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     beforeComparisonCount: countComparisonPhrases(draft),
     afterComparisonCount: countComparisonPhrases(draft),
     passed: reviewResult.finalHardIssues.length === 0,
+    finalHardIssues: [...reviewResult.finalHardIssues],
   };
   const sentenceRepairIssues = reviewResult.finalHardIssues;
-  const isSentenceRepairIssue = (issue: string): boolean =>
-    /全篇最多一次對比句|實際計數：\d+ 次|標題不可以用先否定再肯定|標題.*對比|段落不要用很多人、大多數人等開頭|erick_rule:E3-opener/u.test(issue);
-  if (sentenceRepairIssues.length && sentenceRepairIssues.every(isSentenceRepairIssue)) {
+  if (hasSentenceRepairCandidates(sentenceRepairIssues)) {
     const beforeComparisonCount = sentenceRepair.beforeComparisonCount;
     let total: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> = { repairs: 0, comparison: 0, title: 0, opener: 0, providers: [], skipped: 0, notes: [] };
     let passed = false;
-    for (let round = 0; round < 2; round += 1) {
+    for (let round = 0; round < 3; round += 1) {
       const currentIssues = hardCheck(draft);
       if (!currentIssues.length) {
         passed = true;
         break;
       }
-      if (!currentIssues.every(isSentenceRepairIssue)) break;
+      if (!hasSentenceRepairCandidates(currentIssues)) break;
       const result = await repairNamedSentences(draft, sentenceRepairTargets(draft, brandId), { brandName });
       draft = result.text;
       total = {
@@ -555,7 +562,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     const finalSentenceIssues = hardCheck(draft);
     passed = finalSentenceIssues.length === 0;
     reviewResult.finalHardIssues = finalSentenceIssues;
-    sentenceRepair = { ...total, beforeComparisonCount, afterComparisonCount, passed };
+    sentenceRepair = { ...total, beforeComparisonCount, afterComparisonCount, passed, finalHardIssues: finalSentenceIssues };
   }
   const finalContrastCount = countComparisonPhrases(draft);
   const finalErick = checkErickRules(draft, brandId).hits;
@@ -609,6 +616,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   if (sentenceRepair?.repairs) {
     styleNotes.push(`逐句修正：${sentenceRepair.repairs} 句（對比 ${sentenceRepair.comparison}、標題 ${sentenceRepair.title}、段首 ${sentenceRepair.opener}），模型 ${sentenceRepair.providers.join("/") || "unknown"}`);
   }
+  if (sentenceRepair?.notes.length) styleNotes.push(...sentenceRepair.notes.map((note) => `逐句修正備註：${note}`));
   styleNotes.push(...reviewAuditNotes);
 
   const leftover = draft.match(/【需補[^】]*】/g);

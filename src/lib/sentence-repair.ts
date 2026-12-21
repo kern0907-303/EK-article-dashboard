@@ -16,6 +16,8 @@ export interface SentenceRepairModelInput {
   previous: string;
   next: string;
   prompt: string;
+  previousVersion?: string;
+  retryReason?: string;
 }
 
 export interface SentenceRepairModelResult {
@@ -32,6 +34,7 @@ export interface SentenceRepairSummary {
   skipped: number;
   providers: Array<"openai" | "gemini">;
   notes: string[];
+  finalHardIssues?: string[];
 }
 
 export type SentenceRepairModel = (input: SentenceRepairModelInput) => Promise<SentenceRepairModelResult | null>;
@@ -73,6 +76,13 @@ function buildPrompt(input: SentenceRepairModelInput): string {
   const openerRule = input.target.category === "opener"
     ? "段落開頭不可使用很多人、大多數人、多數人、最近、有個人、有個女生、有個男生、在這個時代、你是否曾經、我們都知道。"
     : "";
+  const retry = input.previousVersion && input.retryReason
+    ? [
+        `上一個版本：${input.previousVersion}`,
+        `被擋的原因：${input.retryReason}`,
+        "請針對這個原因重新改寫，仍然只能回傳 replacement，其他文字不要動。",
+      ].join("\n")
+    : "";
   return [
     "你只做逐句修正，不要重寫全文。只能改指定的原句，其他文字一個字都不要動。",
     "【SENTENCE_REPAIR_JSON_V1】只回傳一個 JSON 物件：{\"replacement\":\"改好的同一句\"}，不要 Markdown、說明或多個版本。",
@@ -84,6 +94,7 @@ function buildPrompt(input: SentenceRepairModelInput): string {
     `上一句（只作上下文，不可修改）：${input.previous || "（無）"}`,
     `原句（唯一允許修改）：${input.target.original}`,
     `下一句（只作上下文，不可修改）：${input.next || "（無）"}`,
+    retry,
   ].filter(Boolean).join("\n");
 }
 
@@ -174,32 +185,59 @@ export async function repairNamedSentences(
     }
     const end = first + target.original.length;
     const context = sentenceAround(output, first, end);
-    const input: SentenceRepairModelInput = { target, brandName: options.brandName, ...context, prompt: "" };
-    input.prompt = buildPrompt(input);
-    let result: SentenceRepairModelResult | null = null;
-    try {
-      result = await model(input);
-    } catch (error) {
+    const baseInput: SentenceRepairModelInput = { target, brandName: options.brandName, ...context, prompt: "" };
+    let accepted: { replacement: string; result: SentenceRepairModelResult } | null = null;
+    let retryReason = "";
+    let previousVersion = "";
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const input: SentenceRepairModelInput = {
+        ...baseInput,
+        previousVersion: attempt > 0 ? previousVersion : undefined,
+        retryReason: attempt > 0 ? retryReason : undefined,
+      };
+      input.prompt = buildPrompt(input);
+      let result: SentenceRepairModelResult | null = null;
+      try {
+        result = await model(input);
+      } catch (error) {
+        retryReason = `模型呼叫失敗：${error instanceof Error ? error.message.slice(0, 120) : "未知錯誤"}`;
+        continue;
+      }
+      if (!result) {
+        retryReason = "模型回傳空內容";
+        continue;
+      }
+      const replacement = result ? extractReplacement(result.replacement) : "";
+      if (!replacement) {
+        retryReason = "模型回傳空內容";
+        continue;
+      }
+      if (replacement === target.original) {
+        previousVersion = replacement;
+        retryReason = "替換句跟原句一樣";
+        continue;
+      }
+      if (findComparisonPhraseSentences(replacement).length) {
+        previousVersion = replacement;
+        const word = replacement.match(/不是|並不是|不在|沒有|不需要|不代表|不一定|不只|與其|而是|只是|在於|更是|不如|表面上|看起來|以為|其實/u)?.[0];
+        retryReason = `替換句仍含對比句${word ? `（偵測到「${word}」）` : ""}`;
+        continue;
+      }
+      if (target.category === "title" && replacement.length > target.original.length + 5) {
+        previousVersion = replacement;
+        retryReason = `標題太長（${replacement.length} 字，原標題 ${target.original.length} 字，上限 ${target.original.length + 5}）`;
+        continue;
+      }
+      accepted = { replacement, result };
+      break;
+    }
+    if (!accepted) {
       skipped += 1;
-      notes.push(`模型失敗，跳過：${target.original}（${error instanceof Error ? error.message.slice(0, 120) : "未知錯誤"}）`);
+      notes.push(`兩次都不合格，跳過：${target.original}（${retryReason || "未知原因"}）`);
       continue;
     }
-    const replacement = result ? extractReplacement(result.replacement) : "";
-    if (!replacement || replacement === target.original) {
-      skipped += 1;
-      notes.push(`模型沒有提供新句子，跳過：${target.original}`);
-      continue;
-    }
-    if (findComparisonPhraseSentences(replacement).length) {
-      skipped += 1;
-      notes.push(`替換句仍含對比句，跳過：${target.original}`);
-      continue;
-    }
-    if (target.category === "title" && replacement.length > target.original.length + 5) {
-      skipped += 1;
-      notes.push(`標題改寫超過原長度 5 字，跳過：${target.original}`);
-      continue;
-    }
+    const replacement = accepted.replacement;
+    const result = accepted.result;
     output = output.slice(0, first) + replacement + output.slice(end);
     repairs += 1;
     if (target.category === "comparison") comparison += 1;
