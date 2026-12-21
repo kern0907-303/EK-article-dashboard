@@ -61,6 +61,7 @@ JSON 格式如下：
 export interface AIServiceResponse {
   content: string;
   dispatchData?: any; // 解析出來的 dispatch JSON 物件
+  provider?: "openai" | "gemini" | "anthropic" | "mock";
 }
 
 function getTimeoutSignal(ms: number): AbortSignal {
@@ -1362,6 +1363,9 @@ ${brandContext}`;
     const assignedMayaText = typeof subPromptsInput === "string"
       ? subPromptsInput
       : typeof subPromptsInput?.maya === "string" ? subPromptsInput.maya : "";
+    // 逐句修正是嚴格的單句 JSON 任務；不要把整篇 FB 寫作規則再次疊上去，避免模型重寫全文。
+    // 仍沿用 reviseMode 的供應商順序與 Anthropic 禁用閘門。
+    if (reviseMode && assignedMayaText.includes("SENTENCE_REPAIR_JSON_V1")) finalMayaPrompt = assignedMayaText;
     let flowStructureId: string | null = null;
     if (assignedMayaText.includes(FLOW_DIRECTIVE_MARK)) {
       const markLine = assignedMayaText.slice(assignedMayaText.indexOf(FLOW_DIRECTIVE_MARK)).split("\n")[0];
@@ -1403,7 +1407,11 @@ ${brandContext}`;
           : `${finalMayaPrompt}\n\n【格式重試】上一次回覆無法解析。這次請只輸出一個完整、合法的 JSON 物件，不要程式碼區塊、不要前言或結語；必須包含非空字串欄位 social_copy${storyArgument ? "，並依框架格式包含 story_thesis 欄位" : ""}${storyKnowledge.required ? "，並包含 citation_title 與 citation_author 欄位" : ""}。`;
         const response = await runQueryWithFallback(prompt, config, true, mayaPreferred, mayaOptions);
         try {
-          const result = robustJSONParse(response);
+          const parsed = robustJSONParse(response);
+          const result = reviseMode && finalMayaPrompt.includes("SENTENCE_REPAIR_JSON_V1")
+            && parsed && typeof parsed.replacement === "string" && !parsed.social_copy
+            ? { ...parsed, social_copy: JSON.stringify({ replacement: parsed.replacement }) }
+            : parsed;
           if (!result || typeof result.social_copy !== "string" || !result.social_copy.trim()) {
             throw new Error("回覆缺少非空的 social_copy 欄位");
           }
@@ -1500,6 +1508,7 @@ ${brandContext}`;
 
     return {
       content: "",
+      provider: mayaReport.provider as AIServiceResponse["provider"],
       dispatchData: {
         // 文體模式整篇清成純文字；其他框架（如品牌形象與故事）保留文案內容，但一律去掉破折號分隔線與小標記號
         social_copy: storyArgument

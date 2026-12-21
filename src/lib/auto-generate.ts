@@ -43,6 +43,7 @@ import { countComparisonPhrases, findComparisonPhraseSentences, THREADS_COMPARIS
 import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence, type FinalReviewSeverity } from "@/data/skills/threads-content-review";
 import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
 import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
+import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairSummary } from "@/lib/sentence-repair";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -299,6 +300,7 @@ export interface GenerateResult {
   minorReviewTitles: string[];
   rewriteCount: number;
   finalContrastCount: number;
+  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean };
   reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
   articleReview?: ArticleReviewResult;
   cancelled?: true;
@@ -455,28 +457,29 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   }
 
   const reviewSource = prompt;
+  const hardCheck = (text: string): string[] => {
+    const comparisonSentences = findComparisonPhraseSentences(text);
+    const comparisonCount = comparisonSentences.length;
+    const unsupportedFacts = findUnsupportedFactStatements(text, reviewSource);
+    const genreBlocks = blockingIssues(checkGenreText(text, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message);
+    const gateBlocks = gateBlockers(runQualityGate(text, { platform: "facebook" }, brandId)).map((issue) => issue.code.startsWith("erick_rule:") ? issue.code : `既有品管：${issue.message}`);
+    const titleComparison = findComparisonPhraseSentences(firstLine(text)).length > 0;
+    return [
+      ...(comparisonCount > 1 ? [`${THREADS_COMPARISON_RULE} 實際計數：${comparisonCount} 次，上限 1。請只保留一句，其餘改寫成直述句：${comparisonSentences.map((sentence, index) => `\n${index + 1}. ${sentence}`).join("")}`] : []),
+      ...(titleComparison ? ["標題不可以用先否定再肯定的句型"] : []),
+      ...unsupportedFacts.map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
+      ...genreBlocks,
+      ...gateBlocks,
+      ...erickRewriteReasons(checkErickRules(text, brandId).hits),
+      ...numerologyBlocks(text),
+      ...citationProblems(text),
+      ...(text.match(/【需補[^】]*】/g) ? ["正文仍含未補的標記，需補上依據或刪除。"] : []),
+    ].filter((issue, index, all) => all.indexOf(issue) === index);
+  };
   const reviewResult = await reviewWithRewrites({
     post: draft,
     maxRewrites: 2,
-    hardCheck: (text) => {
-      const comparisonSentences = findComparisonPhraseSentences(text);
-      const comparisonCount = comparisonSentences.length;
-      const unsupportedFacts = findUnsupportedFactStatements(text, reviewSource);
-      const genreBlocks = blockingIssues(checkGenreText(text, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message);
-      const gateBlocks = gateBlockers(runQualityGate(text, { platform: "facebook" }, brandId)).map((issue) => issue.code.startsWith("erick_rule:") ? issue.code : `既有品管：${issue.message}`);
-      const titleComparison = findComparisonPhraseSentences(firstLine(text)).length > 0;
-      return [
-        ...(comparisonCount > 1 ? [`${THREADS_COMPARISON_RULE} 實際計數：${comparisonCount} 次，上限 1。請只保留一句，其餘改寫成直述句：${comparisonSentences.map((sentence, index) => `\n${index + 1}. ${sentence}`).join("")}`] : []),
-        ...(titleComparison ? ["標題不可以用先否定再肯定的句型"] : []),
-        ...unsupportedFacts.map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
-        ...genreBlocks,
-        ...gateBlocks,
-        ...erickRewriteReasons(checkErickRules(text, brandId).hits),
-        ...numerologyBlocks(text),
-        ...citationProblems(text),
-        ...(text.match(/【需補[^】]*】/g) ? ["正文仍含未補的標記，需補上依據或刪除。"] : []),
-      ].filter((issue, index, all) => all.indexOf(issue) === index);
-    },
+    hardCheck,
     review: async (text, hardIssues) => {
       try {
         const reviewPrompt = buildFacebookContentReviewPrompt({
@@ -509,6 +512,51 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     },
   });
   draft = reviewResult.post;
+  let sentenceRepair: NonNullable<GenerateResult["sentenceRepair"]> = {
+    repairs: 0,
+    comparison: 0,
+    title: 0,
+    opener: 0,
+    providers: [],
+    skipped: 0,
+    notes: [],
+    beforeComparisonCount: countComparisonPhrases(draft),
+    afterComparisonCount: countComparisonPhrases(draft),
+    passed: reviewResult.finalHardIssues.length === 0,
+  };
+  const sentenceRepairIssues = reviewResult.finalHardIssues;
+  const isSentenceRepairIssue = (issue: string): boolean =>
+    /全篇最多一次對比句|實際計數：\d+ 次|標題不可以用先否定再肯定|標題.*對比|段落不要用很多人、大多數人等開頭|erick_rule:E3-opener/u.test(issue);
+  if (sentenceRepairIssues.length && sentenceRepairIssues.every(isSentenceRepairIssue)) {
+    const beforeComparisonCount = sentenceRepair.beforeComparisonCount;
+    let total: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> = { repairs: 0, comparison: 0, title: 0, opener: 0, providers: [], skipped: 0, notes: [] };
+    let passed = false;
+    for (let round = 0; round < 2; round += 1) {
+      const currentIssues = hardCheck(draft);
+      if (!currentIssues.length) {
+        passed = true;
+        break;
+      }
+      if (!currentIssues.every(isSentenceRepairIssue)) break;
+      const result = await repairNamedSentences(draft, sentenceRepairTargets(draft, brandId), { brandName });
+      draft = result.text;
+      total = {
+        repairs: total.repairs + result.repairs,
+        comparison: total.comparison + result.comparison,
+        title: total.title + result.title,
+        opener: total.opener + result.opener,
+        providers: [...new Set([...total.providers, ...result.providers])],
+        skipped: total.skipped + result.skipped,
+        notes: [...total.notes, ...result.notes],
+      };
+      if (!result.repairs && !result.skipped) break;
+    }
+    const afterComparisonCount = countComparisonPhrases(draft);
+    const finalSentenceIssues = hardCheck(draft);
+    passed = finalSentenceIssues.length === 0;
+    reviewResult.finalHardIssues = finalSentenceIssues;
+    sentenceRepair = { ...total, beforeComparisonCount, afterComparisonCount, passed };
+  }
   const finalContrastCount = countComparisonPhrases(draft);
   const finalErick = checkErickRules(draft, brandId).hits;
   const erickNotes = erickMinorTitles(finalErick);
@@ -558,6 +606,9 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     `最終稿對比句計數：${finalContrastCount}（上限 1）`,
     `內容審稿重寫次數：${reviewResult.rewriteCount}`,
   ];
+  if (sentenceRepair?.repairs) {
+    styleNotes.push(`逐句修正：${sentenceRepair.repairs} 句（對比 ${sentenceRepair.comparison}、標題 ${sentenceRepair.title}、段首 ${sentenceRepair.opener}），模型 ${sentenceRepair.providers.join("/") || "unknown"}`);
+  }
   styleNotes.push(...reviewAuditNotes);
 
   const leftover = draft.match(/【需補[^】]*】/g);
@@ -608,6 +659,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     minorReviewTitles,
     rewriteCount: reviewResult.rewriteCount,
     finalContrastCount,
+    sentenceRepair,
     reviewHistory: reviewResult.reviewHistory,
     articleReview,
   };
