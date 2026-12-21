@@ -186,7 +186,13 @@ type AIResponseReport = {
   responsePreview?: string;
 };
 
-type ProviderCallOptions = { maxTokens?: number; timeoutMs?: number; report?: AIResponseReport };
+type ProviderCallOptions = {
+  maxTokens?: number;
+  timeoutMs?: number;
+  report?: AIResponseReport;
+  /** 修改模式只允許 OpenAI 優先、Gemini 備援，不得退回 Anthropic。 */
+  allowAnthropicFallback?: boolean;
+};
 
 function safeResponsePreview(text: string): string {
   return text
@@ -267,6 +273,11 @@ async function runQueryWithFallback(
     providersToTry.push("anthropic", "openai", "gemini");
   } else {
     providersToTry.push("openai", "gemini", "anthropic");
+  }
+  if (opts?.allowAnthropicFallback === false) {
+    const withoutAnthropic = providersToTry.filter((provider) => provider !== "anthropic");
+    providersToTry.length = 0;
+    providersToTry.push(...withoutAnthropic);
   }
 
   const validProviders = providersToTry.filter(p => {
@@ -1376,10 +1387,15 @@ ${brandContext}`;
         if (flowStructureId) finalMayaPrompt += `\n\n${buildFlowStructureDirective(flowStructureId, brandName)}`;
       }
     }
-    const mayaPreferred: "anthropic" | "gemini" = reviseMode ? "gemini" : "anthropic";
+    const mayaPreferred: "openai" | "anthropic" = reviseMode ? "openai" : "anthropic";
     console.log(`[callErickCOO] ${reviseMode ? `Revise mode: Maya only (${mayaPreferred})` : `Running Iris (gemini) and Maya (anthropic${genre?.settings ? ", genre=" + genre.settings.genre : ""}) concurrently...`}`);
     const runMayaWithJSONRetry = async (): Promise<{ result: any; response: string }> => {
-      const mayaOptions: ProviderCallOptions = { maxTokens: 12000, timeoutMs: 120000, report: mayaReport };
+      const mayaOptions: ProviderCallOptions = {
+        maxTokens: 12000,
+        timeoutMs: 120000,
+        report: mayaReport,
+        allowAnthropicFallback: !reviseMode,
+      };
       let lastParseError: unknown;
       for (let attempt = 0; attempt < 2; attempt++) {
         const prompt = attempt === 0

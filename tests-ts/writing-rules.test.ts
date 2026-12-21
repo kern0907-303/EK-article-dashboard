@@ -95,6 +95,20 @@ assert.deepEqual(findUnsupportedFactStatements("1897 年某公司搬到新工廠
 assert.deepEqual(findUnsupportedFactStatements("二十坪的店面月租三十萬。", "二十多坪的店面月租三十萬。"), ["二十坪的店面月租三十萬。"], "來源的約略坪數不能被收窄成精確數字");
 assert.deepEqual(findUnsupportedFactStatements("二十多坪的店面月租三十萬。", "二十多坪的店面月租三十萬。"), [], "保留來源的約略坪數語氣時通過 F1");
 assert.deepEqual(findUnsupportedFactStatements("二十多坪的店面月租三十萬。", "二十坪的店面月租三十萬。"), [], "來源精確坪數可以概括為約略數字");
+const f1WhitelistCases = [
+  "今天花十分鐘就能做的盤點",
+  "花三秒鐘看著鏡子裡的眼睛",
+  "讓肩膀自然下沉三秒鐘。",
+  "今晚睡前，你可以用三分鐘做一個最小的動作：",
+  "以 1986 年 10 月 4 日為例，全部數字加起來是 29，2 加 9 是 11，1 加 1 是 2，主命數就是 2。",
+  "你可以把西元生日的年月日八個數字逐位相加，得到的數字再逐位相加，直到剩下個位數。",
+  "文中引用的觀點，出自方洙正所著《用心休息》。",
+];
+for (const sentence of f1WhitelistCases) {
+  assert.deepEqual(findUnsupportedFactStatements(sentence, "核可書單包含方洙正《用心休息》。"), [], `F1 白名單放行：${sentence}`);
+}
+assert.deepEqual(findUnsupportedFactStatements("這個管理盲點普遍存在於不同經營場景。", "沒有相關統計。"), ["這個管理盲點普遍存在於不同經營場景。"], "普遍存在的群體概括維持擋下");
+assert.deepEqual(findUnsupportedFactStatements("兩年後交給第二代員工帶，內容剩下七成。", "家族企業交接。"), ["兩年後交給第二代員工帶，內容剩下七成。"], "內容剩下七成必須維持 F1 擋下");
 const ablSource = "有在上班，同時準備證照類考試，已考兩次未過，分別只差一分和四分，現在要準備第三次。";
 const ablPost = "讀書時間夠，但考場裡什麼都找不到。\n\n已經考兩次、都只差幾分的人，問題通常不在熟練度。我認為卡住的地方是：你在書桌前記住的東西，到了考場會因為壓力提取不出來。\n\n今天可以試一個動作：選三題你本來就會的題目，站起來、換到另一個房間、限時作答。做完記下你卡住的那一題，那才是你真正需要多練的地方。\n\n你上次考場最卡的是哪一科？";
 const unsupportedModelF1 = parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"只修正文句。"}');
@@ -299,6 +313,9 @@ assert.ok(autoGenerateSource.includes("buildFacebookContentReviewPrompt"), "FB �
 assert.ok(autoGenerateSource.includes("noCitationStory: /【不引用】/u.test(prompt)"), "不引用例外加在 flow structure 生成指令");
 assert.ok(autoGenerateSource.includes("【最高優先｜題目含不引用】") && autoGenerateSource.includes("不寫故事、案例或比喻"), "不引用限制必須放在 FB 完整提示詞末尾並優先於通用文體指令");
 assert.ok(autoGenerateSource.includes("const reviewSource = prompt;"), "FB 的 F1 只能以題目 prompt 作為事實依據");
+assert.ok(autoGenerateSource.includes("maxRewrites: 2"), "FB reviewWithRewrites 最多重寫兩次");
+assert.ok(autoGenerateSource.includes("標題不可以用先否定再肯定的句型"), "標題對比句要被硬檢查點名");
+assert.ok(autoGenerateSource.includes("實際計數：${comparisonCount} 次，上限 1。請只保留一句"), "對比句硬檢查要列出原句與上限");
 assert.ok(autoGenerateSource.includes("finalSeverity === \"major\"") && autoGenerateSource.includes("finalSeverity === \"minor\""));
 assert.ok(autoGenerateSource.includes("標題移除【】樣板符號") && autoGenerateSource.includes("正文不用⇨箭頭鏈"));
 const tickSource = readFileSync("src/app/api/auto-pipeline/tick/route.ts", "utf8");
@@ -313,6 +330,7 @@ assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: ["T
 assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: ["F1"], hardIssues: [], comparisonCount: 0 }), "major");
 assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: [], hardIssues: [], comparisonCount: 2 }), "major");
 assert.equal(classifyFinalReviewSeverity({ reviewPass: false, failedRuleIds: [], hardIssues: ["paragraph_over_80_chars"], comparisonCount: 0 }), "major");
+assert.equal(classifyFinalReviewSeverity({ reviewPass: true, failedRuleIds: [], hardIssues: ["標題不可以用先否定再肯定的句型"], comparisonCount: 1 }), "major");
 assert.equal(classifyFinalReviewSeverity({ reviewPass: true, failedRuleIds: [], hardIssues: [], comparisonCount: 1 }), "pass");
 assert.deepEqual(minorReviewRuleTitles(["A3", "T5", "K3"]), ["觀點要跟主流不一樣", "用讀者的話，不用我們的話", "短段落，一段一個意思"]);
 const migration = readFileSync("docs/sql/2026-12-09_threads_writing_rules_metadata.sql", "utf8");

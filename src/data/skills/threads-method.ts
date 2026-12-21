@@ -45,9 +45,13 @@ function termMatches(text: string, terms: readonly string[]): Array<{ start: num
 }
 
 /** 同句及相鄰句否定接肯定的通用對比計數，供 Threads 與 Facebook 共用。 */
-export function countComparisonPhrases(text: string): number {
-  const sentences = String(text || "").split(/[。！？!?\n]+/u).map((part) => part.trim()).filter(Boolean);
-  let count = 0;
+export function findComparisonPhraseSentences(text: string): string[] {
+  // 保留句末標點，讓重寫理由能逐字指出原句；匹配規則本身仍沿用原本的分句邏輯。
+  const sentences = String(text || "").split(/(?<=[。！？!?])|\n+/u).map((part) => part.trim()).filter(Boolean);
+  const hits: string[] = [];
+  const record = (sentence: string, count = 1): void => {
+    for (let index = 0; index < count; index += 1) hits.push(sentence);
+  };
   for (let index = 0; index < sentences.length; index += 1) {
     const negations = termMatches(sentences[index], COMPARISON_NEGATIONS);
     const turns = termMatches(sentences[index], COMPARISON_TURNS);
@@ -58,7 +62,7 @@ export function countComparisonPhrases(text: string): number {
       const turnIndex = turns.findIndex((turn, turnIdx) => turn.start >= negation.end && !usedTurns.has(turnIdx));
       if (turnIndex >= 0) {
         usedTurns.add(turnIndex);
-        count += 1;
+        record(sentences[index]);
         localMatches += 1;
       } else {
         unmatchedNegations += 1;
@@ -68,19 +72,24 @@ export function countComparisonPhrases(text: string): number {
       const nextTurns = termMatches(sentences[index + 1], COMPARISON_TURNS);
       const nextNegations = termMatches(sentences[index + 1], COMPARISON_NEGATIONS);
       const leadingTurns = nextTurns.filter((turn) => !nextNegations.some((negation) => negation.start < turn.start));
-      count += Math.min(unmatchedNegations, leadingTurns.length);
+      record(`${sentences[index]} ${sentences[index + 1]}`, Math.min(unmatchedNegations, leadingTurns.length));
     }
     const legacySpokenContrast = /說的是[^。！？\n]{0,100}?更[^。！？\n]{0,30}?的[，、\s]*是/gu;
-    count += (sentences[index].match(legacySpokenContrast) || []).length;
-    if (sentences[index].includes("說的是") && sentences[index + 1] && /更[^。！？\n]{0,30}?的[，、\s]*是/u.test(sentences[index + 1])) count += 1;
+    record(sentences[index], (sentences[index].match(legacySpokenContrast) || []).length);
+    if (sentences[index].includes("說的是") && sentences[index + 1] && /更[^。！？\n]{0,30}?的[，、\s]*是/u.test(sentences[index + 1])) record(`${sentences[index]} ${sentences[index + 1]}`);
     for (const { lead, turn } of STRUCTURAL_COMPARISONS) {
       const withinSentence = new RegExp(`${lead}[^。！？!?\\n]{0,120}?(?:${turn})`, "gu");
       const matches = sentences[index].match(withinSentence) || [];
-      count += matches.length;
-      if (!matches.length && sentences[index + 1] && sentences[index].includes(lead) && new RegExp(turn, "u").test(sentences[index + 1])) count += 1;
+      record(sentences[index], matches.length);
+      if (!matches.length && sentences[index + 1] && sentences[index].includes(lead) && new RegExp(turn, "u").test(sentences[index + 1])) record(`${sentences[index]} ${sentences[index + 1]}`);
     }
   }
-  return count;
+  return hits;
+}
+
+/** 同句及相鄰句否定接肯定的通用對比計數，供 Threads 與 Facebook 共用。 */
+export function countComparisonPhrases(text: string): number {
+  return findComparisonPhraseSentences(text).length;
 }
 
 export const THREADS_EXAMPLE_QUESTIONS = [

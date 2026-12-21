@@ -19,6 +19,17 @@ const NUMBER_FACT = /(?<!第)(?<!哪)(?<!每)(?<!某)(\d[\d,.]*|[零〇一二兩
 const YEAR_FACT = /(?<!\d)(?:1[5-9]\d{2}|20\d{2}|21\d{2})年?/gu;
 const STAT_FACT = /(?:(?:大多數|多數|大部分|大部份|多半|許多|很多|不少)(?:人|父母|媽媽|母親|爸爸|父親|家長|管理者|老闆|企業主|企業|公司|關係|家庭|孩子|員工|顧客)|普遍(?:認為|都|存在))/u;
 const READER_ACTION_FACT = /(?:[一二兩三四五六七八九十\d]+個?(?:動作|步驟|欄位)|找一份|寫下|寫一句|寫一遍|列出|記下|標記|準備|畫出|填寫|填完|打開|安排|設定|選出|對照|檢查|圈起來|圈出|坐下來|動手|開始|試著|試一次|計時|練習|提取|作答|默寫|複習|重做|排練|把[^。！？\n]{0,24}(?:唸出|念出|蓋住|遮住|寫|讀|找|看|填|圈|問|做|練|計時|選|記|列|整理|準備|試|放|擺|排列|對齊)|問(?:一個)?問題|問完|停一秒|開口|花.{0,8}時間|填一次|不用開會|不用換教材|不用(?:花|另外排|額外排)|不必花|無須花|分鐘[^。！？\n]{0,10}(?:做|完成))/u;
+/** 2026-12-21 F1 誤判白名單：讀者操作時間、生命數字算法示範與核可書單引用不是外部世界事實。 */
+export const F1_READER_ACTION_WHITELIST = [
+  /^(?:今天)?花[零〇一二兩三四五六七八九十\d]+(?:秒鐘|分鐘|小時)[^。！？\n]{0,50}(?:看著|做|完成|動作|盤點)/u,
+  /^讓[^。！？\n]{0,35}(?:下沉|抬起|閉上|放下|停)[^。！？\n]{0,15}[零〇一二兩三四五六七八九十\d]+(?:秒鐘|分鐘)/u,
+  /^(?:今晚睡前|睡前)[^。！？\n]{0,30}(?:用|花)[零〇一二兩三四五六七八九十\d]+(?:秒鐘|分鐘|小時)[^。！？\n]{0,40}(?:動作|做)/u,
+] as const;
+export const F1_NUMEROLOGY_WHITELIST = [
+  /^以\s*\d{4}\s*年[^。！？\n]{0,180}(?:全部數字加起來|逐位相加|主命數)/u,
+  /(?:西元生日|生日)[^。！？\n]{0,120}(?:逐位相加|剩下個位數)/u,
+] as const;
+export const F1_APPROVED_CITATION_WHITELIST = /文中引用的觀點，出自([^。！？\n]{1,80})所著《([^》]{1,80})》/u;
 const A3_BASELINE = /(?:留言(?:區)?[^。！？\n]{0,40}(?:說|認為|覺得|主張|多數|主流)|(?:常見|主流|普遍|一般人|多數人|大多數人)(?:的)?(?:說法|看法|觀點|認為|覺得)|大家(?:都|常|普遍)?(?:說|認為|覺得)|直覺說法)/u;
 const WORLD_CLAIM = /(?:研究(?:顯示|指出|發現)|統計(?:顯示|指出)|數據(?:顯示|指出)|調查(?:顯示|發現)|歷史事件|史料|造成|導致|上升|下降|增加|減少|達到)/u;
 const QUESTION_SENTENCE = /(?:[？?]|(?:嗎|呢|何時|如何|怎麼|哪(?:一天|一筆|一個|一項|一年))\s*[」』】）)]*|(?:你|你們|讀者)?[^。！？]{0,50}是否[^。！？]*[。！？]?)[.。！？]?$/u;
@@ -75,11 +86,19 @@ function numericFactKeys(text: string): Set<string> {
   return keys;
 }
 
+function isF1WhitelistedSentence(sentence: string, source: string): boolean {
+  if (F1_READER_ACTION_WHITELIST.some((pattern) => pattern.test(sentence))) return true;
+  if (F1_NUMEROLOGY_WHITELIST.some((pattern) => pattern.test(sentence))) return true;
+  const citation = sentence.match(F1_APPROVED_CITATION_WHITELIST);
+  return Boolean(citation && source.includes(citation[1]) && source.includes(citation[2]));
+}
+
 /** Deterministic guard for unsupported world facts; reader actions/questions are not factual claims. */
 export function findUnsupportedFactStatements(post: string, source: string): string[] {
   const sourceNumbers = numericFactKeys(source);
   return [...new Set(String(post || "").split(FACT_SENTENCE_SPLIT).map((item) => item.trim()).filter(Boolean).filter((sentence) => {
     if (QUESTION_SENTENCE.test(sentence) || /(?:假設|假想|假設情境)/u.test(sentence)) return false;
+    if (isF1WhitelistedSentence(sentence, source)) return false;
     if (source.includes(sentence)) return false;
     const unsupportedYear = [...sentence.matchAll(YEAR_FACT)].some((match) => !source.includes(match[0]));
     const readerAction = READER_ACTION_FACT.test(sentence) && !WORLD_CLAIM.test(sentence);
@@ -132,7 +151,7 @@ export function classifyFinalReviewSeverity(input: {
   const failed = new Set(input.failedRuleIds);
   const severeRule = ["F1", "X1", "X2", "X3"].some((id) => failed.has(id));
   const severeHardIssue = input.hardIssues.some((issue) =>
-    /(?:erick_rule|comparison_phrase_over_once|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
+    /(?:erick_rule|comparison_phrase_over_once|標題不可以用先否定再肯定|標題.*對比|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
   );
   if (severeRule || severeHardIssue || input.comparisonCount > 1) return "major";
   if (input.hasMinorIssues || !input.reviewPass || input.failedRuleIds.length || input.hardIssues.length) return "minor";

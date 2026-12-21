@@ -25,7 +25,8 @@ assert.ok(revise.length < firstDraftCitation.length, "修改提示詞要比單�
 // 重寫要跳過 Iris 並改用便宜模型
 const provider = readFileSync("src/lib/ai-provider.ts", "utf8");
 assert.ok(provider.includes("subPromptsInput.reviseMode === true"), "要能辨識修改模式");
-assert.ok(/reviseMode \? "gemini" : "anthropic"/.test(provider), "修改模式要用便宜模型");
+assert.ok(/reviseMode \? "openai" : "anthropic"/.test(provider), "修改模式要優先使用 OpenAI");
+assert.ok(provider.includes("allowAnthropicFallback: !reviseMode"), "修改模式不可退回 Anthropic");
 assert.ok(/reviseMode[\s\S]{0,120}?Promise\.resolve\('\{"seo_keywords"/.test(provider), "修改模式要跳過 Iris");
 assert.ok(provider.includes('runQueryWithFallback(prompt, config, true, mayaPreferred, mayaOptions)'), "Maya 要吃得到這個選擇");
 

@@ -27,9 +27,12 @@ function authorized(req: NextRequest): boolean {
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: "未授權" }, { status: 401 });
 
+  // 海巡標題不得使用先否定再肯定的對比型；其他既有用途仍保留完整 TITLE_STYLE_IDS。
+  const pipelineTitleStyleIds = TITLE_STYLE_IDS.map((id) => id).filter((id) => id !== "contrast");
+
   const titleBlock = [
     "【標題型清單，每篇必須挑一型】",
-    ...TITLE_STYLE_IDS.map((id) => {
+    ...pipelineTitleStyleIds.map((id) => {
       const style = TITLE_STYLES[id];
       return `${style.name}（${CATEGORY_NAME[style.category]}型）：${style.rule}`;
     }),
@@ -44,7 +47,7 @@ export async function GET(req: NextRequest) {
   const mix = [
     "【標題型的挑選比例】",
     `成功標題分三類：自身利益、新聞、好奇心。自身利益最重要，好奇心單獨使用時效果最弱也最不穩定。`,
-    `同一批裡，自身利益型要占多數，好奇心型最多 ${Math.max(1, Math.round(TITLE_STYLE_IDS.length / 4))} 篇。`,
+    `同一批裡，自身利益型要占多數，好奇心型最多 ${Math.max(1, Math.round(pipelineTitleStyleIds.length / 4))} 篇。`,
     "好奇心型要搭配一個讀者能得到的東西，不可以只留懸念。",
     "標題型要分散：同一批裡同一個標題型最多 2 篇，不可以連續兩篇同型。全部標題不要都是同樣長度的逗號長句，至少要有一篇 14 字以內的短標題。",
     "開場型同樣分散，同一批同型最多 2 篇，不可以連續兩篇同型，而且標題型與開場型不要用同一個手法。",
@@ -63,7 +66,7 @@ export async function GET(req: NextRequest) {
     structureVersion: FLOW_STRUCTURE_VERSION,
     categoryWeight: CATEGORY_WEIGHT,
     counts: {
-      titleStyles: TITLE_STYLE_IDS.length,
+      titleStyles: pipelineTitleStyleIds.length,
       openingStyles: OPENING_STYLE_IDS.length,
       copyTypes: COPY_TYPE_IDS.length,
       flowStructures: FLOW_STRUCTURE_IDS.length,

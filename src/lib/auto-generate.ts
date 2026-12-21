@@ -39,7 +39,7 @@ import { uploadPublicJpeg } from "@/lib/social-image-server";
 import { getPipelineProvider } from "@/lib/ai-setting-server";
 import { buildProjectFactsDirective } from "@/lib/projects-server";
 import { buildWritingRulesPrompt } from "@/data/skills/writing-rules";
-import { countComparisonPhrases, THREADS_COMPARISON_RULE } from "@/data/skills/threads-method";
+import { countComparisonPhrases, findComparisonPhraseSentences, THREADS_COMPARISON_RULE } from "@/data/skills/threads-method";
 import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence, type FinalReviewSeverity } from "@/data/skills/threads-content-review";
 import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
 import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
@@ -457,14 +457,17 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const reviewSource = prompt;
   const reviewResult = await reviewWithRewrites({
     post: draft,
-    maxRewrites: 1,
+    maxRewrites: 2,
     hardCheck: (text) => {
-      const comparisonCount = countComparisonPhrases(text);
+      const comparisonSentences = findComparisonPhraseSentences(text);
+      const comparisonCount = comparisonSentences.length;
       const unsupportedFacts = findUnsupportedFactStatements(text, reviewSource);
       const genreBlocks = blockingIssues(checkGenreText(text, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message);
       const gateBlocks = gateBlockers(runQualityGate(text, { platform: "facebook" }, brandId)).map((issue) => issue.code.startsWith("erick_rule:") ? issue.code : `既有品管：${issue.message}`);
+      const titleComparison = findComparisonPhraseSentences(firstLine(text)).length > 0;
       return [
-        ...(comparisonCount > 1 ? [`${THREADS_COMPARISON_RULE} 實際計數：${comparisonCount} 次。`] : []),
+        ...(comparisonCount > 1 ? [`${THREADS_COMPARISON_RULE} 實際計數：${comparisonCount} 次，上限 1。請只保留一句，其餘改寫成直述句：${comparisonSentences.map((sentence, index) => `\n${index + 1}. ${sentence}`).join("")}`] : []),
+        ...(titleComparison ? ["標題不可以用先否定再肯定的句型"] : []),
         ...unsupportedFacts.map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
         ...genreBlocks,
         ...gateBlocks,

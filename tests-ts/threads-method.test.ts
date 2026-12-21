@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   THREADS_EXAMPLE_QUESTIONS, THREADS_HOOK_IDS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
-  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSceneSummary, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, countComparisonPhrases,
+  THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSceneSummary, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, countComparisonPhrases, findComparisonPhraseSentences,
   checkThreadsParagraphs, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
@@ -93,6 +93,12 @@ assert.ok(checkThreadsV2HardRules(twoNotIs).hits.includes("comparison_phrase_ove
 const allComparisonForms = "沒有說錯，只是漏了重點。不一定是準備不足。說的是忙，但更難的是沒人接手。與其硬撐，不如先分工。不只省時間，更減少重工。";
 assert.equal(checkThreadsWarnings(allComparisonForms).comparisonPhraseCount, 5);
 assert.equal(countComparisonPhrases("我沒有選今天。\n只是先把資料整理好。"), 1, "否定與肯定轉折可以出現在相鄰兩句");
+const comparisonSentences = findComparisonPhraseSentences("不是努力不夠，而是規則沒有對齊。表面上沒事，底層其實已經改變。我以為會很順，其實第一步就偏了。");
+assert.equal(comparisonSentences.length, countComparisonPhrases("不是努力不夠，而是規則沒有對齊。表面上沒事，底層其實已經改變。我以為會很順，其實第一步就偏了。"), "對比句清單與計數必須共用同一套規則");
+assert.ok(comparisonSentences.some((sentence) => sentence.includes("不是努力不夠")));
+assert.ok(comparisonSentences.some((sentence) => sentence.includes("表面上沒事")));
+assert.ok(comparisonSentences.some((sentence) => sentence.includes("我以為會很順")));
+assert.equal(findComparisonPhraseSentences("不是能力不夠，是判斷標準不清楚").length, 1, "標題對比句也要被同一個 helper 點名");
 const v21Regression = JSON.parse(readFileSync("tests-fixtures/writing-review-regressions-v2_1.json", "utf8")) as Record<string, string>;
 assert.equal(countComparisonPhrases(v21Regression.nas_threads_v2_1_final), 3, "NAS v2.1 最終稿必須算出三次");
 assert.equal(countComparisonPhrases(v21Regression.nas_threads_2026_12_08), 3, "12/8 NAS 試稿必須算出三次");
