@@ -58,16 +58,17 @@ function safeProviderError(error: unknown): string {
     .slice(0, 240);
 }
 
-async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void): Promise<string> {
+async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void, maxTokens = 1200): Promise<string> {
   const config = getAIConfig();
   const model = modelFor(provider, config);
+  const outputLimit = Math.max(1, Math.floor(maxTokens));
   let response: Response;
   if (provider === "openai") {
     if (!config.apiKey) throw new Error("OpenAI 金鑰未設定");
     response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.apiKey },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: 1200 }),
+      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: outputLimit }),
       signal: AbortSignal.timeout(75_000),
     });
   } else if (provider === "anthropic") {
@@ -75,7 +76,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": config.anthropicApiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model, max_tokens: 1200, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({ model, max_tokens: outputLimit, messages: [{ role: "user", content: prompt }] }),
       signal: AbortSignal.timeout(75_000),
     });
   } else {
@@ -84,7 +85,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 1200 } }),
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: outputLimit } }),
       signal: AbortSignal.timeout(75_000),
     });
   }
@@ -177,7 +178,25 @@ export async function callConfiguredTextModelOnceWithUsage(prompt: string, provi
  * 故事稿的重寫／逐句修正專用路由：只允許 OpenAI 優先、Gemini 備援。
  * 這條路徑刻意不把 Anthropic 放進候選，避免修正時又回到初稿模型。
  */
-export async function callStoryRevisionText(prompt: string): Promise<{ text: string; provider: "openai" | "gemini" }> {
+export function parseStoryRevisionContent(value: unknown): string {
+  const raw = String(value || "").trim();
+  const first = raw.indexOf("{");
+  const last = raw.lastIndexOf("}");
+  if (first < 0 || last <= first) throw new Error("故事稿重寫回覆不是完整 JSON");
+  let parsed: Record<string, unknown>;
+  try {
+    const value = JSON.parse(raw.slice(first, last + 1));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("JSON 不是物件");
+    parsed = value as Record<string, unknown>;
+  } catch {
+    throw new Error("故事稿重寫回覆 JSON 解析失敗");
+  }
+  const text = parsed.social_copy ?? parsed.replacement;
+  if (typeof text !== "string" || !text.trim()) throw new Error("故事稿重寫回覆缺少內容");
+  return text.trim();
+}
+
+export async function callStoryRevisionText(prompt: string, maxTokens = 1200): Promise<{ text: string; provider: "openai" | "gemini" }> {
   const config = getAIConfig();
   const providers: Array<"openai" | "gemini"> = ["openai", "gemini"];
   const failures: string[] = [];
@@ -185,7 +204,7 @@ export async function callStoryRevisionText(prompt: string): Promise<{ text: str
     const hasKey = provider === "openai" ? Boolean(config.apiKey) : Boolean(config.geminiApiKey);
     if (!hasKey) continue;
     try {
-      return { text: await requestText(provider, prompt), provider };
+      return { text: await requestText(provider, prompt, undefined, maxTokens), provider };
     } catch (error) {
       failures.push(`${provider}: ${safeProviderError(error)}`);
     }

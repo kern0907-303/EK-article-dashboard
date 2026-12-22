@@ -41,10 +41,10 @@ import { buildProjectFactsDirective } from "@/lib/projects-server";
 import { buildWritingRulesPrompt } from "@/data/skills/writing-rules";
 import { countComparisonPhrases, findComparisonPhraseSentences, THREADS_COMPARISON_RULE } from "@/data/skills/threads-method";
 import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence, type FinalReviewSeverity } from "@/data/skills/threads-content-review";
-import { callConfiguredTextModelOnce, callStoryRevisionText } from "@/lib/ai-text";
+import { callConfiguredTextModelOnce, callStoryRevisionText, parseStoryRevisionContent } from "@/lib/ai-text";
 import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
 import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairSummary } from "@/lib/sentence-repair";
-import { buildOfflineStoryDraft, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, storyAbstractWordIssues, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
+import { buildOfflineStoryDraft, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, replaceStoryParagraph, storyAbstractWordIssues, storyBodyParagraphs, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -391,19 +391,6 @@ async function checkStorySentenceSemantics(input: {
   return { ok: true };
 }
 
-function storyParagraphs(text: string): string[] {
-  return String(text || "").split(/\n{2,}/u).map((part) => part.trim()).filter(Boolean);
-}
-
-function replaceStoryParagraph(text: string, paragraphNumber: number, replacement: string): string {
-  if (!replacement.trim()) return text;
-  const chunks = String(text || "").split(/\n{2,}/u);
-  const index = paragraphNumber;
-  if (index < 1 || index >= chunks.length) return text;
-  chunks[index] = replacement.trim();
-  return chunks.join("\n\n");
-}
-
 async function auditAndRepairStoryBlueprint(text: string, blueprint: StoryBlueprint): Promise<{ text: string; issues: string[]; providers: string[] }> {
   const prompt = buildStoryBlueprintAuditPrompt(text, blueprint);
   const response = await callConfiguredTextModelOnce(prompt, "openai");
@@ -418,8 +405,8 @@ async function auditAndRepairStoryBlueprint(text: string, blueprint: StoryBluepr
     const step = blueprint.steps.find((item) => item.name === stepName);
     const auditStep = audit?.steps.find((item) => item.name === stepName);
     const paragraph = auditStep?.paragraph || step?.paragraphs[0] || 1;
-    const chunks = storyParagraphs(repaired);
-    const current = chunks[paragraph] || "";
+    const paragraphs = storyBodyParagraphs(repaired);
+    const current = paragraphs[paragraph - 1] || "";
     if (!current) continue;
     const repairPrompt = [
       "【STORY_BLUEPRINT_PARAGRAPH_REPAIR_JSON_V1】只重寫指定的一段，其他段落完全不動。",
@@ -700,10 +687,9 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
           let revisedText = "";
           let revisedReminders: unknown;
           if (isStoryMode) {
-            const revised = await callStoryRevisionText(rewritePrompt);
+            const revised = await callStoryRevisionText(rewritePrompt, 4000);
             if (!rewriteProviders.includes(revised.provider)) rewriteProviders.push(revised.provider);
-            const parsed = parseJsonObject(revised.text);
-            revisedText = String(parsed?.social_copy || parsed?.replacement || revised.text);
+            revisedText = parseStoryRevisionContent(revised.text);
           } else {
             const revised = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
               reviseMode: true, maya: rewritePrompt, iris: "",

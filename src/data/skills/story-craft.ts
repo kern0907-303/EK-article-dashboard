@@ -219,10 +219,39 @@ export function buildStoryBlueprintAuditPrompt(text: string, blueprint: StoryBlu
   return [
     "【STORY_BLUEPRINT_AUDIT_JSON_V1】只檢查正文有沒有照招式藍圖落實，不要改正文。",
     `招式藍圖：${JSON.stringify(blueprint)}`,
-    `正文：\n${text}`,
+    "正文段落編號從 1 開始，標題不算正文段落；回傳的 paragraph 必須使用這個編號。",
+    `正文：\n${formatStoryBlueprintAuditText(text)}`,
     "逐步回傳 JSON：{\"steps\":[{\"name\":\"步驟名\",\"paragraph\":1,\"sentence\":\"正文中對應的原句\",\"found\":true}] }。",
     "每一步都要指出實際段落編號與原句；找不到就 paragraph 填 null、sentence 留空、found 填 false。只回傳 JSON，不要解說。",
   ].join("\n");
+}
+
+function splitStoryParagraphs(text: string): string[] {
+  return String(text || "").split(/\n{2,}/u).map((part) => part.trim()).filter(Boolean);
+}
+
+/** 故事藍圖的段落編號只計正文，標題固定不算第 1 段。 */
+export function storyBodyParagraphs(text: string): string[] {
+  return splitStoryParagraphs(text).slice(1);
+}
+
+export function formatStoryBlueprintAuditText(text: string): string {
+  const parts = splitStoryParagraphs(text);
+  const title = parts[0] || "";
+  return [
+    `標題（不計入正文段落編號）：${title}`,
+    ...parts.slice(1).map((paragraph, index) => `第 ${index + 1} 段：${paragraph}`),
+  ].join("\n\n");
+}
+
+/** paragraphNumber 與藍圖審查提示一致：第 1 段是標題後的第一段正文。 */
+export function replaceStoryParagraph(text: string, paragraphNumber: number, replacement: string): string {
+  if (!replacement.trim()) return text;
+  const chunks = splitStoryParagraphs(text);
+  const index = paragraphNumber;
+  if (index < 1 || index >= chunks.length) return text;
+  chunks[index] = replacement.trim();
+  return chunks.join("\n\n");
 }
 
 export function normalizeStoryBlueprintAudit(value: unknown): StoryBlueprintAudit | null {

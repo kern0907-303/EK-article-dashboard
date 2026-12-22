@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isStoryModeEnabled, isStoryPreviewOfflineAllowed, isWeeklyResearchBatch, mergeStoryExperiment, selectStoryEntries, STORY_TECHNIQUES, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, storyAbstractWordIssues, storyHardIssues } from "../src/data/skills/story-craft";
+import { isStoryModeEnabled, isStoryPreviewOfflineAllowed, isWeeklyResearchBatch, mergeStoryExperiment, selectStoryEntries, STORY_TECHNIQUES, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, replaceStoryParagraph, storyAbstractWordIssues, storyBodyParagraphs, storyHardIssues } from "../src/data/skills/story-craft";
 import { nextStoryScheduleSlot } from "../src/lib/story-schedule";
 import { readFileSync } from "node:fs";
 
@@ -45,6 +45,10 @@ const blueprint = { technique: objectTechnique!, steps: [
   { name: "結尾回扣", paragraphs: [5] },
 ], callback_detail: "同一個物件在結尾重新出現" };
 assert.ok(buildStoryBlueprintAuditPrompt("標題\n\n你把物件放下。", blueprint).includes("STORY_BLUEPRINT_AUDIT_JSON_V1"));
+const fiveParagraphDraft = ["標題", "正文第一段", "正文第二段", "正文第三段", "正文第四段", "正文第五段"].join("\n\n");
+const replacedThirdParagraph = replaceStoryParagraph(fiveParagraphDraft, 3, "正文第三段已替換");
+assert.equal(storyBodyParagraphs(replacedThirdParagraph)[2], "正文第三段已替換", "藍圖第 3 段要替換標題後的正文第 3 段");
+assert.ok(buildStoryBlueprintAuditPrompt(fiveParagraphDraft, blueprint).includes("標題（不計入正文段落編號）") && buildStoryBlueprintAuditPrompt(fiveParagraphDraft, blueprint).includes("第 3 段：正文第三段"), "藍圖審查要使用不計標題的正文段落編號");
 assert.deepEqual(missingStoryBlueprintSteps(blueprint, normalizeStoryBlueprintAudit({ steps: [{ name: "物件登場", paragraph: 1, sentence: "你把物件放下。", found: true }] })), ["第二次出現意思改變", "第三次出現帶出原因", "錯過或選擇", "結尾回扣"]);
 assert.equal(prompt.includes("sources.md"), false);
 assert.equal(prompt.includes("http"), false);
