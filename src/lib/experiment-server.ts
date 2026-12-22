@@ -4,6 +4,8 @@ import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSocialMetrics, readerReplyCount, type SocialPost } from "@/lib/social-metrics-server";
+import { notificationStateUnknown, sendTelegramMessage, telegramDeliveryUnknown } from "@/lib/telegram-notify";
+import { SOCIAL_SYNC_STALE_HOURS, staleSocialPlatforms } from "@/lib/social-sync-health";
 import {
   VARIABLE_ORDER, brandName, brandTrendStatus, buildAlerts, controlVsTreated, groupAlertsForNotice, isControlDay, nextCandidate, trendFor,
   type BrandTrendStatus, type CalibrationAlert, type RewardPost,
@@ -338,10 +340,57 @@ async function sendTelegram(text: string): Promise<boolean> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) return false;
-  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: chatId, text: text.slice(0, 3900) }),
-  });
-  return response.ok;
+  try {
+    await sendTelegramMessage({ token, chatId, message: text.slice(0, 3900) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 快照流程附帶的同步健康提醒；同一次中斷只通知一次，恢復後清除狀態。 */
+export async function sendSocialSyncStaleAlerts(now = new Date()): Promise<{ stale: string[]; sent: number; skipped: number; note?: string }> {
+  try {
+    const metrics = await getSocialMetrics(false);
+    if (!metrics.ok) return { stale: [], sent: 0, skipped: 0, note: "同步資料出口不可用，未判定中斷" };
+    if (metrics.stale) return { stale: [], sent: 0, skipped: 0, note: "同步資料是快取舊值，未判定中斷" };
+    const stale = staleSocialPlatforms(metrics.data.sync_log, now);
+    let sent = 0; let skipped = 0;
+    for (const platform of ["threads", "instagram"] as const) {
+      const current = stale.find((item) => item.platform === platform);
+      const existing = await pipelineDb<Array<{ sent_at: string }>>("calibration_alerts", `code=eq.social_sync_stale&brand=eq.${platform}&select=sent_at&limit=1`);
+      if (!current) {
+        if (existing.length) await pipelineDb("calibration_alerts", `code=eq.social_sync_stale&brand=eq.${platform}`, { method: "DELETE" });
+        continue;
+      }
+      if (existing.length) { skipped += 1; continue; }
+      const label = platform === "threads" ? "Threads" : "Instagram";
+      const latest = current.latest ? `最後成功同步：${current.latest}` : "找不到成功同步紀錄";
+      const age = current.ageHours === null ? "未知" : `${Math.floor(current.ageHours)} 小時`;
+      const token = process.env.TELEGRAM_BOT_TOKEN;
+      const chatId = process.env.TELEGRAM_CHAT_ID;
+      if (!token || !chatId) { skipped += 1; continue; }
+      let ok = false;
+      let unknown = false;
+      try {
+        await sendTelegramMessage({ token, chatId, message: `社群同步警示：${label} 最新同步已超過 ${SOCIAL_SYNC_STALE_HOURS} 小時（目前約 ${age}）。${latest}，請檢查 n8n。` });
+        ok = true;
+      } catch (error) {
+        unknown = telegramDeliveryUnknown(error) || notificationStateUnknown(error);
+      }
+      if (!ok && !unknown) { skipped += 1; continue; }
+      await pipelineDb("calibration_alerts", "on_conflict=code,brand", {
+        method: "POST", body: JSON.stringify({ code: "social_sync_stale", brand: platform, sent_at: now.toISOString() }),
+        headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+      });
+      if (ok) sent += 1;
+      else skipped += 1;
+    }
+    return { stale: stale.map((item) => item.platform), sent, skipped };
+  } catch (error) {
+    console.error("[experiment] sendSocialSyncStaleAlerts failed:", safeMessage(error));
+    return { stale: [], sent: 0, skipped: 0, note: "同步中斷警示檢查失敗（已略過，不影響快照）" };
+  }
 }
 
 /** 每天快照後呼叫。同一種警示同一品牌 7 天內只通知一次。任何失敗只記錄，不影響快照。 */

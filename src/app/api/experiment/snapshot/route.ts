@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { ingestSnapshots, isCronAuthorized, isExperimentEnabled, sendCalibrationAlerts } from "@/lib/experiment-server";
+import { ingestSnapshots, isCronAuthorized, isExperimentEnabled, sendCalibrationAlerts, sendSocialSyncStaleAlerts } from "@/lib/experiment-server";
 import { runDailyThreadsSeedProcess } from "@/lib/threads-fb-seed-server";
 
 export const dynamic = "force-dynamic";
@@ -15,11 +15,12 @@ export async function POST(req: NextRequest) {
   if (!isCronAuthorized(req)) return NextResponse.json({ error: "未授權" }, { status: 401 });
   try {
     const snapshot = await ingestSnapshots();
+    const syncHealth = await sendSocialSyncStaleAlerts();
     // 同一個每日排程在寫入指標後選 Threads 種子並建立 FB 草稿；不重複匯入快照。
     const seedProcess = await runDailyThreadsSeedProcess(new Date(), { snapshotsAlreadySynced: true });
     // 校正警示（停滯、對照組勝出、組合用完）；失敗只記錄，不影響快照結果
     const calibration = await sendCalibrationAlerts();
-    return NextResponse.json({ success: true, ...snapshot, seedProcess, calibration });
+    return NextResponse.json({ success: true, ...snapshot, syncHealth, seedProcess, calibration });
   } catch (error) {
     const message = error instanceof Error ? error.message : "快照失敗";
     console.error("[experiment] snapshot failed:", message);
