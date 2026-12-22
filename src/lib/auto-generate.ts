@@ -272,6 +272,8 @@ export interface GenerateInput {
   retry: <T>(run: () => Promise<T>) => Promise<T>;
   /** 每週故事稿的附加素材；沒有此欄位時維持一般 FB 流程。 */
   storyMode?: StorySelection & { material?: string; audience?: string; claim?: string; brand_rules?: string };
+  /** 純預演可直接指定模型，避免為了讀取模型設定而碰 Supabase。 */
+  modelProvider?: string;
 }
 
 export function normalizeFacebookLayout(text: string): string {
@@ -341,7 +343,7 @@ function normalizeStoryBlueprint(value: unknown, fallbackTechnique: string): Sto
 }
 
 async function createStoryBlueprint(input: {
-  brand: string; technique: string; material: string; claim?: string; audience?: string; brandRules?: string;
+  brand: string; technique: string; material: string; claim?: string; audience?: string; brandRules?: string; provider: string;
 }, allowFallback: boolean): Promise<{ blueprint: StoryBlueprint; provider?: string; fallback: boolean }> {
   const fallback: StoryBlueprint = {
     technique: input.technique,
@@ -353,7 +355,7 @@ async function createStoryBlueprint(input: {
     callback_detail: "前段出現的物件或動作在結尾重新出現",
   };
   try {
-    const response = await callErickCOO([], input.brand, await getPipelineProvider(), "expert", "maya_iris", {
+    const response = await callErickCOO([], input.brand, input.provider, "expert", "maya_iris", {
       reviseMode: true,
       maya: `SENTENCE_REPAIR_JSON_V1\n${buildStoryBlueprintPrompt(input)}\n只能把完整藍圖 JSON 放在 replacement 字串裡，外層格式為 {"replacement":"<JSON 字串>"}。`,
       iris: "",
@@ -410,6 +412,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     throw new Error("STORY_PREVIEW_OFFLINE 只允許測試環境，production 不可使用保底稿");
   }
   const offlineStory = isStoryMode && isStoryPreviewOfflineAllowed() && getAIConfig().provider === "mock";
+  const modelProvider = input.modelProvider || await getPipelineProvider();
   const projectFacts = buildProjectFactsDirective(projectGuidelines);
   const brandName = brandNameOf(brandId);
   const plan = planStyles(prompt, seed, history, brandId);
@@ -418,7 +421,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       ? { blueprint: storyMode.blueprint, fallback: false as const }
       : await createStoryBlueprint({
           brand: brandId.toUpperCase(), technique: storyMode?.technique || "預期反轉：日常期待 → 具體落差 → 新理解",
-          material: storyMode?.material || prompt, claim: storyMode?.claim, audience: storyMode?.audience, brandRules: storyMode?.brand_rules,
+          material: storyMode?.material || prompt, claim: storyMode?.claim, audience: storyMode?.audience, brandRules: storyMode?.brand_rules, provider: modelProvider || getAIConfig().provider,
         }, offlineStory)
     : null;
   const storyBlueprint = blueprintResult?.blueprint;
@@ -454,7 +457,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const generated = offlineStory
     ? { text: buildOfflineStoryDraft({ brand: brandId, material: storyMode?.material || prompt }), reminders: [] as string[] }
     : await retry(async () => {
-        const result = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
+        const result = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
           maya: facebookWritingPrompt,
           iris: irisPrompt,
         }, undefined, undefined, "facebook");
@@ -483,7 +486,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
 
   if (!offlineStory) {
     draft = await retry(async () => {
-      const result = await callSeoOptimizer(draft, brandName, [], await getPipelineProvider(), "facebook");
+      const result = await callSeoOptimizer(draft, brandName, [], input.modelProvider || await getPipelineProvider(), "facebook");
       if (!result.optimized_content?.trim()) throw new Error("SEO 優化器沒有回傳文案");
       return stripDashes(stripMarkdown(result.optimized_content));
     });
@@ -537,7 +540,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       ...numerologyHits,
     ];
     const revised = await retry(async () => {
-      const result = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
+      const result = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
         reviseMode: true,
         maya: buildRevisePrompt(draft, problems, source.citation, { allowTitle: Boolean(titleIssue) }),
         iris: "",
@@ -613,7 +616,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
           brand: brandId, brandName, source: reviewSource, post: text,
           contrastCount: countComparisonPhrases(text), hardIssues,
         });
-        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callConfiguredTextModelOnce(reviewPrompt, await getPipelineProvider()), "facebook"), text, reviewSource), reviewSource, "facebook");
+        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callConfiguredTextModelOnce(reviewPrompt, input.modelProvider || await getPipelineProvider()), "facebook"), text, reviewSource), reviewSource, "facebook");
       } catch (error) {
         const reason = error instanceof Error ? error.message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, "[已遮蔽]").replace(/AIzaSy[A-Za-z0-9_-]{8,}/gu, "[已遮蔽]").slice(0, 180) : "未知錯誤";
         return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["H1", "H3", "H6", "V2", "V3", "X1", "X2", "X3", "T5", "F1", "COMP"], fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "facebook");
@@ -628,7 +631,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       const rewritePrompt = buildContentRewritePrompt({ platform: "facebook", basePrompt: facebookWritingPrompt, post, review: rewriteReview, hardIssues });
       try {
         return await retry(async () => {
-          const revised = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
+          const revised = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
             reviseMode: true, maya: rewritePrompt, iris: "",
           }, undefined, undefined, "facebook");
           const revisedText = revised.dispatchData?.social_copy;

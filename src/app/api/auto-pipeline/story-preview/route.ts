@@ -104,12 +104,14 @@ export async function POST(req: NextRequest) {
         history: EMPTY_HISTORY,
         retry: retryOnce,
         storyMode: story,
+        modelProvider: configuredProvider,
       });
       const hardHits = generated.sentenceRepair?.finalHardIssues || [];
       results.push({
         job_id: entry.job_id || null,
         brand_id: brand,
         provider: configuredProvider,
+        title: generated.draft.split(/\r?\n/u).find((line) => line.trim())?.trim() || "",
         text: generated.draft,
         blueprint: generated.storyBlueprint || null,
         chars: generated.draft.length,

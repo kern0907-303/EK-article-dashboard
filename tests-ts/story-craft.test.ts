@@ -62,7 +62,12 @@ assert.ok(routeSource.includes("story_approve") && routeSource.includes("nextSto
 assert.ok(routeSource.includes("isStoryModeEnabled()") && routeSource.includes("weeklyStory"), "故事旗標關閉時週批次不挑故事稿");
 assert.ok(previewSource.includes("isValidToken") && previewSource.includes("generateFacebookDraft") && previewSource.includes("只跑正式模型流程"), "預演 API 需管理者驗證並沿用正式模型流程");
 assert.ok(previewSource.includes("不接受保底稿") && !previewSource.includes("pipelineDb"), "預演 API 不可使用保底稿或寫資料表");
+assert.ok(previewSource.includes("modelProvider: configuredProvider"), "預演 API 要直接指定模型，避免讀 Supabase 設定");
 assert.ok(generateSource.includes("STORY_PREVIEW_OFFLINE 只允許測試環境") && generateSource.includes("isStoryPreviewOfflineAllowed()"), "正式生成讀到保底旗標時必須報錯，不能補模板稿");
+const storyPreviewPage = readFileSync("src/app/story-preview/page.tsx", "utf8");
+const storyPreviewWorkspace = readFileSync("src/components/StoryPreviewWorkspace.tsx", "utf8");
+assert.ok(storyPreviewPage.includes("isValidToken") && storyPreviewPage.includes('redirect("/login")'), "故事預演頁要沿用登入保護");
+assert.ok(storyPreviewWorkspace.includes("/api/auto-pipeline/story-preview") && storyPreviewWorkspace.includes('credentials: "same-origin"') && storyPreviewWorkspace.includes("setBusy(true)"), "故事預演頁要用同網域登入 fetch 並鎖定按鈕");
 const attentionSource = readFileSync("src/lib/needs-attention.ts", "utf8");
 const attentionPage = readFileSync("src/app/needs-attention/page.tsx", "utf8");
 assert.ok(attentionSource.includes("experiment_json") && attentionSource.includes("故事稿｜手法"), "待處理中心要列故事稿與手法");
