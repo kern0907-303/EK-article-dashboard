@@ -169,6 +169,7 @@ export async function runThreadsReviewRevision<Claim, Draft extends ThreadsRevis
   },
 ): Promise<{ success: boolean; blocked: boolean; message: string; reason?: string; draft: Draft | null }> {
   let draft: Draft | null = null;
+  let saved = false;
   try {
     draft = await dependencies.rewrite(claim);
     if (draft.severity === "major") {
@@ -179,16 +180,31 @@ export async function runThreadsReviewRevision<Claim, Draft extends ThreadsRevis
       throw new Error(["重寫後審稿仍判為 major", failed ? `未過規則：${failed}` : "", hard ? `硬性問題：${hard}` : "", failure].filter(Boolean).join("；"));
     }
     await dependencies.save(claim, draft);
+    saved = true;
     try {
       await dependencies.notify({ claim, draft, success: true });
     } catch (error) {
-      throw new Error("新稿已保存，但 Telegram 通知失敗：" + errorMessage(error));
+      const unknown = Boolean((error as { unknownDelivery?: unknown } | null)?.unknownDelivery);
+      return { success: false, blocked: false, message: unknown ? "新稿已保存，但通知結果不明，保留排程不自動重送" : "新稿已保存，但 Telegram 通知失敗，保留排程等待下一輪補送", reason: `${unknown ? "通知結果不明，不自動重送：" : ""}${errorMessage(error)}`, draft };
     }
     return { success: true, blocked: false, message: "已重寫，新稿已傳到 Telegram", draft };
   } catch (error) {
+    if (saved) return { success: false, blocked: false, message: "新稿已保存，但通知狀態不明，保留排程等待下一輪補送", reason: errorMessage(error), draft };
     const reason = errorMessage(error).slice(0, 500);
     await dependencies.block(claim, draft, reason);
-    await dependencies.notify({ claim, draft, success: false, reason });
+    try {
+      await dependencies.notify({ claim, draft, success: false, reason });
+    } catch (notifyError) {
+      const unknown = Boolean((notifyError as { unknownDelivery?: unknown } | null)?.unknownDelivery)
+        || Boolean((notifyError as { stateUnknown?: unknown } | null)?.stateUnknown);
+      return {
+        success: false,
+        blocked: true,
+        message: "重寫沒過，已擋下，但 Telegram 通知失敗，等待下一輪補送",
+        reason: `${unknown ? "通知結果不明，不自動重送：" : "通知失敗："}${errorMessage(notifyError).slice(0, 500)}`,
+        draft,
+      };
+    }
     return { success: false, blocked: true, message: "重寫沒過，已擋下", reason, draft };
   }
 }

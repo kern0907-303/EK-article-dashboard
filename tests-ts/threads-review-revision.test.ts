@@ -73,6 +73,17 @@ const successfulRevision = await runThreadsReviewRevision("claimed", {
 assert.equal(successfulRevision.success, true, "通過的 revise 會保存並通知");
 assert.deepEqual(successCalls, ["save:新稿全文", "notify:true"]);
 
+const notificationFailureCalls: string[] = [];
+const notificationFailureRevision = await runThreadsReviewRevision("claimed", {
+  rewrite: async () => ({ content: "保留的新稿", severity: "pass", qa: { final_severity: "pass" } }),
+  save: async () => { notificationFailureCalls.push("save"); },
+  block: async () => { notificationFailureCalls.push("block"); },
+  notify: async () => { notificationFailureCalls.push("notify"); throw new Error("連線結果不明"); },
+});
+assert.equal(notificationFailureRevision.success, false, "通知失敗不算送達");
+assert.equal(notificationFailureRevision.blocked, false, "新稿已保存時通知失敗不可作廢排程");
+assert.deepEqual(notificationFailureCalls, ["save", "notify"]);
+
 const majorCalls: string[] = [];
 const majorRevision = await runThreadsReviewRevision("claimed", {
   rewrite: async () => ({ content: "不合格稿", severity: "major", qa: { final_severity: "major", failed: ["F1"] } }),
@@ -83,6 +94,15 @@ const majorRevision = await runThreadsReviewRevision("claimed", {
 assert.equal(majorRevision.success, false, "major 結果標記為失敗");
 assert.equal(majorRevision.blocked, true, "major 結果會擋下佇列列");
 assert.deepEqual(majorCalls.map((call) => call.startsWith("block:") ? "block" : call), ["block", "notify:false"]);
+
+const unknownBlockedRevision = await runThreadsReviewRevision("claimed", {
+  rewrite: async () => ({ content: "不合格稿", severity: "major", qa: { final_severity: "major" } }),
+  save: async () => undefined,
+  block: async () => undefined,
+  notify: async () => { throw Object.assign(new Error("timeout"), { unknownDelivery: true }); },
+});
+assert.equal(unknownBlockedRevision.blocked, true);
+assert.ok(unknownBlockedRevision.reason?.includes("通知結果不明，不自動重送"), "擋下通知結果不明要保留明確標記");
 
 assert.throws(() => assertThreadsRevisionEligibility({ reviewStatus: "revised", queueStatus: "pending", reviseCount: 2 }), /最多退回重寫 2 次/u, "第 3 次 revise 被拒");
 assert.throws(() => assertThreadsRevisionEligibility({ reviewStatus: "awaiting", queueStatus: "sent", reviseCount: 0 }), /已發出/u, "sent 列不可 revise");

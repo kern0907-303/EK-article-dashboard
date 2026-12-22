@@ -9,6 +9,8 @@ import { callConfiguredTextModel, callConfiguredTextModelOnce, callConfiguredTex
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
+import { notificationStateUnknown, sendTelegramMessage, telegramDeliveryUnknown, telegramErrorReason } from "@/lib/telegram-notify";
+import { DELIVERY_RETRY_EXHAUSTED_MARKER, DELIVERY_SYSTEM_HOLD_MARKER, DELIVERY_UNKNOWN_MARKER, deliveryRetryEligible, nextThreadsNotificationSlot } from "@/lib/threads-notification-recovery";
 import { assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
 
 const BRANDS: ThreadsBrand[] = ["abl", "i8", "nas"];
@@ -241,10 +243,179 @@ export async function previewThreadsDraft(input: { brand: ThreadsBrand; sceneSum
   return { ...written, structureType: decision.selection.structureType, hookId: decision.selection.hookId };
 }
 
-async function updateRun(id: string, fields: Record<string, unknown>, status?: string) {
-  await pipelineDb("threads_direct_daily_runs", `id=eq.${encodeURIComponent(id)}${status ? `&generation_status=eq.${encodeURIComponent(status)}` : ""}`, {
+async function updateRun(id: string, fields: Record<string, unknown>, status?: string, extraQuery = "") {
+  await pipelineDb("threads_direct_daily_runs", `id=eq.${encodeURIComponent(id)}${status ? `&generation_status=eq.${encodeURIComponent(status)}` : ""}${extraQuery}`, {
     method: "PATCH", body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }),
   });
+}
+
+async function updateRunIf(id: string, fields: Record<string, unknown>, condition: string): Promise<boolean> {
+  const rows = await pipelineDb<unknown[]>(`threads_direct_daily_runs`, `id=eq.${encodeURIComponent(id)}&${condition}`, {
+    method: "PATCH", body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }),
+  });
+  return rows.length === 1;
+}
+
+async function holdReviewQueue(queueId: string, error: string, now: Date): Promise<boolean> {
+  const current = await pipelineDb<Array<{ status: string; error: string | null }>>("social_publish_queue", `id=eq.${encodeURIComponent(queueId)}&select=status,error&limit=1`);
+  if (!current[0]) return false;
+  if (current[0].status === "cancelled") return true;
+  if (current[0].status !== "pending") return false;
+  const rows = await pipelineDb<unknown[]>("social_publish_queue", `id=eq.${encodeURIComponent(queueId)}&status=eq.pending`, {
+    method: "PATCH", body: JSON.stringify({ status: "cancelled", error, updated_at: now.toISOString() }),
+  });
+  return rows.length === 1;
+}
+
+async function holdReviewQueueIfUnapproved(runId: string, queueId: string, error: string, now: Date): Promise<boolean> {
+  const runs = await pipelineDb<Array<{ review_status: string }>>("threads_direct_daily_runs", `id=eq.${encodeURIComponent(runId)}&select=review_status&limit=1`);
+  if (["approved", "blocked"].includes(runs[0]?.review_status || "")) return true;
+  return holdReviewQueue(queueId, error, now);
+}
+
+async function resumeHeldReviewQueue(runId: string, queueId: string, expectedTokenHash: string, now: Date): Promise<boolean> {
+  const runs = await pipelineDb<Array<{ review_status: string; review_token_hash: string | null }>>(
+    "threads_direct_daily_runs", `id=eq.${encodeURIComponent(runId)}&select=review_status,review_token_hash&limit=1`,
+  );
+  const current = runs[0];
+  if (!current || !["awaiting", "revised"].includes(current.review_status) || current.review_token_hash !== expectedTokenHash) return false;
+  const rows = await pipelineDb<unknown[]>("social_publish_queue", `id=eq.${encodeURIComponent(queueId)}&status=eq.cancelled`, {
+    method: "PATCH", body: JSON.stringify({ status: "pending", error: null, updated_at: now.toISOString() }),
+  });
+  return rows.length === 1;
+}
+
+type ReviewDeliveryQueueRow = {
+  id: string;
+  brand: ThreadsBrand;
+  status: string;
+  scheduled_at: string | null;
+  content: string | null;
+  error: string | null;
+  experiment_json: Record<string, unknown> | null;
+};
+
+type ReviewDeliveryRunRow = {
+  id: string;
+  queue_id: string;
+  brand: ThreadsBrand;
+  posting_date: string;
+  structure_type: string | null;
+  original_content: string | null;
+  final_content: string | null;
+  qa_json: Record<string, unknown> | null;
+  review_status: string;
+  error_reason: string | null;
+};
+
+class NotificationStateUnknownError extends Error {
+  readonly unknownDelivery = true;
+  readonly stateUnknown = true;
+  constructor(message: string) { super(message); this.name = "NotificationStateUnknownError"; }
+}
+
+async function findNextReviewSlot(brand: ThreadsBrand, now: Date): Promise<{ date: string; scheduledAt: string } | null> {
+  const firstDate = nextTaipeiDate(now);
+  const [year, month, day] = firstDate.split("-").map(Number);
+  const rangeStart = new Date(Date.UTC(year, month - 1, day) - 8 * 60 * 60 * 1000).toISOString();
+  const rangeEnd = new Date(Date.UTC(year, month - 1, day) + 31 * DAY_MS - 8 * 60 * 60 * 1000).toISOString();
+  const [queueRows, runRows] = await Promise.all([
+    pipelineDb<Array<{ scheduled_at: string | null }>>("social_publish_queue", `brand=eq.${brand}&platform=eq.threads&status=neq.cancelled&scheduled_at=gte.${encodeURIComponent(rangeStart)}&scheduled_at=lt.${encodeURIComponent(rangeEnd)}&select=scheduled_at&limit=100`),
+    pipelineDb<Array<{ posting_date: string }>>("threads_direct_daily_runs", `brand=eq.${brand}&posting_date=gte.${firstDate}&select=posting_date&limit=100`),
+  ]);
+  const occupied = [
+    ...queueRows.map((row) => row.scheduled_at).filter((value): value is string => Boolean(value)).map((value) => taipeiDate(new Date(value))),
+    ...runRows.map((row) => row.posting_date),
+  ];
+  return nextThreadsNotificationSlot(brand, now, occupied);
+}
+
+async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl: string, now: Date): Promise<{ ok: boolean; error?: string }> {
+  const queueRows = await pipelineDb<ReviewDeliveryQueueRow[]>("social_publish_queue", `id=eq.${encodeURIComponent(run.queue_id)}&select=id,brand,status,scheduled_at,content,error,experiment_json&limit=1`);
+  const queue = queueRows[0];
+  if (!queue) {
+    const error = "補送通知失敗：找不到 Threads 排程列";
+    await updateRunIf(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: `${DELIVERY_RETRY_EXHAUSTED_MARKER}：${error}` }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+    return { ok: false, error };
+  }
+  if (["sent", "sending"].includes(queue.status)) {
+    const error = "補送通知略過：Threads 已發出或正在發出";
+    await updateRunIf(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: `${DELIVERY_RETRY_EXHAUSTED_MARKER}：${error}` }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+    return { ok: false, error };
+  }
+  if (!["pending", "cancelled"].includes(queue.status)) {
+    const error = `補送通知略過：排程狀態 ${queue.status} 不在安全可補送範圍`;
+    await updateRunIf(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: `${DELIVERY_RETRY_EXHAUSTED_MARKER}：${error}` }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+    return { ok: false, error };
+  }
+  if (queue.status === "cancelled" && !String(queue.error || "").includes(DELIVERY_SYSTEM_HOLD_MARKER)) {
+    const error = "補送通知略過：這筆排程不是系統保留列，避免復活人工取消";
+    await updateRunIf(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: `${DELIVERY_RETRY_EXHAUSTED_MARKER}：${error}` }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+    return { ok: false, error };
+  }
+
+  if (queue.status === "pending" && !await holdReviewQueue(queue.id, `${DELIVERY_SYSTEM_HOLD_MARKER}：通知補送中`, now)) {
+    const error = "補送通知略過：排程狀態已變更，未自動發出";
+    return { ok: false, error };
+  }
+
+  let scheduledAt = queue.scheduled_at;
+  let postingDate = String(run.posting_date || "");
+  if (!scheduledAt || Date.parse(scheduledAt) <= now.getTime()) {
+    const next = await findNextReviewSlot(queue.brand, now);
+    if (!next) {
+      const error = "通知失敗且沒有同品牌可用補發時段，已取消";
+      await updateRunIf(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: `${DELIVERY_RETRY_EXHAUSTED_MARKER}：${error}` }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+      return { ok: false, error };
+    }
+    scheduledAt = next.scheduledAt;
+    postingDate = next.date;
+    const rescheduled = await pipelineDb<unknown[]>("social_publish_queue", `id=eq.${encodeURIComponent(queue.id)}&status=eq.cancelled`, {
+      method: "PATCH", body: JSON.stringify({ scheduled_at: scheduledAt, error: `${DELIVERY_SYSTEM_HOLD_MARKER}：通知補送中`, updated_at: now.toISOString() }),
+    });
+    if (rescheduled.length !== 1) return { ok: false, error: "補送通知略過：排程時段更新競態，未自動發出" };
+  } else if (queue.status === "cancelled") {
+    // 先維持 cancelled，只有通知成功後才恢復 pending，避免未審稿內容被 runner 撿走。
+  }
+
+  const rawToken = randomBytes(24).toString("base64url");
+  const claimed = await updateRunIf(run.id, {
+    review_status: "awaiting", review_token_hash: hashToken(rawToken), notified_at: null,
+    ...(postingDate && postingDate !== run.posting_date ? { posting_date: postingDate } : {}),
+    error_reason: "通知重送中",
+  }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+  if (!claimed) return { ok: false, error: "補送通知略過：審稿狀態已變更，未自動發出" };
+  try {
+    await notifyReview({
+      id: run.id, queue_id: queue.id, brand: queue.brand, structure_type: String(run.structure_type || ""),
+      original_content: String(run.final_content || run.original_content || queue.content || ""),
+      needs_manual_review: run.qa_json?.needs_manual_review === true,
+      manual_review_hits: Array.isArray(run.qa_json?.manual_review_hits) ? run.qa_json.manual_review_hits : [],
+      minor_review_titles: Array.isArray(run.qa_json?.minor_review_titles) ? run.qa_json.minor_review_titles : [],
+    }, formBaseUrl, rawToken);
+    try {
+    if (queue.experiment_json?.rewrite_blocked === true) return { ok: false, error: "通知已送出，稿件仍被硬性規則擋下，等待人工改稿" };
+      const resumed = await resumeHeldReviewQueue(run.id, queue.id, hashToken(rawToken), now);
+      if (!resumed) return { ok: false, error: "通知已送出，但排程仍保留人工處理（狀態已變更）" };
+    } catch (resumeError) {
+      const reason = `通知已送出，但恢復排程失敗，結果不明：${telegramErrorReason(resumeError)}`;
+      await updateRunIf(run.id, { review_status: "awaiting", error_reason: `${DELIVERY_UNKNOWN_MARKER}：${reason}` }, `review_status=eq.awaiting&review_token_hash=eq.${encodeURIComponent(hashToken(rawToken))}`);
+      return { ok: false, error: reason };
+    }
+    return { ok: true };
+  } catch (error) {
+    const reason = telegramErrorReason(error);
+    const unknown = telegramDeliveryUnknown(error) || notificationStateUnknown(error);
+    const stateReason = unknown
+      ? `${DELIVERY_UNKNOWN_MARKER}：${reason}`
+      : `${DELIVERY_SYSTEM_HOLD_MARKER}：${DELIVERY_RETRY_EXHAUSTED_MARKER}：${reason}`;
+    await updateRunIf(run.id, {
+      review_status: unknown ? "awaiting" : "delivery_failed",
+      ...(unknown ? {} : { review_token_hash: null }),
+      error_reason: stateReason,
+    }, `review_status=eq.awaiting&review_token_hash=eq.${encodeURIComponent(hashToken(rawToken))}`);
+    return { ok: false, error: reason };
+  }
 }
 
 async function getHistoricalHitRates(brand: ThreadsBrand, qa: Record<string, any>) {
@@ -302,15 +473,16 @@ async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsB
     "選擇：通過／擋下／修改後通過／退回重寫",
     `n8n Form：${link.toString()}`,
   ].join("\n");
-  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: message, disable_web_page_preview: true }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!response.ok) throw new Error(`Telegram 通知失敗（${response.status}）`);
-  await pipelineDb("threads_direct_daily_runs", `id=eq.${encodeURIComponent(row.id)}&review_status=eq.awaiting`, {
-    method: "PATCH", body: JSON.stringify({ notified_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
-  });
+  await sendTelegramMessage({ token, chatId, message });
+  try {
+    const updated = await pipelineDb<unknown[]>("threads_direct_daily_runs", `id=eq.${encodeURIComponent(row.id)}&review_status=eq.awaiting&review_token_hash=eq.${encodeURIComponent(hashToken(linkToken))}`, {
+      method: "PATCH", body: JSON.stringify({ notified_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+    });
+    if (updated.length !== 1) throw new NotificationStateUnknownError("通知已送出，但審稿狀態已變更，結果不明");
+  } catch (error) {
+    if (error instanceof NotificationStateUnknownError) throw error;
+    throw new NotificationStateUnknownError(`通知已送出，但寫入通知狀態失敗：${telegramErrorReason(error)}`);
+  }
 }
 
 type ThreadsRevisionClaim = {
@@ -489,19 +661,41 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
 
   const postingDate = nextTaipeiDate(now);
   const result = { postingDate, generated: [] as string[], noTopic: [] as string[], skipped: [] as string[], failed: [] as Array<{ brand: ThreadsBrand; error: string }>, notified: [] as string[] };
+  if (reviewEnabled) {
+    let failedRuns: ReviewDeliveryRunRow[] = [];
+    try {
+      failedRuns = await pipelineDb<ReviewDeliveryRunRow[]>("threads_direct_daily_runs", "generation_status=eq.generated&review_status=eq.delivery_failed&select=id,queue_id,brand,posting_date,structure_type,original_content,final_content,qa_json,review_status,error_reason&limit=1000");
+    } catch (error) {
+      console.error("[threads-direct] failed to load notification retries:", safeError(error));
+    }
+    for (const failedRun of failedRuns.filter((row) => deliveryRetryEligible(row.error_reason))) {
+      try {
+        const retried = await retryFailedReviewDelivery(failedRun, formBaseUrl, now);
+        if (retried.ok) result.notified.push(failedRun.brand);
+        else result.failed.push({ brand: failedRun.brand, error: retried.error || "把關通知重送失敗" });
+      } catch (error) {
+        const message = `把關通知補送失敗（已保守略過本篇）：${safeError(error)}`;
+        result.failed.push({ brand: failedRun.brand, error: message });
+        console.error("[threads-direct] retry failed review delivery:", safeError(error));
+      }
+    }
+  }
   for (const brand of BRANDS) {
     let activeRunId: string | undefined;
+    let activeQueueId: string | undefined;
     try {
       let runs = await pipelineDb<any[]>("threads_direct_daily_runs", `brand=eq.${brand}&posting_date=eq.${postingDate}&select=*`);
       let run = runs[0];
       if (run && run.generation_status === "generated") {
         if (reviewEnabled && run.review_status === "awaiting" && !run.notified_at) {
-          await pipelineDb("social_publish_queue", `id=eq.${encodeURIComponent(run.queue_id)}&status=eq.pending`, {
-            method: "PATCH", body: JSON.stringify({ status: "cancelled", error: "把關通知結果不明，已保守取消", updated_at: now.toISOString() }),
-          });
-          await updateRun(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: "把關通知結果不明，已保守取消" });
-          result.failed.push({ brand, error: "把關通知結果不明，已保守取消" });
-        } else result.skipped.push(brand);
+          const unknownReason = `把關通知${DELIVERY_UNKNOWN_MARKER}，保留排程，需人工確認`;
+          try { await holdReviewQueue(String(run.queue_id), unknownReason, now); } catch (error) { console.error("[threads-direct] failed to hold unknown notification queue:", safeError(error)); }
+          await updateRunIf(run.id, { error_reason: unknownReason }, "review_status=eq.awaiting");
+          result.failed.push({ brand, error: unknownReason });
+          result.skipped.push(brand);
+          continue;
+        }
+        result.skipped.push(brand);
         continue;
       }
       if (run && ["no_topic", "generating"].includes(run.generation_status)) { result.skipped.push(brand); continue; }
@@ -538,24 +732,67 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
         p_review_token_hash: reviewEnabled ? hashToken(rawToken) : null, p_review_enabled: reviewEnabled,
         p_selection_attempts: selected.attempts, p_qa_json: qa,
       });
+      activeQueueId = queueId;
       result.generated.push(brand);
       if (reviewEnabled) {
+        const initialQueue = await pipelineDb<Array<{ status: string; error: string | null }>>("social_publish_queue", `id=eq.${encodeURIComponent(queueId)}&select=status,error&limit=1`);
+        const resumeAfterNotification = initialQueue[0]?.status === "pending"
+          || String(initialQueue[0]?.error || "").includes(DELIVERY_SYSTEM_HOLD_MARKER);
+        if (initialQueue[0]?.status === "cancelled" && !String(initialQueue[0].error || "").includes(DELIVERY_SYSTEM_HOLD_MARKER)) {
+          await pipelineDb<unknown[]>("social_publish_queue", `id=eq.${encodeURIComponent(queueId)}&status=eq.cancelled`, {
+            method: "PATCH", body: JSON.stringify({ error: `${initialQueue[0].error || ""}${initialQueue[0].error ? "；" : ""}${DELIVERY_SYSTEM_HOLD_MARKER}：保留人工審稿`, updated_at: now.toISOString() }),
+          });
+        }
         const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[], minor_review_titles: written.qa.minor_review_titles as string[] };
         try {
+          const held = await holdReviewQueue(queueId, `${DELIVERY_SYSTEM_HOLD_MARKER}：等待通知結果`, now);
+          if (!held) throw new NotificationStateUnknownError("通知前無法保留排程，結果不明");
           await notifyReview(row, formBaseUrl, rawToken);
+          if (resumeAfterNotification) {
+            try {
+              const resumed = await resumeHeldReviewQueue(String(run.id), queueId, hashToken(rawToken), now);
+              if (!resumed) throw new NotificationStateUnknownError("通知已送出，但恢復排程狀態不明");
+            } catch (resumeError) {
+              if (resumeError instanceof NotificationStateUnknownError) throw resumeError;
+              throw new NotificationStateUnknownError(`通知已送出，但恢復排程失敗：${telegramErrorReason(resumeError)}`);
+            }
+          }
           result.notified.push(brand);
         } catch (error) {
-          const env = getSupabaseEnv();
-          if (env) {
-            await fetch(`${env.url}/rest/v1/social_publish_queue?id=eq.${encodeURIComponent(queueId)}&status=eq.pending`, {
-              method: "PATCH", headers: supabaseHeaders(env.key), body: JSON.stringify({ status: "cancelled", error: "把關通知未送達，已保守取消" }), cache: "no-store",
-            });
+          const reason = telegramErrorReason(error);
+          let unknown = telegramDeliveryUnknown(error) || notificationStateUnknown(error);
+          let errorReason = unknown
+            ? `把關通知${DELIVERY_UNKNOWN_MARKER}，保留排程：${reason}`
+            : `把關通知${DELIVERY_SYSTEM_HOLD_MARKER}，保留排程等待下一輪補送：${reason}`;
+          try {
+            const held = await holdReviewQueueIfUnapproved(String(run.id), queueId, errorReason, now);
+            if (!held) {
+              unknown = true;
+              errorReason = `把關通知${DELIVERY_UNKNOWN_MARKER}，排程狀態已變更：${reason}`;
+            }
+          } catch (holdError) {
+            unknown = true;
+            errorReason = `把關通知${DELIVERY_UNKNOWN_MARKER}，無法確認排程狀態：${safeError(holdError)}`;
+            console.error("[threads-direct] failed to hold notification queue:", safeError(holdError));
           }
-          await updateRun(run.id, { review_status: "delivery_failed", review_token_hash: null, error_reason: safeError(error) });
-          result.failed.push({ brand, error: safeError(error) });
+          await updateRunIf(run.id, {
+            review_status: unknown ? "awaiting" : "delivery_failed",
+            ...(unknown ? {} : { review_token_hash: null }),
+            error_reason: unknown ? errorReason : `${errorReason}`,
+          }, `review_status=eq.awaiting&review_token_hash=eq.${encodeURIComponent(hashToken(rawToken))}`);
+          result.failed.push({ brand, error: errorReason });
         }
       }
     } catch (error) {
+      if (reviewEnabled && activeRunId) {
+        try {
+          const recovered = activeQueueId
+            ? activeQueueId
+            : (await pipelineDb<Array<{ queue_id: string | null }>>(`threads_direct_daily_runs`, `id=eq.${encodeURIComponent(activeRunId)}&select=queue_id&limit=1`))[0]?.queue_id || undefined;
+          if (recovered) await holdReviewQueueIfUnapproved(String(activeRunId), recovered, `${DELIVERY_SYSTEM_HOLD_MARKER}：產稿流程中斷，保留人工審稿`, now);
+        }
+        catch (holdError) { console.error("[threads-direct] failed to hold interrupted notification queue:", safeError(holdError)); }
+      }
       if (activeRunId) {
         try { await updateRun(activeRunId, { generation_status: "failed", error_reason: safeError(error) }, "generating"); }
         catch (writeError) { console.error("[threads-direct] failed to record run failure:", safeError(writeError)); }
@@ -582,13 +819,7 @@ async function sendThreadsRevisionNotification(input: {
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) throw new Error("Telegram 通知未設定");
   const message = buildThreadsRevisionNotificationMessage(input);
-  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: chatId, text: message, disable_web_page_preview: true }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const result = await response.json().catch(() => ({})) as { ok?: boolean; description?: string };
-  if (!response.ok || result.ok === false) throw new Error(`Telegram 通知失敗（${response.status}）：${safeError(result.description || "未知錯誤")}`);
+  await sendTelegramMessage({ token, chatId, message });
 }
 
 function revisionHistory(claim: ThreadsRevisionClaim, feedback: string, draft: ThreadsRevisionDraft | null, reason?: string): Record<string, unknown> {
@@ -637,6 +868,8 @@ async function reviseThreadsReview(input: {
         p_content: draft.content,
         p_history: revisionHistory(row, input.feedback, draft),
       });
+      const held = await holdReviewQueueIfUnapproved(row.run_id, row.queue_id, `${DELIVERY_SYSTEM_HOLD_MARKER}：等待重寫通知結果`, new Date());
+      if (!held) throw new NotificationStateUnknownError("重寫完成後無法保留排程，結果不明");
     },
     block: async (row, draft, reason) => {
       await rpc("threads_fail_direct_revision", {
@@ -647,14 +880,74 @@ async function reviseThreadsReview(input: {
       });
     },
     notify: async ({ claim: row, draft, success, reason }) => {
+      if (success && claim.queue_was_pending) {
+        const held = await holdReviewQueue(row.queue_id, `${DELIVERY_SYSTEM_HOLD_MARKER}：等待重寫通知結果`, new Date());
+        if (!held) throw new NotificationStateUnknownError("重寫通知前無法保留排程，結果不明");
+      }
       await sendThreadsRevisionNotification({
         queueId: row.queue_id, brand: row.brand, feedback: input.feedback, scheduledAt: row.scheduled_at,
         content: success ? draft?.content : undefined,
         minorTitles: success && Array.isArray(draft?.qa.minor_review_titles) ? draft.qa.minor_review_titles : [],
         reason, success, formBaseUrl, rawToken,
       });
+      if (success && claim.queue_was_pending) {
+        const resumeAt = new Date();
+        if (!Number.isFinite(Date.parse(row.scheduled_at)) || Date.parse(row.scheduled_at) <= resumeAt.getTime() + 30 * 60 * 1000) {
+          const next = await findNextReviewSlot(row.brand, resumeAt);
+          if (!next) throw new NotificationStateUnknownError("重寫通知已送出，但沒有未來可用排程時段");
+          const shifted = await pipelineDb<unknown[]>("social_publish_queue", `id=eq.${encodeURIComponent(row.queue_id)}&status=eq.cancelled`, {
+            method: "PATCH", body: JSON.stringify({ scheduled_at: next.scheduledAt, error: `${DELIVERY_SYSTEM_HOLD_MARKER}：等待人工審稿`, updated_at: resumeAt.toISOString() }),
+          });
+          if (shifted.length !== 1) throw new NotificationStateUnknownError("重寫通知已送出，但改期狀態不明");
+          const updatedPosting = await updateRunIf(claim.run_id, { posting_date: next.date }, `review_status=eq.revised&review_token_hash=eq.${encodeURIComponent(nextTokenHash)}`);
+          if (!updatedPosting) throw new NotificationStateUnknownError("重寫通知已送出，但審稿狀態已變更");
+        }
+        let resumed = false;
+        try { resumed = await resumeHeldReviewQueue(row.run_id, row.queue_id, nextTokenHash, new Date()); }
+        catch (resumeError) { throw new NotificationStateUnknownError(`重寫通知已送出，但恢復排程失敗：${telegramErrorReason(resumeError)}`); }
+        if (!resumed) throw new NotificationStateUnknownError("重寫通知已送出，但恢復排程狀態不明");
+      }
     },
   });
+  let revisionReviewStatus: "revised" | "delivery_failed" = "revised";
+  if (run.blocked && (run.reason?.startsWith("通知失敗：") || run.reason?.includes(DELIVERY_UNKNOWN_MARKER))) {
+    const reason = telegramErrorReason(run.reason);
+    const unknown = run.reason.includes(DELIVERY_UNKNOWN_MARKER);
+    let held = true;
+    try { held = await holdReviewQueueIfUnapproved(claim.run_id, claim.queue_id, `${DELIVERY_SYSTEM_HOLD_MARKER}：${reason}`, new Date()); }
+    catch (holdError) { held = false; console.error("[threads-direct] failed to hold blocked revision queue:", safeError(holdError)); }
+    if (held) {
+      try {
+        await pipelineDb<unknown[]>("social_publish_queue", `id=eq.${encodeURIComponent(claim.queue_id)}&status=eq.cancelled`, {
+          method: "PATCH", body: JSON.stringify({ error: `${DELIVERY_SYSTEM_HOLD_MARKER}：${reason}`, updated_at: new Date().toISOString() }),
+        });
+      } catch (error) { console.error("[threads-direct] failed to mark blocked revision queue:", safeError(error)); }
+    }
+    revisionReviewStatus = unknown ? "revised" : "delivery_failed";
+    await updateRunIf(claim.run_id, {
+      review_status: unknown ? "revised" : "delivery_failed",
+      ...(unknown ? {} : { review_token_hash: null }),
+      error_reason: unknown ? `${DELIVERY_UNKNOWN_MARKER}：${reason}` : `${DELIVERY_SYSTEM_HOLD_MARKER}：${reason}`,
+    }, `review_token_hash=eq.${encodeURIComponent(nextTokenHash)}`);
+  }
+  if (!run.success && !run.blocked && run.reason) {
+    const reason = telegramErrorReason(run.reason);
+    const unknown = run.reason.includes(DELIVERY_UNKNOWN_MARKER) || telegramDeliveryUnknown(run.reason) || notificationStateUnknown(run.reason);
+    let held = true;
+    if (claim.queue_was_pending) {
+      try { held = await holdReviewQueueIfUnapproved(claim.run_id, claim.queue_id, `${unknown ? DELIVERY_UNKNOWN_MARKER : DELIVERY_SYSTEM_HOLD_MARKER}：${reason}`, new Date()); }
+      catch (holdError) { held = false; console.error("[threads-direct] failed to hold revision queue:", safeError(holdError)); }
+    }
+    if (!held) {
+      revisionReviewStatus = "revised";
+      await updateRunIf(claim.run_id, { error_reason: `${DELIVERY_UNKNOWN_MARKER}：通知失敗且排程狀態已變更：${reason}` }, `review_token_hash=eq.${encodeURIComponent(nextTokenHash)}`);
+    } else if (unknown) {
+      await updateRunIf(claim.run_id, { review_status: "revised", error_reason: `${DELIVERY_UNKNOWN_MARKER}：${reason}` }, `review_token_hash=eq.${encodeURIComponent(nextTokenHash)}`);
+    } else {
+      revisionReviewStatus = "delivery_failed";
+      await updateRunIf(claim.run_id, { review_status: "delivery_failed", review_token_hash: null, error_reason: `${DELIVERY_SYSTEM_HOLD_MARKER}：${reason}` }, `review_token_hash=eq.${encodeURIComponent(nextTokenHash)}`);
+    }
+  }
   const draft = run.draft as (ThreadsRevisionDraft & { modelCalls?: TextModelCallUsage[]; estimatedCostUsd?: number | null }) | null;
   const fallbackNote = input.shortEditFallback ? "原「修改後貼文」少於 150 字，已轉成退回重寫意見。" : "";
   return {
@@ -666,7 +959,7 @@ async function reviseThreadsReview(input: {
     message: [fallbackNote, run.message].filter(Boolean).join(" "),
     ...(run.reason ? { error: run.reason } : {}),
     queue_id: claim.queue_id,
-    review_status: "revised",
+    review_status: revisionReviewStatus,
     scheduled_at: claim.scheduled_at,
     schedule_delayed: claim.schedule_delayed,
     model_call_count: draft?.modelCalls?.length || 0,
