@@ -30,6 +30,17 @@ export interface StoryBlueprint {
   callback_detail: string;
 }
 
+export interface StoryBlueprintAuditStep {
+  name: string;
+  paragraph: number | null;
+  sentence: string;
+  found: boolean;
+}
+
+export interface StoryBlueprintAudit {
+  steps: StoryBlueprintAuditStep[];
+}
+
 export const STORY_TECHNIQUES = [
   "預期反轉：日常期待 → 具體落差 → 新理解",
   "三段節奏：第一個細節 → 第二個細節 → 第三個細節後轉折",
@@ -41,7 +52,10 @@ export const STORY_TECHNIQUES = [
   "持續累積：小動作反覆出現 → 累積成改變 → 留下一個動作",
   "幽默卸壓：尷尬細節 → 輕微誇張 → 真正的難處",
   "回扣：前段一句話或物件 → 中段轉義 → 結尾重新出現",
+  "物件三次互動：物件登場 → 第二次出現意思改變 → 第三次出現帶出原因 → 錯過或選擇 → 結尾回扣",
 ] as const;
+
+export const STORY_ABSTRACT_TERMS = ["組織協作", "角色權責", "管理節奏", "負荷來源整理", "角色盤點"] as const;
 
 type StoryEnvironment = { STORY_MODE_ENABLED?: string; STORY_PREVIEW_OFFLINE?: string; NODE_ENV?: string };
 
@@ -201,6 +215,42 @@ export function buildStoryBlueprintPrompt(input: Omit<StoryPromptInput, "bluepri
   ].join("\n");
 }
 
+export function buildStoryBlueprintAuditPrompt(text: string, blueprint: StoryBlueprint): string {
+  return [
+    "【STORY_BLUEPRINT_AUDIT_JSON_V1】只檢查正文有沒有照招式藍圖落實，不要改正文。",
+    `招式藍圖：${JSON.stringify(blueprint)}`,
+    `正文：\n${text}`,
+    "逐步回傳 JSON：{\"steps\":[{\"name\":\"步驟名\",\"paragraph\":1,\"sentence\":\"正文中對應的原句\",\"found\":true}] }。",
+    "每一步都要指出實際段落編號與原句；找不到就 paragraph 填 null、sentence 留空、found 填 false。只回傳 JSON，不要解說。",
+  ].join("\n");
+}
+
+export function normalizeStoryBlueprintAudit(value: unknown): StoryBlueprintAudit | null {
+  const root = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  if (!root || !Array.isArray(root.steps)) return null;
+  const steps = root.steps.map((item) => {
+    const row = item && typeof item === "object" ? item as Record<string, unknown> : {};
+    const paragraph = Number(row.paragraph);
+    return {
+      name: String(row.name || "步驟").trim(),
+      paragraph: Number.isFinite(paragraph) && paragraph > 0 ? paragraph : null,
+      sentence: String(row.sentence || "").trim(),
+      found: row.found === true,
+    };
+  }).filter((step) => step.name);
+  return steps.length ? { steps } : null;
+}
+
+export function missingStoryBlueprintSteps(blueprint: StoryBlueprint, audit: StoryBlueprintAudit | null): string[] {
+  if (!audit) return blueprint.steps.map((step) => `${step.name}（沒有可核對的段落）`);
+  return blueprint.steps
+    .filter((step) => {
+      const found = audit.steps.find((item) => item.name === step.name);
+      return !found || !found.found || !found.paragraph || !found.sentence;
+    })
+    .map((step) => step.name);
+}
+
 /** 只放 skill 的方法與結構，不放來源網址、課程名或完整例句。 */
 export function buildStoryCraftPrompt(input: StoryPromptInput): string {
   const feedback = input.feedback ? `\n上次退回意見：${input.feedback}\n` : "";
@@ -221,14 +271,16 @@ export function buildStoryCraftPrompt(input: StoryPromptInput): string {
     `本篇敘事手法：${input.technique}`,
     blueprint,
     "正文長度：1000 到 1500 字；少於 1000 字視為未完成，請繼續寫滿，但不要灌水或重複。",
-    "第一段就把讀者放進正在發生的動作、物件或對話；故事中至少有一個可看見的細節在結尾重新出現並改變意思。",
+    "正文超過 1500 字也視為未完成，請刪掉重複段落，不要靠逐句修正硬塞回字數。",
+    "第一段必須含「想像」或直接用「你」把讀者放進正在發生的動作、物件或對話；故事中至少有一個可看見的細節在結尾重新出現並改變意思。",
+    "不要寫「不是……是……」「不是因為……是因為……」「不是 A，是 B」；立場直接寫肯定句。",
     "工作方式：先找角色、想要的事、阻力、關係與代價；用可看見的動作、物件、對話呈現，不替讀者解釋感受。",
     "故事曲線：角色與想要 → 阻力 → 嘗試 → 升高 → 選擇 → 變化。",
     "幽默手法只取結構，不照抄任何例句：預期反轉、三段節奏、誇張、身份落差、資訊落差、字面理解、規則過度執行、自嘲、回扣、荒謬推論。",
     "情感手法只取結構，不照抄任何例句：關係與失去、未被看見的付出、太晚才懂、選擇與代價、誤解轉開、持續累積、物件承載、終於被理解。",
     "品牌應用：NAS 從人物行為落差走向自我理解與可做的動作；ABL 保持觀察語氣，不下健康判斷與效果保證；I8 從工作現場矛盾走向結構與改善；Erick 保持個人觀察。",
     "情境一律直接用「你」，或用「想像…／假設你…」帶入；不得出現年份、國家、公司、店名、真實事件口吻，不得編造數字、成效、醫療結果或可辨識個資。脆弱處不當笑點。",
-    "全文沿用既有 Facebook 長文的分段、首則留言與品管要求。不要用評論員口吻（我看到的、我會這樣看、我常看到、很多老闆以為、很多人），不解釋框架，不替讀者下結論；段落不要以群體泛稱開頭。",
+    "全文沿用既有 Facebook 長文的分段、首則留言與品管要求。不要用評論員口吻（我看到的、我會這樣看、我常看到、很多老闆以為、群體泛稱），不解釋框架，不替讀者下結論；段落不要以群體泛稱開頭。",
     "只輸出貼文純文字，不要 Markdown、程式碼或流程說明。",
     feedback,
   ].filter(Boolean).join("\n");
@@ -237,12 +289,13 @@ export function buildStoryCraftPrompt(input: StoryPromptInput): string {
 /** 明確以想像／假設開頭的段落是虛構情境，F1 不把它當成外部事實。 */
 export function filterStoryFictionFacts(sentences: string[], storyMode: boolean): string[] {
   if (!storyMode) return sentences;
-  return sentences.filter((sentence) => !/^\s*(想像|假設|假设)/u.test(sentence));
+  return sentences.filter((sentence) => !/^\s*(想像|假設|假设)/u.test(sentence) && !STORY_ASSUMED_BIRTHDAY.test(sentence));
 }
 
 const STORY_COMMENTATOR_VOICE = /我看到的|我會這樣看|我常看到|很多老闆以為|很多人/u;
 const STORY_REAL_EVENT_MARKERS = /(?:\d{4}\s*年|日本|美國|中國|英國|倫敦|台北|店名|公司名|連鎖|便當店|真實事件)/u;
 const STORY_MEANING_RISKS = ["這些都屬於偶然", "真正刺到她的，是收入這件事本身", "先看，你把不屬於自己的事，也順手接了過來"];
+const STORY_ASSUMED_BIRTHDAY = /(?:如果你是|假設生日是|假设生日是)[^。！？\n]{0,24}(?:1[5-9]\d{2}|20\d{2}|21\d{2})\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/u;
 
 function visibleDetail(text: string): boolean {
   return /(?:拿|放|翻|盯|看|走|坐|站|摔|握|推|關|打開|訊息|手機|紙|杯|門|桌|對話|說：「|說「)/u.test(text);
@@ -264,14 +317,31 @@ function callbackDetail(text: string): boolean {
   });
 }
 
+/** 故事稿中過度抽象的管理詞只列 minor，並交給逐句修正改成具體場景。 */
+export function storyAbstractWordIssues(text: string): string[] {
+  const value = String(text || "");
+  const hits = STORY_ABSTRACT_TERMS.flatMap((term) => {
+    const count = value.split(term).length - 1;
+    return count > 0 ? [{ term, count }] : [];
+  });
+  const total = hits.reduce((sum, item) => sum + item.count, 0);
+  return total > 1
+    ? [`故事稿抽象詞超過 1 次（${hits.map((item) => `${item.term} ${item.count} 次`).join("、")}），列為 minor 並優先改成可見的動作或物件`]
+    : [];
+}
+
 /** 故事稿專用硬檢查：不放寬既有品管，長度與虛構情境界線在這裡直接擋下。 */
 export function storyHardIssues(text: string, storyMode: boolean): string[] {
   if (!storyMode) return [];
   const value = String(text || "");
   const issues: string[] = [];
-  const bodyLength = value.split(/\r?\n/u).slice(1).join("\n").length;
+  const paragraphs = value.split(/\r?\n/u).map((part) => part.trim()).filter(Boolean);
+  const bodyLength = paragraphs.slice(1).join("\n").length;
   if (bodyLength < 1000) issues.push(`故事稿正文不足 1000 字（目前 ${bodyLength} 字）`);
-  const realEvent = value.match(STORY_REAL_EVENT_MARKERS)?.[0];
+  if (bodyLength > 1500) issues.push(`故事稿正文超過 1500 字（目前 ${bodyLength} 字），請刪除重複段落`);
+  const firstBodyParagraph = paragraphs[1] || "";
+  if (!/(?:想像|你)/u.test(firstBodyParagraph)) issues.push("故事稿第一段沒有用「想像」或「你」把讀者放進情境");
+  const realEvent = value.replace(STORY_ASSUMED_BIRTHDAY, "").match(STORY_REAL_EVENT_MARKERS)?.[0];
   if (realEvent) issues.push(`故事稿含疑似真實事件或可辨識地名／機構「${realEvent}」，情境必須直接用「你」或以「想像／假設」帶入`);
   const commentator = value.match(STORY_COMMENTATOR_VOICE)?.[0];
   if (commentator) issues.push(`故事稿含評論員口吻「${commentator}」，立場要放在場景和白話體悟裡`);

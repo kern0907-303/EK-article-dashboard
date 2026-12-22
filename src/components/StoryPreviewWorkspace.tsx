@@ -1,12 +1,16 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import fixture from "@/data/fixtures/story-preview-2026-12-22.json";
 
 type PreviewResult = {
   job_id: string | null;
   brand_id: string | null;
   provider: string;
+  draft_provider?: string;
+  rewrite_providers?: string[];
+  repair_providers?: string[];
   title?: string;
   text?: string;
   blueprint?: { technique?: string; steps?: Array<{ name: string; paragraphs: number[]; purpose?: string }>; callback_detail?: string } | null;
@@ -26,6 +30,7 @@ function resultText(result: PreviewResult): string {
   return [
     `${String(result.brand_id || "").toUpperCase()}｜${result.job_id || "無 ID"}`,
     `provider：${result.provider}`,
+    `初稿模型：${result.draft_provider || result.provider}；重寫：${(result.rewrite_providers || []).join("/") || "無"}；修句：${(result.repair_providers || []).join("/") || "無"}`,
     `字數：正文 ${result.body_chars ?? "-"}／全文 ${result.chars ?? "-"}`,
     `對比句數：${result.comparison_count ?? "-"}`,
     `severity：${result.final_severity || "-"}`,
@@ -74,7 +79,7 @@ export default function StoryPreviewWorkspace() {
       <div className="mx-auto max-w-6xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><p className="text-sm text-fuchsia-300">管理者純預演</p><h1 className="mt-1 text-3xl font-bold">故事稿模型預演</h1><p className="mt-2 text-sm text-slate-400">只呼叫正式模型流程，不建立任務、不排程、不發 Telegram。</p></div>
-          <a className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10" href="/">返回儀表板</a>
+          <Link className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10" href="/">返回儀表板</Link>
         </div>
         <section className="mt-6 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
           <label className="text-sm font-semibold" htmlFor="story-preview-input">素材 JSON</label>
@@ -89,7 +94,7 @@ export default function StoryPreviewWorkspace() {
         </section>
         {results.length > 0 && <section className="mt-6 space-y-5">
           {results.map((result, index) => <article key={`${result.job_id || result.brand_id || "result"}-${index}`} className="rounded-2xl border border-white/10 bg-white/[0.04] p-5">
-            <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-bold">{String(result.brand_id || "").toUpperCase()}</h2><span className="rounded-full border border-white/15 px-3 py-1 text-xs">provider：{result.provider}</span><span className="rounded-full border border-white/15 px-3 py-1 text-xs">severity：{result.final_severity || "-"}</span></div>
+            <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-bold">{String(result.brand_id || "").toUpperCase()}</h2><span className="rounded-full border border-white/15 px-3 py-1 text-xs">初稿：{result.draft_provider || result.provider}</span><span className="rounded-full border border-white/15 px-3 py-1 text-xs">重寫：{(result.rewrite_providers || []).join("/") || "無"}</span><span className="rounded-full border border-white/15 px-3 py-1 text-xs">修句：{(result.repair_providers || []).join("/") || "無"}</span><span className="rounded-full border border-white/15 px-3 py-1 text-xs">severity：{result.final_severity || "-"}</span></div>
             {result.error ? <p className="mt-4 whitespace-pre-wrap text-rose-300">模型流程失敗：{result.error}</p> : <>
               <div className="mt-4 grid gap-3 text-sm sm:grid-cols-4"><div>正文：{result.body_chars} 字</div><div>全文：{result.chars} 字</div><div>對比句：{result.comparison_count}</div><div>重寫：{result.rewrite_count ?? 0} 次</div></div>
               <div className="mt-4 rounded-xl border border-fuchsia-300/20 bg-fuchsia-400/10 p-4"><p className="font-semibold">招式藍圖｜{result.blueprint?.technique || "未回傳"}</p><pre className="mt-3 whitespace-pre-wrap text-xs leading-5 text-fuchsia-100">{JSON.stringify(result.blueprint, null, 2)}</pre></div>

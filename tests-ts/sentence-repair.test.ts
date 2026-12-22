@@ -140,6 +140,15 @@ const semanticFail = await repairNamedSentences("原句不是舊說法，而是�
 assert.equal(semanticFail.text, "原句不是舊說法，而是新說法。", "語意兩次不過不能帶著壞句子交出");
 assert.equal(semanticFail.semanticFailures.length, 1);
 
+const ablMeaningChanged = await repairNamedSentences("自然標題\n\n收入不是偶然，還有一個原因。", [
+  { original: "收入不是偶然，還有一個原因。", category: "comparison" },
+], {
+  model: async () => ({ replacement: "這些都屬於偶然。", provider: "openai" as const }),
+  semanticCheck: async ({ replacement }) => ({ ok: replacement !== "這些都屬於偶然。", reason: "原意不是偶然" }),
+});
+assert.equal(ablMeaningChanged.text, "自然標題\n\n收入不是偶然，還有一個原因。", "意思改反時保留原句");
+assert.equal(ablMeaningChanged.semanticFailures.length, 1);
+
 console.log("sentence-repair tests passed");
 })().catch((error) => {
   console.error(error);

@@ -91,6 +91,8 @@ assert.deepEqual(findUnsupportedFactStatements("問題往往不在金額大小�
 assert.deepEqual(findUnsupportedFactStatements("我認為親子關係進入新階段。", "孩子離家上大學後，兩個月變得更獨立。"), [], "作者的觀點不屬於外部事實");
 assert.deepEqual(findUnsupportedFactStatements("一旦客戶晚幾天匯款，你的帳戶就會卡住。", "應收款與預計入帳日。"), [], "條件式讀者情境的時間不列 F1");
 assert.deepEqual(findUnsupportedFactStatements("假設你今天手邊有一筆應收款，先寫下預計入帳日。", "應收款與預計入帳日。"), [], "明確標示假設的例子不得當成 F1");
+assert.deepEqual(findUnsupportedFactStatements("如果你是 1990 年 3 月 15 日生，先把生日寫下來。", "生命數字示範。"), [], "故事稿讀者假設生日不得當成捏造年份");
+assert.deepEqual(findUnsupportedFactStatements("假設生日是 1990 年 3 月 15 日，先把生日寫下來。", "生命數字示範。"), [], "故事稿假設生日格式不得當成捏造年份");
 assert.deepEqual(findUnsupportedFactStatements("1897 年某公司搬到新工廠。", "題目沒有提供歷史資料。"), ["1897 年某公司搬到新工廠。"], "題目未提供的年份要列 F1");
 assert.deepEqual(findUnsupportedFactStatements("二十坪的店面月租三十萬。", "二十多坪的店面月租三十萬。"), ["二十坪的店面月租三十萬。"], "來源的約略坪數不能被收窄成精確數字");
 assert.deepEqual(findUnsupportedFactStatements("二十多坪的店面月租三十萬。", "二十多坪的店面月租三十萬。"), [], "保留來源的約略坪數語氣時通過 F1");

@@ -2,8 +2,9 @@ import { checkErickRules } from "@/data/skills/erick-corrections";
 import { findComparisonPhraseSentences } from "@/data/skills/threads-method";
 import { callErickCOO } from "@/lib/ai-provider";
 import { getPipelineProvider } from "@/lib/ai-setting-server";
+import { STORY_ABSTRACT_TERMS } from "@/data/skills/story-craft";
 
-export type SentenceRepairCategory = "comparison" | "title" | "opener";
+export type SentenceRepairCategory = "comparison" | "title" | "opener" | "abstract";
 
 export interface SentenceRepairTarget {
   original: string;
@@ -39,6 +40,7 @@ export interface SentenceRepairSummary {
   comparison: number;
   title: number;
   opener: number;
+  abstract: number;
   skipped: number;
   providers: Array<"openai" | "gemini">;
   notes: string[];
@@ -85,6 +87,9 @@ function buildPrompt(input: SentenceRepairModelInput): string {
   const openerRule = input.target.category === "opener"
     ? "段落開頭不可使用很多人、大多數人、多數人、最近、有個人、有個女生、有個男生、在這個時代、你是否曾經、我們都知道。"
     : "";
+  const abstractRule = input.target.category === "abstract"
+    ? "把抽象管理詞換成原文已有的具體動作、物件或對話；意思不變，不要新增事實。"
+    : "";
   const retry = input.previousVersion && input.retryReason
     ? [
         `上一個版本：${input.previousVersion}`,
@@ -100,6 +105,7 @@ function buildPrompt(input: SentenceRepairModelInput): string {
     "維持原句意思與語氣；不要用形容讀者狀態的卡字。",
     titleRule,
     openerRule,
+    abstractRule,
     `上一句（只作上下文，不可修改）：${input.previous || "（無）"}`,
     `原句（唯一允許修改）：${input.target.original}`,
     `下一句（只作上下文，不可修改）：${input.next || "（無）"}`,
@@ -161,6 +167,12 @@ export function sentenceRepairTargets(text: string, brand: string): SentenceRepa
   for (const hit of checkErickRules(text, brand).hits) {
     if (hit.id === "E3-opener") targets.push({ original: hit.sentence.trim(), category: "opener" });
   }
+  const sentences = String(text || "").split(/(?<=[。！？!?])|\n+/u).map((part) => part.trim()).filter(Boolean);
+  for (const term of STORY_ABSTRACT_TERMS) {
+    for (const sentence of sentences.filter((item) => item.includes(term))) {
+      targets.push({ original: sentence, category: "abstract" });
+    }
+  }
   return uniqueTargets(targets);
 }
 
@@ -174,6 +186,7 @@ export async function repairNamedSentences(
   let comparison = 0;
   let title = 0;
   let opener = 0;
+  let abstract = 0;
   let skipped = 0;
   const providers: Array<"openai" | "gemini"> = [];
   const notes: string[] = [];
@@ -267,8 +280,9 @@ export async function repairNamedSentences(
     if (target.category === "comparison") comparison += 1;
     if (target.category === "title") title += 1;
     if (target.category === "opener") opener += 1;
+    if (target.category === "abstract") abstract += 1;
     if (result?.provider && !providers.includes(result.provider)) providers.push(result.provider);
   }
 
-  return { text: output, repairs, comparison, title, opener, skipped, providers, notes, semanticFailures };
+  return { text: output, repairs, comparison, title, opener, abstract, skipped, providers, notes, semanticFailures };
 }

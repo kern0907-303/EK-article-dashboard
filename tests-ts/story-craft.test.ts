@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isStoryModeEnabled, isStoryPreviewOfflineAllowed, isWeeklyResearchBatch, mergeStoryExperiment, selectStoryEntries, STORY_TECHNIQUES, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, storyHardIssues } from "../src/data/skills/story-craft";
+import { isStoryModeEnabled, isStoryPreviewOfflineAllowed, isWeeklyResearchBatch, mergeStoryExperiment, selectStoryEntries, STORY_TECHNIQUES, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, storyAbstractWordIssues, storyHardIssues } from "../src/data/skills/story-craft";
 import { nextStoryScheduleSlot } from "../src/lib/story-schedule";
 import { readFileSync } from "node:fs";
 
@@ -32,13 +32,34 @@ assert.equal((merged.story as { selected: boolean }).selected, true);
 const prompt = buildStoryCraftPrompt({ brand: "NAS", technique: STORY_TECHNIQUES[0], material: "一位女性在飯桌上聽見一句話", claim: "看見交換資格的模式" });
 assert.ok(prompt.includes("每週故事稿模式") && prompt.includes(STORY_TECHNIQUES[0]));
 assert.ok(prompt.includes("1000 到 1500 字") && prompt.includes("結尾重新出現"));
+assert.ok(prompt.includes("不是……是……") && prompt.includes("第一段必須含「想像」或直接用「你」"));
 assert.ok(buildStoryBlueprintPrompt({ brand: "NAS", technique: STORY_TECHNIQUES[0], material: "一位女性在飯桌上聽見一句話" }).includes("STORY_BLUEPRINT_JSON_V1"));
+const objectTechnique = STORY_TECHNIQUES.find((item) => item.startsWith("物件三次互動"));
+assert.ok(objectTechnique, "skill 新增物件三次互動招式");
+assert.ok(buildStoryBlueprintPrompt({ brand: "NAS", technique: objectTechnique!, material: "一個日常物件反覆出現" }).includes("物件三次互動"));
+const blueprint = { technique: objectTechnique!, steps: [
+  { name: "物件登場", paragraphs: [1] },
+  { name: "第二次出現意思改變", paragraphs: [2] },
+  { name: "第三次出現帶出原因", paragraphs: [3] },
+  { name: "錯過或選擇", paragraphs: [4] },
+  { name: "結尾回扣", paragraphs: [5] },
+], callback_detail: "同一個物件在結尾重新出現" };
+assert.ok(buildStoryBlueprintAuditPrompt("標題\n\n你把物件放下。", blueprint).includes("STORY_BLUEPRINT_AUDIT_JSON_V1"));
+assert.deepEqual(missingStoryBlueprintSteps(blueprint, normalizeStoryBlueprintAudit({ steps: [{ name: "物件登場", paragraph: 1, sentence: "你把物件放下。", found: true }] })), ["第二次出現意思改變", "第三次出現帶出原因", "錯過或選擇", "結尾回扣"]);
 assert.equal(prompt.includes("sources.md"), false);
 assert.equal(prompt.includes("http"), false);
+assert.equal(prompt.includes("很多人"), false, "故事提示不可叫模型使用群體泛稱");
+assert.equal(prompt.includes("卡"), false, "故事提示不可使用禁字");
 assert.equal(filterStoryFictionFacts(["想像你走進辦公室。", "1897 年某公司成立。"], true).length, 1);
+assert.equal(filterStoryFictionFacts(["如果你是 1990 年 3 月 15 日生，先把生日寫下來。", "1998 年日本便當店開門。"], true).length, 1, "假設生日可作示範，不當成捏造事件");
+assert.equal(storyAbstractWordIssues("標題\n\n你整理組織協作。\n\n你又做角色權責。\n\n最後回到桌前。").length, 1, "抽象詞超過一次列 minor");
 assert.ok(storyHardIssues("標題\n\n你把杯子放在桌上。\n\n你又拿起那個杯子。\n\n最後把杯子放回桌上。", true).some((issue) => issue.includes("不足 1000 字")));
 assert.ok(storyHardIssues("標題\n\n你把杯子放在桌上。\n\n你又拿起那個杯子。\n\n最後把杯子放回桌上。\n" + "字".repeat(1000), true).length === 0, "合格長度、細節與回扣不應被故事硬檢查擋下");
+assert.ok(storyHardIssues("標題\n\n燈亮了，桌上的紙沒有動。\n\n你把紙收起來。\n" + "字".repeat(1000), true).some((issue) => issue.includes("第一段沒有用")), "第一段缺少想像／你要列 major");
+assert.ok(storyHardIssues("標題\n\n你把杯子放在桌上。\n\n你又拿起那個杯子。\n\n最後把杯子放回桌上。\n" + "字".repeat(1501), true).some((issue) => issue.includes("超過 1500")), "正文超過上限要列 major");
 assert.ok(storyHardIssues("標題\n\n1998 年日本便當店的事件。\n" + "字".repeat(1100), true).some((issue) => issue.includes("真實事件")));
+assert.equal(storyHardIssues("標題\n\n如果你是 1990 年 3 月 15 日生，先把生日寫下來。\n" + "字".repeat(1000), true).some((issue) => issue.includes("真實事件")), false, "假設生日不可被當成真實事件");
+assert.ok(storyHardIssues("標題\n\n你先看，你把不屬於自己的事，也順手接了過來。\n" + "字".repeat(1000), true).some((issue) => issue.includes("逐句修正改反原意")), "ABL 缺少有沒有且意思被改反要列 major");
 
 const slot = nextStoryScheduleSlot({
   brandId: "nas",
@@ -63,7 +84,9 @@ assert.ok(routeSource.includes("isStoryModeEnabled()") && routeSource.includes("
 assert.ok(previewSource.includes("isValidToken") && previewSource.includes("generateFacebookDraft") && previewSource.includes("只跑正式模型流程"), "預演 API 需管理者驗證並沿用正式模型流程");
 assert.ok(previewSource.includes("不接受保底稿") && !previewSource.includes("pipelineDb"), "預演 API 不可使用保底稿或寫資料表");
 assert.ok(previewSource.includes("modelProvider: configuredProvider"), "預演 API 要直接指定模型，避免讀 Supabase 設定");
+assert.ok(previewSource.includes("draft_provider") && previewSource.includes("rewrite_providers") && previewSource.includes("repair_providers"), "預演 API 要分列三種 provider");
 assert.ok(generateSource.includes("STORY_PREVIEW_OFFLINE 只允許測試環境") && generateSource.includes("isStoryPreviewOfflineAllowed()"), "正式生成讀到保底旗標時必須報錯，不能補模板稿");
+assert.ok(generateSource.includes("callStoryRevisionText") && generateSource.includes("auditAndRepairStoryBlueprint"), "故事重寫／修句與藍圖檢查要走專用模型路由");
 const storyPreviewPage = readFileSync("src/app/story-preview/page.tsx", "utf8");
 const storyPreviewWorkspace = readFileSync("src/components/StoryPreviewWorkspace.tsx", "utf8");
 assert.ok(storyPreviewPage.includes("isValidToken") && storyPreviewPage.includes('redirect("/login")'), "故事預演頁要沿用登入保護");

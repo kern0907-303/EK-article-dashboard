@@ -172,3 +172,23 @@ export async function callConfiguredTextModelOnceWithUsage(prompt: string, provi
     throw new MeteredTextModelError(safeProviderError(error), calls);
   }
 }
+
+/**
+ * 故事稿的重寫／逐句修正專用路由：只允許 OpenAI 優先、Gemini 備援。
+ * 這條路徑刻意不把 Anthropic 放進候選，避免修正時又回到初稿模型。
+ */
+export async function callStoryRevisionText(prompt: string): Promise<{ text: string; provider: "openai" | "gemini" }> {
+  const config = getAIConfig();
+  const providers: Array<"openai" | "gemini"> = ["openai", "gemini"];
+  const failures: string[] = [];
+  for (const provider of providers) {
+    const hasKey = provider === "openai" ? Boolean(config.apiKey) : Boolean(config.geminiApiKey);
+    if (!hasKey) continue;
+    try {
+      return { text: await requestText(provider, prompt), provider };
+    } catch (error) {
+      failures.push(`${provider}: ${safeProviderError(error)}`);
+    }
+  }
+  throw new Error(failures.length ? failures.join("；") : "沒有可用的 OpenAI／Gemini 修正模型");
+}

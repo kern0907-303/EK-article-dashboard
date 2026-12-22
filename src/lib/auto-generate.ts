@@ -41,10 +41,10 @@ import { buildProjectFactsDirective } from "@/lib/projects-server";
 import { buildWritingRulesPrompt } from "@/data/skills/writing-rules";
 import { countComparisonPhrases, findComparisonPhraseSentences, THREADS_COMPARISON_RULE } from "@/data/skills/threads-method";
 import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence, type FinalReviewSeverity } from "@/data/skills/threads-content-review";
-import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
+import { callConfiguredTextModelOnce, callStoryRevisionText } from "@/lib/ai-text";
 import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
 import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairSummary } from "@/lib/sentence-repair";
-import { buildOfflineStoryDraft, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
+import { buildOfflineStoryDraft, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, storyAbstractWordIssues, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -305,7 +305,10 @@ export interface GenerateResult {
   minorReviewTitles: string[];
   rewriteCount: number;
   finalContrastCount: number;
-  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes" | "semanticFailures"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean; finalHardIssues: string[] };
+  draftProvider: string;
+  rewriteProviders: string[];
+  repairProviders: string[];
+  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "abstract" | "providers" | "skipped" | "notes" | "semanticFailures"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean; finalHardIssues: string[] };
   reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
   articleReview?: ArticleReviewResult;
   storyBlueprint?: StoryBlueprint;
@@ -355,13 +358,9 @@ async function createStoryBlueprint(input: {
     callback_detail: "前段出現的物件或動作在結尾重新出現",
   };
   try {
-    const response = await callErickCOO([], input.brand, input.provider, "expert", "maya_iris", {
-      reviseMode: true,
-      maya: `SENTENCE_REPAIR_JSON_V1\n${buildStoryBlueprintPrompt(input)}\n只能把完整藍圖 JSON 放在 replacement 字串裡，外層格式為 {"replacement":"<JSON 字串>"}。`,
-      iris: "",
-    }, undefined, undefined, "facebook");
-    const outer = parseJsonObject(response.dispatchData?.social_copy || response.content);
-    const nested = outer?.replacement;
+    const response = await callStoryRevisionText(`SENTENCE_REPAIR_JSON_V1\n${buildStoryBlueprintPrompt(input)}\n只能回傳完整藍圖 JSON，不要呼叫其他供應商。`);
+    const outer = parseJsonObject(response.text);
+    const nested = outer?.replacement ?? outer;
     const blueprint = normalizeStoryBlueprint(typeof nested === "string" ? parseJsonObject(nested) : nested, input.technique);
     if (!blueprint) throw new Error("故事招式藍圖格式不完整");
     return { blueprint, provider: response.provider, fallback: false };
@@ -392,8 +391,57 @@ async function checkStorySentenceSemantics(input: {
   return { ok: true };
 }
 
+function storyParagraphs(text: string): string[] {
+  return String(text || "").split(/\n{2,}/u).map((part) => part.trim()).filter(Boolean);
+}
+
+function replaceStoryParagraph(text: string, paragraphNumber: number, replacement: string): string {
+  if (!replacement.trim()) return text;
+  const chunks = String(text || "").split(/\n{2,}/u);
+  const index = paragraphNumber;
+  if (index < 1 || index >= chunks.length) return text;
+  chunks[index] = replacement.trim();
+  return chunks.join("\n\n");
+}
+
+async function auditAndRepairStoryBlueprint(text: string, blueprint: StoryBlueprint): Promise<{ text: string; issues: string[]; providers: string[] }> {
+  const prompt = buildStoryBlueprintAuditPrompt(text, blueprint);
+  const response = await callConfiguredTextModelOnce(prompt, "openai");
+  const parsed = parseJsonObject(response);
+  const audit = normalizeStoryBlueprintAudit(parsed);
+  const missing = missingStoryBlueprintSteps(blueprint, audit);
+  if (!missing.length) return { text, issues: [], providers: ["openai"] };
+
+  let repaired = text;
+  const providers = ["openai"];
+  for (const stepName of missing) {
+    const step = blueprint.steps.find((item) => item.name === stepName);
+    const auditStep = audit?.steps.find((item) => item.name === stepName);
+    const paragraph = auditStep?.paragraph || step?.paragraphs[0] || 1;
+    const chunks = storyParagraphs(repaired);
+    const current = chunks[paragraph] || "";
+    if (!current) continue;
+    const repairPrompt = [
+      "【STORY_BLUEPRINT_PARAGRAPH_REPAIR_JSON_V1】只重寫指定的一段，其他段落完全不動。",
+      `招式步驟：${stepName}`,
+      `這一步要完成：${step?.purpose || "照藍圖補上可見的故事動作"}`,
+      `原段落：${current}`,
+      "保留原本素材事實與語氣，只補上這一步需要的具體動作、物件或選擇。只回傳 JSON：{\"replacement\":\"完整替換段落\"}。",
+    ].join("\n");
+    try {
+      const repairedResponse = await callStoryRevisionText(repairPrompt);
+      if (!providers.includes(repairedResponse.provider)) providers.push(repairedResponse.provider);
+      const replacement = String(parseJsonObject(repairedResponse.text)?.replacement || "").trim();
+      if (replacement) repaired = replaceStoryParagraph(repaired, paragraph, replacement);
+    } catch {
+      // 保留原段落，並把藍圖缺步驟交給 major 檢查，不用模板補寫。
+    }
+  }
+  return { text: repaired, issues: missing.map((step) => `故事稿招式藍圖未落實：${step}，需人工檢查並只重寫對應段落`), providers };
+}
+
 export function isSentenceRepairIssue(issue: string): boolean {
-  return /全篇最多一次對比句|實際計數：\d+ 次|標題不可以用先否定再肯定|標題.*對比|段落不要用很多人、大多數人等開頭|erick_rule:E3-opener/u.test(issue);
+  return /全篇最多一次對比句|實際計數：\d+ 次|標題不可以用先否定再肯定|標題.*對比|段落不要用很多人、大多數人等開頭|erick_rule:E3-opener|故事稿抽象詞超過 1 次/u.test(issue);
 }
 
 export function hasSentenceRepairCandidates(issues: string[]): boolean {
@@ -455,7 +503,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   ];
 
   const generated = offlineStory
-    ? { text: buildOfflineStoryDraft({ brand: brandId, material: storyMode?.material || prompt }), reminders: [] as string[] }
+    ? { text: buildOfflineStoryDraft({ brand: brandId, material: storyMode?.material || prompt }), reminders: [] as string[], provider: "mock" as const }
     : await retry(async () => {
         const result = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
           maya: facebookWritingPrompt,
@@ -464,8 +512,11 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         const text = result.dispatchData?.social_copy;
         if (typeof text !== "string" || !text.trim()) throw new Error("Maya 沒有回傳社群文案");
         const split = splitPostReminders(stripDashes(stripMarkdown(text)), result.dispatchData?.post_reminders);
-        return { text: normalizeFacebookLayout(split.body), reminders: split.reminders };
+        return { text: normalizeFacebookLayout(split.body), reminders: split.reminders, provider: result.provider || "unknown" };
       });
+  const draftProvider = generated.provider;
+  const rewriteProviders: string[] = [];
+  const repairProviders: string[] = [];
   let draft = generated.text;
   const firstErick = checkErickRules(draft, brandId).hits;
   const postReminders = generated.reminders.map((item) => `發文前提醒（不在文章裡）：${item}`);
@@ -477,7 +528,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       guardrailHits: checkGenreText("", { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }).guardrailHits,
       reviewPass: null, reviewFailedRuleIds: [], finalReviewPass: null, finalFailedRuleIds: [], rewriteCount: 0, finalContrastCount: 0,
       experimentJson: erickRuleMetadata(firstErick, firstErick),
-      finalSeverity: "pass", minorReviewTitles: [],
+      finalSeverity: "pass", minorReviewTitles: [], draftProvider: "mock", rewriteProviders: [], repairProviders: [],
       reviewHistory: [],
       storyBlueprint,
       cancelled: true,
@@ -505,6 +556,17 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       });
   draft = articleReview.final;
   mechanical = { text: draft, fixes: mechanical.fixes };
+  let blueprintAuditIssues: string[] = [];
+  if (isStoryMode && storyBlueprint && !offlineStory) {
+    try {
+      const audit = await auditAndRepairStoryBlueprint(draft, storyBlueprint);
+      draft = audit.text;
+      blueprintAuditIssues = audit.issues;
+      for (const provider of audit.providers) if (!repairProviders.includes(provider)) repairProviders.push(provider);
+    } catch (error) {
+      blueprintAuditIssues = [`故事稿招式藍圖檢查失敗：${error instanceof Error ? error.message.slice(0, 160) : "未知錯誤"}`];
+    }
+  }
 
   // 案例文本來就是寫真實個案，第一人稱見證句是對的；其他文體的人物是虛構的，不可以這樣寫
   const allowsRealClient = readGenreFromPrompt(prompt) === "case";
@@ -593,6 +655,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       ...citationProblems(text),
       ...(text.match(/【需補[^】]*】/g) ? ["正文仍含未補的標記，需補上依據或刪除。"] : []),
       ...storyHardIssues(text, isStoryMode),
+      ...blueprintAuditIssues,
     ].filter((issue, index, all) => all.indexOf(issue) === index);
   };
   const reviewResult = offlineStory ? {
@@ -616,7 +679,10 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
           brand: brandId, brandName, source: reviewSource, post: text,
           contrastCount: countComparisonPhrases(text), hardIssues,
         });
-        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callConfiguredTextModelOnce(reviewPrompt, input.modelProvider || await getPipelineProvider()), "facebook"), text, reviewSource), reviewSource, "facebook");
+        const reviewText = isStoryMode
+          ? (await callStoryRevisionText(reviewPrompt)).text
+          : await callConfiguredTextModelOnce(reviewPrompt, input.modelProvider || await getPipelineProvider());
+        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(reviewText, "facebook"), text, reviewSource), reviewSource, "facebook");
       } catch (error) {
         const reason = error instanceof Error ? error.message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, "[已遮蔽]").replace(/AIzaSy[A-Za-z0-9_-]{8,}/gu, "[已遮蔽]").slice(0, 180) : "未知錯誤";
         return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["H1", "H3", "H6", "V2", "V3", "X1", "X2", "X3", "T5", "F1", "COMP"], fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "facebook");
@@ -631,12 +697,22 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       const rewritePrompt = buildContentRewritePrompt({ platform: "facebook", basePrompt: facebookWritingPrompt, post, review: rewriteReview, hardIssues });
       try {
         return await retry(async () => {
-          const revised = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
-            reviseMode: true, maya: rewritePrompt, iris: "",
-          }, undefined, undefined, "facebook");
-          const revisedText = revised.dispatchData?.social_copy;
+          let revisedText = "";
+          let revisedReminders: unknown;
+          if (isStoryMode) {
+            const revised = await callStoryRevisionText(rewritePrompt);
+            if (!rewriteProviders.includes(revised.provider)) rewriteProviders.push(revised.provider);
+            const parsed = parseJsonObject(revised.text);
+            revisedText = String(parsed?.social_copy || parsed?.replacement || revised.text);
+          } else {
+            const revised = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
+              reviseMode: true, maya: rewritePrompt, iris: "",
+            }, undefined, undefined, "facebook");
+            revisedText = String(revised.dispatchData?.social_copy || "");
+            revisedReminders = revised.dispatchData?.post_reminders;
+          }
           if (typeof revisedText !== "string" || !revisedText.trim()) throw new Error("Maya 沒有回傳內容審稿重寫稿");
-          return normalizeFacebookLayout(splitPostReminders(stripDashes(stripMarkdown(stripDiagramBlocks(revisedText))), revised.dispatchData?.post_reminders).body);
+          return normalizeFacebookLayout(splitPostReminders(stripDashes(stripMarkdown(stripDiagramBlocks(revisedText))), revisedReminders).body);
         });
       } catch {
         return post;
@@ -649,6 +725,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     comparison: 0,
     title: 0,
     opener: 0,
+    abstract: 0,
     providers: [],
     skipped: 0,
     notes: [],
@@ -658,10 +735,10 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     passed: reviewResult.finalHardIssues.length === 0,
     finalHardIssues: [...reviewResult.finalHardIssues],
   };
-  const sentenceRepairIssues = reviewResult.finalHardIssues;
+  const sentenceRepairIssues = [...reviewResult.finalHardIssues, ...storyAbstractWordIssues(draft)];
   if (hasSentenceRepairCandidates(sentenceRepairIssues)) {
     const beforeComparisonCount = sentenceRepair.beforeComparisonCount;
-    let total: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes" | "semanticFailures"> = { repairs: 0, comparison: 0, title: 0, opener: 0, providers: [], skipped: 0, notes: [], semanticFailures: [] };
+    let total: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "abstract" | "providers" | "skipped" | "notes" | "semanticFailures"> = { repairs: 0, comparison: 0, title: 0, opener: 0, abstract: 0, providers: [], skipped: 0, notes: [], semanticFailures: [] };
     let passed = false;
     for (let round = 0; round < 3; round += 1) {
       const currentIssues = hardCheck(draft);
@@ -672,6 +749,17 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       if (!hasSentenceRepairCandidates(currentIssues)) break;
       const result = await repairNamedSentences(draft, sentenceRepairTargets(draft, brandId), {
         brandName,
+        ...(isStoryMode ? {
+          model: async (input) => {
+            const response = await callStoryRevisionText(input.prompt);
+            if (!repairProviders.includes(response.provider)) repairProviders.push(response.provider);
+            const parsed = parseJsonObject(response.text);
+            return {
+              replacement: String(parsed?.replacement || parsed?.social_copy || response.text),
+              provider: response.provider,
+            };
+          },
+        } : {}),
         ...(isStoryMode ? { semanticCheck: checkStorySentenceSemantics } : {}),
       });
       draft = result.text;
@@ -680,6 +768,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         comparison: total.comparison + result.comparison,
         title: total.title + result.title,
         opener: total.opener + result.opener,
+        abstract: total.abstract + result.abstract,
         providers: [...new Set([...total.providers, ...result.providers])],
         skipped: total.skipped + result.skipped,
         notes: [...total.notes, ...result.notes],
@@ -697,12 +786,13 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const finalContrastCount = countComparisonPhrases(draft);
   const finalErick = checkErickRules(draft, brandId).hits;
   const erickNotes = erickMinorTitles(finalErick);
+  const storyMinorIssues = isStoryMode ? storyAbstractWordIssues(draft) : [];
   const finalSeverity = classifyFinalReviewSeverity({
     reviewPass: reviewResult.finalReviewPass,
     failedRuleIds: reviewResult.finalFailedRuleIds,
     hardIssues: reviewResult.finalHardIssues,
     comparisonCount: finalContrastCount,
-    hasMinorIssues: erickNotes.length > 0,
+    hasMinorIssues: erickNotes.length > 0 || storyMinorIssues.length > 0,
   });
   const modelMinorTitles = finalSeverity === "minor" ? minorReviewRuleTitles(reviewResult.finalFailedRuleIds) : [];
   const minorReviewTitles = [...modelMinorTitles, ...erickNotes];
@@ -747,7 +837,10 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   if (sentenceRepair?.repairs) {
     styleNotes.push(`逐句修正：${sentenceRepair.repairs} 句（對比 ${sentenceRepair.comparison}、標題 ${sentenceRepair.title}、段首 ${sentenceRepair.opener}），模型 ${sentenceRepair.providers.join("/") || "unknown"}`);
   }
+  if (isStoryMode) styleNotes.push(`故事稿模型：初稿 ${draftProvider}；重寫 ${rewriteProviders.join("/") || "無"}；修句 ${repairProviders.join("/") || "無"}`);
   if (sentenceRepair?.notes.length) styleNotes.push(...sentenceRepair.notes.map((note) => `逐句修正備註：${note}`));
+  if (storyMinorIssues.length) styleNotes.push(...storyMinorIssues);
+  if (blueprintAuditIssues.length) styleNotes.push(...blueprintAuditIssues);
   styleNotes.push(...reviewAuditNotes);
 
   const leftover = draft.match(/【需補[^】]*】/g);
@@ -798,6 +891,9 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     minorReviewTitles,
     rewriteCount: reviewResult.rewriteCount,
     finalContrastCount,
+    draftProvider,
+    rewriteProviders,
+    repairProviders,
     sentenceRepair,
     reviewHistory: reviewResult.reviewHistory,
     articleReview,

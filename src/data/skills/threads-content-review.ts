@@ -29,6 +29,10 @@ export const F1_NUMEROLOGY_WHITELIST = [
   /^以\s*\d{4}\s*年[^。！？\n]{0,180}(?:全部數字加起來|逐位相加|主命數)/u,
   /(?:西元生日|生日)[^。！？\n]{0,120}(?:逐位相加|剩下個位數)/u,
 ] as const;
+/** 故事稿中的讀者假設生日只是示範，不是作者聲稱的外部年份。 */
+export const F1_ASSUMED_BIRTHDAY_WHITELIST = [
+  /^(?:如果你是|假設生日是|假设生日是)[^。！？\n]{0,24}(?:1[5-9]\d{2}|20\d{2}|21\d{2})\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/u,
+] as const;
 export const F1_APPROVED_CITATION_WHITELIST = /文中引用的觀點，出自([^。！？\n]{1,80})所著《([^》]{1,80})》/u;
 const A3_BASELINE = /(?:留言(?:區)?[^。！？\n]{0,40}(?:說|認為|覺得|主張|多數|主流)|(?:常見|主流|普遍|一般人|多數人|大多數人)(?:的)?(?:說法|看法|觀點|認為|覺得)|大家(?:都|常|普遍)?(?:說|認為|覺得)|直覺說法)/u;
 const WORLD_CLAIM = /(?:研究(?:顯示|指出|發現)|統計(?:顯示|指出)|數據(?:顯示|指出)|調查(?:顯示|發現)|歷史事件|史料|造成|導致|上升|下降|增加|減少|達到)/u;
@@ -89,6 +93,7 @@ function numericFactKeys(text: string): Set<string> {
 function isF1WhitelistedSentence(sentence: string, source: string): boolean {
   if (F1_READER_ACTION_WHITELIST.some((pattern) => pattern.test(sentence))) return true;
   if (F1_NUMEROLOGY_WHITELIST.some((pattern) => pattern.test(sentence))) return true;
+  if (F1_ASSUMED_BIRTHDAY_WHITELIST.some((pattern) => pattern.test(sentence))) return true;
   const citation = sentence.match(F1_APPROVED_CITATION_WHITELIST);
   return Boolean(citation && source.includes(citation[1]) && source.includes(citation[2]));
 }

@@ -110,7 +110,10 @@ export async function POST(req: NextRequest) {
       results.push({
         job_id: entry.job_id || null,
         brand_id: brand,
-        provider: configuredProvider,
+        provider: generated.draftProvider || configuredProvider,
+        draft_provider: generated.draftProvider || configuredProvider,
+        rewrite_providers: generated.rewriteProviders,
+        repair_providers: generated.repairProviders,
         title: generated.draft.split(/\r?\n/u).find((line) => line.trim())?.trim() || "",
         text: generated.draft,
         blueprint: generated.storyBlueprint || null,
