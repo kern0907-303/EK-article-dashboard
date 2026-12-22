@@ -13,6 +13,9 @@ import { amplifierNote, structureNote, brandNameOf, generateFacebookDraft, makeC
 import { buildNumerologyJobPrompt, explicitNumerology, pickFactItem, pickNumerologyStructure, shouldUseNumerology } from "@/data/skills/numerology-compare";
 import { cancelDuplicateSocialRows } from "@/lib/social-dedupe-server";
 import { readRecipeGroup, RECIPE_GROUP_NEW } from "@/data/skills/recipe-genres";
+import { isStoryModeEnabled, mergeStoryExperiment, type StorySelection } from "@/data/skills/story-craft";
+
+const STORY_ATTENTION_URL = "https://ek-article-dashboard.onrender.com/needs-attention?jobId=";
 
 function authorized(req: NextRequest): boolean {
   const secret = process.env.AUTO_PIPELINE_CRON_SECRET || "";
@@ -115,6 +118,10 @@ export async function POST(req: NextRequest) {
 
     const brandName = brandNameOf(String(job.brand_id));
     let draft = "";
+    const storedStory = job.experiment_json?.story as StorySelection | undefined;
+    const storyMode = isStoryModeEnabled() && storedStory?.selected && storedStory.confirm_status !== "normal_requested"
+      ? { ...storedStory, material: storedStory.source_prompt || String(job.prompt), audience: "依素材判斷", claim: "", brand_rules: "沿用既有品牌紅線" }
+      : undefined;
     // 成效回流實驗（EXPERIMENT_ENABLED=true 才會生效）：依預定發文日查當天的結構臂，查不到就照原流程
     let experiment: ExperimentAssignment | null = null;
     // 標題型、開場型與文體由共用核心決定，與「重新優化」走同一份規則
@@ -146,6 +153,7 @@ export async function POST(req: NextRequest) {
         brandId: String(job.brand_id), prompt, seed: String(job.id), history, retry: retryOnce,
         ...(projectGuidelines ? { projectGuidelines } : {}),
         ...(experiment ? { experimentDirective: experiment.directive } : {}),
+        ...(storyMode ? { storyMode } : {}),
         onFirstDraft: (first) => updateJob(job.id, { status: "optimizing", current_step: "自動健檢與 SEO 優化", draft_content: first }, "generating"),
       });
       if (generated.cancelled) return NextResponse.json({ success: true, processed: true, status: "cancelled" });
@@ -170,11 +178,22 @@ export async function POST(req: NextRequest) {
         review_needs_confirm: articleReview.review_needs_confirm,
         review_status: articleReview.review_status,
       } : {};
+      const storyForSave = storyMode
+        ? {
+            ...storedStory!,
+            confirm_status: "pending" as const,
+            ...(generated.storyBlueprint ? { blueprint: generated.storyBlueprint } : {}),
+          }
+        : null;
+      const mergedExperiment = mergeStoryExperiment({
+        ...(job.experiment_json && typeof job.experiment_json === "object" ? job.experiment_json : {}),
+        ...(generated.experimentJson && typeof generated.experimentJson === "object" ? generated.experimentJson : {}),
+      }, storyForSave);
       let saved = false;
       try {
         saved = await updateJob(job.id, {
         draft_content: draft,
-        experiment_json: generated.experimentJson,
+        experiment_json: mergedExperiment,
         warnings,
         ...reviewFields,
         current_step: blockedReason ? "待人工處理" : "生成與優化完成",
@@ -187,7 +206,7 @@ export async function POST(req: NextRequest) {
         console.warn("[auto-pipeline] article review columns unavailable; saving draft without review metadata");
         saved = await updateJob(job.id, {
           draft_content: draft,
-          experiment_json: generated.experimentJson,
+          experiment_json: mergedExperiment,
           warnings,
           current_step: blockedReason ? "待人工處理" : "生成與優化完成",
           ...(blockedReason ? { status: "manual", error_reason: blockedReason } : {})
@@ -201,7 +220,10 @@ export async function POST(req: NextRequest) {
       }
 
       if (postReminders.length && !blockedReason && job.test_run !== true) await addNotice(job.batch_id, `${brandName} 任務 ${job.id}：有 ${postReminders.length} 則發文前提醒（不在文章裡），請到自動流水線頁面查看`);
-      if (blockedReason) {
+      if (storyMode) {
+        await updateJob(job.id, { status: "manual", current_step: blockedReason ? "故事稿完成但需人工修正" : "故事稿完成，待 Erick 確認", error_reason: blockedReason || null, draft_content: draft, experiment_json: mergedExperiment }, "optimizing");
+        if (job.test_run !== true) await addNotice(job.batch_id, `${brandName} 故事稿 ${job.id}\n原定時段：${job.scheduled_at || "未指定"}\n手法：${storedStory?.technique || "未記錄"}\n${draft}\n故事稿已完成，請在儀表板確認；通過後才會排程。\n${STORY_ATTENTION_URL}${encodeURIComponent(String(job.id))}`);
+      } else if (blockedReason) {
         if (job.test_run !== true) await addNotice(job.batch_id, `${brandName} 任務 ${job.id}：${blockedReason}`);
       } else if (job.draft_only === true) {
         await updateJob(job.id, { status: "manual", current_step: "生成與優化完成，已保存草稿（驗收模式未排程）", error_reason: null, draft_content: draft }, "optimizing");

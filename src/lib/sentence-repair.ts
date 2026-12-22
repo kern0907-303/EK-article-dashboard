@@ -25,6 +25,14 @@ export interface SentenceRepairModelResult {
   provider?: "openai" | "gemini";
 }
 
+export interface SentenceSemanticCheckInput {
+  target: SentenceRepairTarget;
+  original: string;
+  replacement: string;
+  previous: string;
+  next: string;
+}
+
 export interface SentenceRepairSummary {
   text: string;
   repairs: number;
@@ -34,6 +42,7 @@ export interface SentenceRepairSummary {
   skipped: number;
   providers: Array<"openai" | "gemini">;
   notes: string[];
+  semanticFailures: string[];
   finalHardIssues?: string[];
 }
 
@@ -158,7 +167,7 @@ export function sentenceRepairTargets(text: string, brand: string): SentenceRepa
 export async function repairNamedSentences(
   text: string,
   targets: SentenceRepairTarget[],
-  options: { model?: SentenceRepairModel; brandName?: string } = {},
+  options: { model?: SentenceRepairModel; brandName?: string; semanticCheck?: (input: SentenceSemanticCheckInput) => Promise<{ ok: boolean; reason?: string }> } = {},
 ): Promise<SentenceRepairSummary> {
   let output = String(text || "");
   let repairs = 0;
@@ -168,6 +177,7 @@ export async function repairNamedSentences(
   let skipped = 0;
   const providers: Array<"openai" | "gemini"> = [];
   const notes: string[] = [];
+  const semanticFailures: string[] = [];
   const model = options.model || defaultModel;
 
   for (const target of uniqueTargets(targets)) {
@@ -228,11 +238,25 @@ export async function repairNamedSentences(
         retryReason = `標題太長（${replacement.length} 字，原標題 ${target.original.length} 字，上限 ${target.original.length + 5}）`;
         continue;
       }
+      if (options.semanticCheck) {
+        let semantic: { ok: boolean; reason?: string } = { ok: false, reason: "語意檢查沒有回覆" };
+        try {
+          semantic = await options.semanticCheck({ target, original: target.original, replacement, previous: context.previous, next: context.next });
+        } catch (error) {
+          semantic = { ok: false, reason: error instanceof Error ? error.message.slice(0, 160) : "語意檢查失敗" };
+        }
+        if (!semantic.ok) {
+          previousVersion = replacement;
+          retryReason = `語意或通順檢查未通過${semantic.reason ? `：${semantic.reason}` : ""}`;
+          continue;
+        }
+      }
       accepted = { replacement, result };
       break;
     }
     if (!accepted) {
       skipped += 1;
+      if (retryReason.startsWith("語意或通順檢查未通過")) semanticFailures.push(`${target.original}（${retryReason}）`);
       notes.push(`兩次都不合格，跳過：${target.original}（${retryReason || "未知原因"}）`);
       continue;
     }
@@ -246,5 +270,5 @@ export async function repairNamedSentences(
     if (result?.provider && !providers.includes(result.provider)) providers.push(result.provider);
   }
 
-  return { text: output, repairs, comparison, title, opener, skipped, providers, notes };
+  return { text: output, repairs, comparison, title, opener, skipped, providers, notes, semanticFailures };
 }

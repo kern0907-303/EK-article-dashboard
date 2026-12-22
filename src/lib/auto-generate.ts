@@ -3,7 +3,7 @@ import { checkErickRules, erickMinorTitles, erickRewriteReasons, erickRuleMetada
 // 自動流水線（tick）與重新優化（reoptimize）共用同一份，避免兩條路規則走鐘。
 // 只給伺服器端使用。這裡不碰資料庫寫入，由呼叫端決定要不要存。
 
-import { callErickCOO, callSeoOptimizer } from "@/lib/ai-provider";
+import { callErickCOO, callSeoOptimizer, getAIConfig } from "@/lib/ai-provider";
 import { stripDashes, stripDiagramBlocks, stripMarkdown } from "@/lib/plain-text";
 import { splitPostReminders } from "@/lib/post-reminders";
 import { blockingIssues, checkGenreText } from "@/lib/genre-check";
@@ -44,6 +44,7 @@ import { buildContentRewritePrompt, buildFacebookContentReviewPrompt, classifyFi
 import { callConfiguredTextModel, callConfiguredTextModelOnce } from "@/lib/ai-text";
 import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
 import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairSummary } from "@/lib/sentence-repair";
+import { buildOfflineStoryDraft, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -269,6 +270,8 @@ export interface GenerateInput {
   /** 生成完第一版、還沒做 SEO 優化時呼叫，讓流水線可以先把草稿存起來。回傳 false 代表中止。 */
   onFirstDraft?: (draft: string) => Promise<boolean>;
   retry: <T>(run: () => Promise<T>) => Promise<T>;
+  /** 每週故事稿的附加素材；沒有此欄位時維持一般 FB 流程。 */
+  storyMode?: StorySelection & { material?: string; audience?: string; claim?: string; brand_rules?: string };
 }
 
 export function normalizeFacebookLayout(text: string): string {
@@ -300,10 +303,91 @@ export interface GenerateResult {
   minorReviewTitles: string[];
   rewriteCount: number;
   finalContrastCount: number;
-  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean; finalHardIssues: string[] };
+  sentenceRepair?: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes" | "semanticFailures"> & { beforeComparisonCount: number; afterComparisonCount: number; passed: boolean; finalHardIssues: string[] };
   reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
   articleReview?: ArticleReviewResult;
+  storyBlueprint?: StoryBlueprint;
   cancelled?: true;
+}
+
+function parseJsonObject(value: unknown): Record<string, unknown> | null {
+  const text = String(value || "").trim();
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first < 0 || last <= first) return null;
+  try {
+    const parsed = JSON.parse(text.slice(first, last + 1));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch { return null; }
+}
+
+function normalizeStoryBlueprint(value: unknown, fallbackTechnique: string): StoryBlueprint | null {
+  const root = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  if (!root) return null;
+  const technique = String(root.technique || fallbackTechnique).trim();
+  const steps = Array.isArray(root.steps)
+    ? root.steps.map((step) => {
+        const row = step && typeof step === "object" ? step as Record<string, unknown> : {};
+        return {
+          name: String(row.name || "步驟").trim(),
+          paragraphs: Array.isArray(row.paragraphs) ? row.paragraphs.map(Number).filter(Number.isFinite) : [],
+          purpose: String(row.purpose || "").trim() || undefined,
+        };
+      }).filter((step) => step.name && step.paragraphs.length)
+    : [];
+  const callback = String(root.callback_detail || "").trim();
+  if (!technique || steps.length < 3 || !callback) return null;
+  return { technique, steps, callback_detail: callback };
+}
+
+async function createStoryBlueprint(input: {
+  brand: string; technique: string; material: string; claim?: string; audience?: string; brandRules?: string;
+}, allowFallback: boolean): Promise<{ blueprint: StoryBlueprint; provider?: string; fallback: boolean }> {
+  const fallback: StoryBlueprint = {
+    technique: input.technique,
+    steps: [
+      { name: "現場", paragraphs: [1, 2], purpose: "把讀者放進可看見的動作或對話" },
+      { name: "轉折", paragraphs: [3, 4], purpose: "讓同一個細節改變意思" },
+      { name: "回扣", paragraphs: [5], purpose: "結尾回到前段的物件或動作" },
+    ],
+    callback_detail: "前段出現的物件或動作在結尾重新出現",
+  };
+  try {
+    const response = await callErickCOO([], input.brand, await getPipelineProvider(), "expert", "maya_iris", {
+      reviseMode: true,
+      maya: `SENTENCE_REPAIR_JSON_V1\n${buildStoryBlueprintPrompt(input)}\n只能把完整藍圖 JSON 放在 replacement 字串裡，外層格式為 {"replacement":"<JSON 字串>"}。`,
+      iris: "",
+    }, undefined, undefined, "facebook");
+    const outer = parseJsonObject(response.dispatchData?.social_copy || response.content);
+    const nested = outer?.replacement;
+    const blueprint = normalizeStoryBlueprint(typeof nested === "string" ? parseJsonObject(nested) : nested, input.technique);
+    if (!blueprint) throw new Error("故事招式藍圖格式不完整");
+    return { blueprint, provider: response.provider, fallback: false };
+  } catch (error) {
+    if (!allowFallback) throw error;
+    console.warn("[story-blueprint] 模型藍圖失敗，使用保守備援：", error instanceof Error ? error.message.slice(0, 160) : "未知錯誤");
+    return { blueprint: fallback, fallback: true };
+  }
+}
+
+async function checkStorySentenceSemantics(input: {
+  original: string; replacement: string; previous: string; next: string;
+}): Promise<{ ok: boolean; reason?: string }> {
+  const prompt = [
+    "你是故事稿的語意校對員，只判斷逐句替換是否保留原意且中文通順。",
+    "原句與改句若把肯定改成否定、把原因對象改掉、遺漏必要語氣，或讀起來不通，meaning_preserved 必須是 false。",
+    "只回傳 JSON：{\"meaning_preserved\":true或false,\"fluent\":true或false,\"reason\":\"不超過40字\"}。",
+    `上一句：${input.previous || "（無）"}`,
+    `原句：${input.original}`,
+    `改句：${input.replacement}`,
+    `下一句：${input.next || "（無）"}`,
+  ].join("\n");
+  const response = await callConfiguredTextModelOnce(prompt, "openai");
+  const parsed = parseJsonObject(response);
+  if (!parsed || parsed.meaning_preserved !== true || parsed.fluent !== true) {
+    return { ok: false, reason: String(parsed?.reason || "語意未保留或句子不通").slice(0, 120) };
+  }
+  return { ok: true };
 }
 
 export function isSentenceRepairIssue(issue: string): boolean {
@@ -319,15 +403,30 @@ export function hasSentenceRepairCandidates(issues: string[]): boolean {
  * Maya 生成 → SEO 優化（社群模式）→ 機械式修正 → 品牌當主詞與禁用詞重寫（最多兩次）→ 文體與品管檢查。
  */
 export async function generateFacebookDraft(input: GenerateInput): Promise<GenerateResult> {
-  const { brandId, prompt, seed, history, experimentDirective, projectGuidelines, onFirstDraft, retry } = input;
+  const { brandId, prompt, seed, history, experimentDirective, projectGuidelines, onFirstDraft, retry, storyMode } = input;
+  const isStoryMode = Boolean(storyMode?.selected);
+  // 只給本機明確指定的離線預演使用；正式流水線沒有模型時仍應失敗並進人工處理，不可默默產保底文。
+  if (process.env.STORY_PREVIEW_OFFLINE === "1" && process.env.NODE_ENV === "production") {
+    throw new Error("STORY_PREVIEW_OFFLINE 只允許測試環境，production 不可使用保底稿");
+  }
+  const offlineStory = isStoryMode && isStoryPreviewOfflineAllowed() && getAIConfig().provider === "mock";
   const projectFacts = buildProjectFactsDirective(projectGuidelines);
   const brandName = brandNameOf(brandId);
   const plan = planStyles(prompt, seed, history, brandId);
+  const blueprintResult = isStoryMode
+    ? storyMode?.blueprint
+      ? { blueprint: storyMode.blueprint, fallback: false as const }
+      : await createStoryBlueprint({
+          brand: brandId.toUpperCase(), technique: storyMode?.technique || "預期反轉：日常期待 → 具體落差 → 新理解",
+          material: storyMode?.material || prompt, claim: storyMode?.claim, audience: storyMode?.audience, brandRules: storyMode?.brand_rules,
+        }, offlineStory)
+    : null;
+  const storyBlueprint = blueprintResult?.blueprint;
   const facebookWritingRules = buildWritingRulesPrompt("facebook");
   const base = experimentDirective ? `${prompt}\n\n${experimentDirective}` : prompt;
   const irisPrompt = `依據以下社群文案主題整理關鍵字，不得增加未提供事實：${prompt}`;
   // 引經據典只能用知識庫。拿不到出處就整篇禁止引用，不讓模型憑記憶補一本書上去。
-  const offerCitation = shouldOfferCitation(prompt, history.cites);
+  const offerCitation = !isStoryMode && shouldOfferCitation(prompt, history.cites);
   const source = offerCitation
     ? await loadCitationSource(prompt)
     : { citation: null, content: "", banned: [] as string[], reason: "輪空" };
@@ -344,6 +443,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     citationDirective,
     projectFacts,
     noCitationStoryDirective,
+    isStoryMode ? buildStoryCraftPrompt({ brand: brandId.toUpperCase(), technique: storyMode?.technique || "預期反轉：日常期待 → 具體落差 → 新理解", material: storyMode?.material || prompt, claim: storyMode?.claim, audience: storyMode?.audience, brandRules: storyMode?.brand_rules, feedback: storyMode?.feedback, blueprint: storyBlueprint }) : "",
   ].filter(Boolean).join("\n\n");
   /** 未查證的引用，外加文章裡出現的英文原名 */
   const citationProblems = (text: string): string[] => [
@@ -351,16 +451,18 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     ...source.banned.filter((name) => text.includes(name)).map((name) => `不可使用的書名或作者寫法「${name}」`),
   ];
 
-  const generated = await retry(async () => {
-    const result = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
-      maya: facebookWritingPrompt,
-      iris: irisPrompt,
-    }, undefined, undefined, "facebook");
-    const text = result.dispatchData?.social_copy;
-    if (typeof text !== "string" || !text.trim()) throw new Error("Maya 沒有回傳社群文案");
-    const split = splitPostReminders(stripDashes(stripMarkdown(text)), result.dispatchData?.post_reminders);
-    return { text: normalizeFacebookLayout(split.body), reminders: split.reminders };
-  });
+  const generated = offlineStory
+    ? { text: buildOfflineStoryDraft({ brand: brandId, material: storyMode?.material || prompt }), reminders: [] as string[] }
+    : await retry(async () => {
+        const result = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
+          maya: facebookWritingPrompt,
+          iris: irisPrompt,
+        }, undefined, undefined, "facebook");
+        const text = result.dispatchData?.social_copy;
+        if (typeof text !== "string" || !text.trim()) throw new Error("Maya 沒有回傳社群文案");
+        const split = splitPostReminders(stripDashes(stripMarkdown(text)), result.dispatchData?.post_reminders);
+        return { text: normalizeFacebookLayout(split.body), reminders: split.reminders };
+      });
   let draft = generated.text;
   const firstErick = checkErickRules(draft, brandId).hits;
   const postReminders = generated.reminders.map((item) => `發文前提醒（不在文章裡）：${item}`);
@@ -374,25 +476,30 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       experimentJson: erickRuleMetadata(firstErick, firstErick),
       finalSeverity: "pass", minorReviewTitles: [],
       reviewHistory: [],
+      storyBlueprint,
       cancelled: true,
     };
   }
 
-  draft = await retry(async () => {
-    const result = await callSeoOptimizer(draft, brandName, [], await getPipelineProvider(), "facebook");
-    if (!result.optimized_content?.trim()) throw new Error("SEO 優化器沒有回傳文案");
-    return stripDashes(stripMarkdown(result.optimized_content));
-  });
+  if (!offlineStory) {
+    draft = await retry(async () => {
+      const result = await callSeoOptimizer(draft, brandName, [], await getPipelineProvider(), "facebook");
+      if (!result.optimized_content?.trim()) throw new Error("SEO 優化器沒有回傳文案");
+      return stripDashes(stripMarkdown(result.optimized_content));
+    });
+  }
   let mechanical = applyMechanicalFixes(draft);
   draft = mechanical.text;
 
   // 去 AI 味審稿放在社群長文生成與既有禁用詞／品牌紅線檢查之間。
   // 審稿模型失敗時 reviewArticle 會回原文，後面的既有品管照常執行，不能卡住流水線。
-  const articleReview = await reviewArticle({
-    brand: brandId.toUpperCase() === "ERICK" ? "Erick" : brandId.toUpperCase(),
-    platform: "facebook",
-    article: draft,
-  });
+  const articleReview = offlineStory
+    ? { original_text: draft, final: draft, review_changes: [], review_needs_confirm: [], review_status: "成功" as const }
+    : await reviewArticle({
+        brand: brandId.toUpperCase() === "ERICK" ? "Erick" : brandId.toUpperCase(),
+        platform: "facebook",
+        article: draft,
+      });
   draft = articleReview.final;
   mechanical = { text: draft, fixes: mechanical.fixes };
 
@@ -454,7 +561,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   // 重寫三次還是引到核可清單以外的書，就把那幾句拿掉讓文章照發。
   // 這是他 2026-11-03 的決定：自動拿掉引用，不要為了一句出處把整篇擋成待人工處理。
   // 母稿清乾淨，官網、IG、Threads 才不會跟著把那本書帶出去。
-  const approvedTitles = await loadApprovedCitationTitles();
+  const approvedTitles = isStoryMode ? [] : await loadApprovedCitationTitles();
   const stripped = stripUnapprovedCitations(draft, approvedTitles);
   if (stripped.removed.length) {
     draft = stripped.text;
@@ -468,7 +575,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const hardCheck = (text: string): string[] => {
     const comparisonSentences = findComparisonPhraseSentences(text);
     const comparisonCount = comparisonSentences.length;
-    const unsupportedFacts = findUnsupportedFactStatements(text, reviewSource);
+    const unsupportedFacts = filterStoryFictionFacts(findUnsupportedFactStatements(text, reviewSource), isStoryMode);
     const genreBlocks = blockingIssues(checkGenreText(text, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message);
     const gateBlocks = gateBlockers(runQualityGate(text, { platform: "facebook" }, brandId)).map((issue) => issue.code.startsWith("erick_rule:") ? issue.code : `既有品管：${issue.message}`);
     const titleComparison = findComparisonPhraseSentences(firstLine(text)).length > 0;
@@ -482,9 +589,21 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       ...numerologyBlocks(text),
       ...citationProblems(text),
       ...(text.match(/【需補[^】]*】/g) ? ["正文仍含未補的標記，需補上依據或刪除。"] : []),
+      ...storyHardIssues(text, isStoryMode),
     ].filter((issue, index, all) => all.indexOf(issue) === index);
   };
-  const reviewResult = await reviewWithRewrites({
+  const reviewResult = offlineStory ? {
+    post: draft,
+    initialReview: { pass: true, failedRuleIds: [], fix: "" },
+    finalReview: { pass: true, failedRuleIds: [], fix: "" },
+    reviewPass: true,
+    reviewFailedRuleIds: [] as string[],
+    finalReviewPass: true,
+    finalFailedRuleIds: [] as string[],
+    finalHardIssues: hardCheck(draft),
+    rewriteCount: 0,
+    reviewHistory: [],
+  } : await reviewWithRewrites({
     post: draft,
     maxRewrites: 2,
     hardCheck,
@@ -501,6 +620,8 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       }
     },
     rewrite: async ({ post, review, hardIssues, mode }) => {
+      // 故事稿若已寫出年份／地名／店名等疑似捏造事件，必須留下 F1 事實阻擋，不能靠重寫把問題洗掉。
+      if (isStoryMode && storyHardIssues(post, true).some((issue) => issue.includes("疑似真實事件"))) return post;
       const rewriteReview = mode === "format"
         ? { pass: false, failedRuleIds: review.failedRuleIds, fix: "只修正後列出的確定性檢查問題；不得增添事實或對比句。" }
         : review;
@@ -528,6 +649,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     providers: [],
     skipped: 0,
     notes: [],
+    semanticFailures: [],
     beforeComparisonCount: countComparisonPhrases(draft),
     afterComparisonCount: countComparisonPhrases(draft),
     passed: reviewResult.finalHardIssues.length === 0,
@@ -536,7 +658,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const sentenceRepairIssues = reviewResult.finalHardIssues;
   if (hasSentenceRepairCandidates(sentenceRepairIssues)) {
     const beforeComparisonCount = sentenceRepair.beforeComparisonCount;
-    let total: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes"> = { repairs: 0, comparison: 0, title: 0, opener: 0, providers: [], skipped: 0, notes: [] };
+    let total: Pick<SentenceRepairSummary, "repairs" | "comparison" | "title" | "opener" | "providers" | "skipped" | "notes" | "semanticFailures"> = { repairs: 0, comparison: 0, title: 0, opener: 0, providers: [], skipped: 0, notes: [], semanticFailures: [] };
     let passed = false;
     for (let round = 0; round < 3; round += 1) {
       const currentIssues = hardCheck(draft);
@@ -545,7 +667,10 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         break;
       }
       if (!hasSentenceRepairCandidates(currentIssues)) break;
-      const result = await repairNamedSentences(draft, sentenceRepairTargets(draft, brandId), { brandName });
+      const result = await repairNamedSentences(draft, sentenceRepairTargets(draft, brandId), {
+        brandName,
+        ...(isStoryMode ? { semanticCheck: checkStorySentenceSemantics } : {}),
+      });
       draft = result.text;
       total = {
         repairs: total.repairs + result.repairs,
@@ -555,11 +680,13 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         providers: [...new Set([...total.providers, ...result.providers])],
         skipped: total.skipped + result.skipped,
         notes: [...total.notes, ...result.notes],
+        semanticFailures: [...total.semanticFailures, ...result.semanticFailures],
       };
       if (!result.repairs && !result.skipped) break;
     }
     const afterComparisonCount = countComparisonPhrases(draft);
     const finalSentenceIssues = hardCheck(draft);
+    if (total.semanticFailures.length) finalSentenceIssues.push(`故事稿逐句修正語意或通順檢查失敗：${total.semanticFailures.join("；")}`);
     passed = finalSentenceIssues.length === 0;
     reviewResult.finalHardIssues = finalSentenceIssues;
     sentenceRepair = { ...total, beforeComparisonCount, afterComparisonCount, passed, finalHardIssues: finalSentenceIssues };
@@ -599,6 +726,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         ? `本篇已引用《${source.citation.title}》，${source.citation.author}`
         : `本篇取到出處《${source.citation.title}》，${source.citation.author}，但正文沒有用到它`
       : offerCitation ? `本篇沒有取到知識庫出處，已禁止引用。原因：${source.reason || "未記錄"}` : "",
+    ...(isStoryMode && storyBlueprint ? [`故事稿招式藍圖：${JSON.stringify(storyBlueprint)}`, ...(blueprintResult?.fallback ? ["故事稿招式藍圖模型失敗，已用保守備援，需人工確認"] : [])] : []),
   ].filter(Boolean);
   const finalReviewSummary = finalSeverity === "pass"
     ? "最終稿內容審稿：通過。"
@@ -670,6 +798,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     sentenceRepair,
     reviewHistory: reviewResult.reviewHistory,
     articleReview,
+    storyBlueprint,
   };
 }
 

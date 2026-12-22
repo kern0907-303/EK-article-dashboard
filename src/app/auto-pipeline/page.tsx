@@ -168,6 +168,9 @@ export default function AutoPipelinePage() {
     const data = await res.json();
     if (!res.ok) { setNotice(data.error || "操作失敗"); return; }
     if (payload.action === "reviewed") setNotice("已標記已審。這只是你的記號，不會改變發文；沒標記也會照排程時間發出。");
+    if (payload.action === "story_approve") setNotice(data.scheduled ? "故事稿已確認並排進本週空位。" : "本週沒有空位，故事稿仍待確認，不會排到下週。");
+    if (payload.action === "story_rewrite") setNotice("已收到退回意見，故事稿會重新生成，完成後再通知你。");
+    if (payload.action === "story_normal") setNotice("已改用一般寫法，完成後會回到原本流程。");
     if (payload.action === "cancel") {
       const n = Array.isArray(data.cancelled) ? data.cancelled.length : 0;
       setNotice(`已取消 ${n} 篇。這些項目不會再生成或發出，記錄保留在清單中（狀態為「已取消」）。`);
@@ -204,6 +207,7 @@ export default function AutoPipelinePage() {
         <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">未審也會依排程發佈</span>
       </header>
       {notice && <div role="status" className="rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm">{notice}</div>}
+      {jobs.filter((job) => job.experiment_json?.story?.selected && job.status === "manual" && !job.queue_id).map((job) => <section key={`story-${job.id}`} className="rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/10 p-4"><h2 className="font-semibold text-fuchsia-100">故事稿待確認 · {BRANDS.find((brand) => brand.id === job.brand_id)?.name || job.brand_id}</h2><p className="mt-1 text-xs text-fuchsia-100/80">手法：{job.experiment_json.story.technique || "未記錄"}；原定時段：{job.scheduled_at || "未指定"}</p><div className="mt-3 flex flex-wrap gap-2"><Button variant="primary" size="sm" onClick={() => void action({ id: job.id, action: "story_approve" })}>通過並排本週空位</Button><Button variant="secondary" size="sm" onClick={() => { const feedback = window.prompt("退回重寫意見（可留空）", ""); if (feedback !== null) void action({ id: job.id, action: "story_rewrite", content: feedback }); }}>退回重寫</Button><Button variant="secondary" size="sm" onClick={() => void action({ id: job.id, action: "story_normal" })}>改用一般寫法</Button></div></section>)}
       <PipelineBrainPicker />
       <PostponePanel onDone={() => void fetchOverview()} />
       <ReoptimizePanel />

@@ -12,6 +12,7 @@ interface Item {
   derivativePlatform?: "website" | "instagram" | "threads";
   canEdit: boolean; queued?: boolean; canRetry: boolean; retryRisk: string | null; canMarkDone: boolean; canCancel: boolean; canDismiss: boolean;
   stalePlatforms: DerivativePlatform[];
+  storyMode?: boolean; storyTechnique?: string;
 }
 type DerivativePlatform = "website" | "instagram" | "threads";
 const DERIVATIVE_LABEL: Record<DerivativePlatform, string> = { website: "官網文章", instagram: "IG 輪播", threads: "Threads" };
@@ -119,6 +120,15 @@ export default function NeedsAttentionPage() {
     setProblems([]); setServerWords([]); setForce(false); setNotice("");
     setRewriteNote(""); setRewriteTitle(false); setRewriteInfo(null); setSyncRows([]); setCardUrl(""); setStale(i.stalePlatforms || []);
   };
+
+  // Telegram 故事稿通知帶 ?jobId=；沿用左側原本的選取流程，直接打開同一篇。
+  useEffect(() => {
+    if (selectedKey || !items.length) return;
+    const jobId = new URLSearchParams(window.location.search).get("jobId");
+    if (!jobId) return;
+    const target = items.find((item) => item.jobId === jobId);
+    if (target) select(target);
+  }, [items, selectedKey]);
 
   /**
    * 一鍵重寫：題目與論點不變，只換掉故事與舉例。
@@ -228,6 +238,16 @@ export default function NeedsAttentionPage() {
     if (!window.confirm("確定取消這則排程？")) return;
     return call("/api/auto-pipeline", "PATCH", { id: i.refId, action: "cancel" }, "已取消。", "cancel");
   };
+  const storyAction = (i: Item, action: "story_approve" | "story_rewrite" | "story_normal") => {
+    if (action === "story_rewrite") {
+      const feedback = window.prompt("退回重寫意見（可留空）", rewriteNote);
+      if (feedback === null) return;
+      return call("/api/auto-pipeline", "PATCH", { id: i.refId, action, content: feedback }, "已退回重寫，完成後會再通知。", "storyRewrite");
+    }
+    const message = action === "story_approve" ? "確認故事稿並排進本週空位？" : "改用一般寫法重新生成？";
+    if (!window.confirm(message)) return;
+    return call("/api/auto-pipeline", "PATCH", { id: i.refId, action }, action === "story_approve" ? "已送出確認，會排本週空位。" : "已改回一般寫法，會重新生成。", action === "story_approve" ? "storyApprove" : "storyNormal");
+  };
 
   return (
     <main className="min-h-screen bg-slate-950 px-4 py-6 text-slate-100 sm:px-8">
@@ -278,6 +298,7 @@ export default function NeedsAttentionPage() {
                       <span className="rounded bg-white px-2 py-0.5 text-slate-950">{BRAND_NAME[i.brand] || i.brand}</span>
                       <span className="rounded border border-white/30 px-2 py-0.5">{i.platform}</span>
                       <span className={`rounded border px-2 py-0.5 ${tone.tone}`}>{tone.label}</span>
+                      {i.storyMode && <span className="rounded border border-fuchsia-300/60 bg-fuchsia-400/20 px-2 py-0.5 text-fuchsia-100">故事稿 · {i.storyTechnique || "未記錄"}</span>}
                     </span>
                     <span className="text-[15px] font-semibold">{i.reason}</span>
                     <span className="truncate text-xs text-slate-400">{i.text}</span>
@@ -295,6 +316,7 @@ export default function NeedsAttentionPage() {
                 <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
                   <span className="rounded bg-white px-2 py-0.5 text-slate-950">{BRAND_NAME[selected.brand] || selected.brand}</span>
                   <span className="rounded border border-white/30 px-2 py-0.5">{selected.platform}</span>
+                  {selected.storyMode && <span className="rounded border border-fuchsia-300/60 bg-fuchsia-400/20 px-2 py-0.5 text-fuchsia-100">故事稿 · {selected.storyTechnique || "未記錄"}</span>}
                   <span className="text-slate-400">預定 {whenText(selected.scheduledAt)}</span>
                 </div>
                 <h2 className="text-lg font-bold leading-snug">{selected.reason}</h2>
@@ -309,6 +331,13 @@ export default function NeedsAttentionPage() {
                   {selected.canEdit && <button disabled={busy || !draft.trim()} aria-busy={pending === "save" || undefined} onClick={() => void saveEdit(selected, false)} className={`min-h-[48px] rounded-lg px-4 text-sm font-semibold disabled:opacity-50 ${selected.queued || selected.kind === "review" ? "bg-sky-500 text-white" : "border border-white/20"}`}>{pending === "save" ? "儲存中…" : selected.queued || selected.kind === "review" ? "儲存修改（排程文案同步更新）" : "只儲存，先不發佈"}</button>}
                   {selected.canMarkDone && <button disabled={busy} aria-busy={pending === "markDone" || undefined} onClick={() => void markDone(selected)} className="min-h-[44px] rounded-lg border border-white/20 px-4 text-sm font-semibold disabled:opacity-50">{pending === "markDone" ? "處理中…" : selected.kind === "review" ? "標記已審" : "我已處理"}</button>}
                   {selected.canRetry && <button disabled={busy} aria-busy={pending === "retry" || undefined} onClick={() => void retry(selected)} className="min-h-[44px] rounded-lg bg-sky-500 px-4 text-sm font-semibold text-white disabled:opacity-50">{pending === "retry" ? "處理中…" : selected.source === "job" ? "重新生成" : "重試發佈"}</button>}
+                  {selected.storyMode && selected.source === "job" && !selected.queued && (
+                    <>
+                      <button disabled={busy} aria-busy={pending === "storyApprove" || undefined} onClick={() => void storyAction(selected, "story_approve")} className="min-h-[48px] rounded-lg bg-fuchsia-500 px-5 text-base font-bold text-white disabled:opacity-50">{pending === "storyApprove" ? "確認中…" : "通過並排本週空位"}</button>
+                      <button disabled={busy} aria-busy={pending === "storyRewrite" || undefined} onClick={() => void storyAction(selected, "story_rewrite")} className="min-h-[44px] rounded-lg border border-fuchsia-300/60 px-4 text-sm font-semibold text-fuchsia-100 disabled:opacity-50">{pending === "storyRewrite" ? "退回中…" : "退回重寫"}</button>
+                      <button disabled={busy} aria-busy={pending === "storyNormal" || undefined} onClick={() => void storyAction(selected, "story_normal")} className="min-h-[44px] rounded-lg border border-white/20 px-4 text-sm font-semibold disabled:opacity-50">{pending === "storyNormal" ? "切換中…" : "改用一般寫法"}</button>
+                    </>
+                  )}
                   {selected.canDismiss && <button disabled={busy} aria-busy={pending === "dismiss" || undefined} onClick={() => void dismiss(selected)} className="min-h-[44px] rounded-lg border border-rose-400/40 px-4 text-sm font-semibold text-rose-200 disabled:opacity-50">{pending === "dismiss" ? "處理中…" : selected.derivativePlatform ? "移除這項失敗提醒" : "放棄這則"}</button>}
                   {selected.source === "job" && selected.queued && (
                     <button disabled={busy || rewriting || syncing} onClick={() => void remakeCard(selected)} className="min-h-[44px] rounded-lg border border-white/20 px-4 text-sm font-semibold disabled:opacity-50" aria-busy={pending === "card" || undefined} title="圖卡上印的是文章第一行，標題改了要重畫。不花 AI 額度">{pending === "card" ? "重畫中…" : "重做標題圖卡"}</button>

@@ -3,6 +3,7 @@ import { withRecipeTags } from "@/data/skills/recipe-genres";
 import { readFlowStructureFromPrompt } from "@/data/skills/flow-structures";
 import { readGenreFromPrompt } from "@/data/skills/genres";
 import type { BatchSource, PipelineEntry } from "@/lib/auto-pipeline";
+import { mergeStoryExperiment, type StorySelection } from "@/data/skills/story-craft";
 
 export interface PipelineJobRow {
   id: string;
@@ -62,7 +63,7 @@ export function tagJobPrompt(prompt: string): string {
   return withRecipeTags(prompt, { structure: readFlowStructureFromPrompt(prompt), genre: readGenreFromPrompt(prompt) });
 }
 
-export function makeJobRow(batchId: string, entry: PipelineEntry, projectId: string | null) {
+export function makeJobRow(batchId: string, entry: PipelineEntry, projectId: string | null, story: StorySelection | null = null) {
   return {
     batch_id: batchId,
     brand_id: entry.brandId,
@@ -78,6 +79,7 @@ export function makeJobRow(batchId: string, entry: PipelineEntry, projectId: str
     reviewed: false,
     draft_only: false,
     test_run: false,
+    ...(story ? { experiment_json: mergeStoryExperiment(null, story) } : {}),
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };

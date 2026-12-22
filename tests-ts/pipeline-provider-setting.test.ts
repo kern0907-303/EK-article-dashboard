@@ -23,7 +23,7 @@ const generate = readFileSync(new URL("../src/lib/auto-generate.ts", import.meta
 assert.ok(!generate.includes("process.env.AI_PROVIDER"), "auto-generate 不該再直接讀 AI_PROVIDER");
 assert.ok(generate.includes("getPipelineProvider()"), "改成讀資料庫設定");
 // 原有五個呼叫點加上內容審稿與重寫兩個新呼叫點，都要讀同一份設定
-assert.equal(generate.split("await getPipelineProvider()").length - 1, 7, "七個呼叫點都要讀同一份設定");
+assert.equal(generate.split("await getPipelineProvider()").length - 1, 8, "八個呼叫點都要讀同一份設定（含故事招式藍圖）");
 
 const setting = readFileSync(new URL("../src/lib/ai-setting-server.ts", import.meta.url), "utf8");
 // 讀不到設定不該讓整篇生成失敗

@@ -32,6 +32,8 @@ export interface AttentionItem {
   canDismiss: boolean;
   /** 主稿改過、還沒跟著同步的衍生平台。空陣列代表都同步了 */
   stalePlatforms: DerivativePlatform[];
+  storyMode?: boolean;
+  storyTechnique?: string;
 }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -51,6 +53,17 @@ function snippet(value: unknown, max = 90): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+function storyMeta(job: any): { storyMode: boolean; technique: string; reason: (base: string) => string } {
+  const story = job?.experiment_json?.story;
+  const selected = story?.selected === true;
+  const technique = selected ? String(story.technique || "未記錄") : "";
+  return {
+    storyMode: selected,
+    technique,
+    reason: (base: string) => selected ? `故事稿｜手法：${technique}｜${base || "待 Erick 確認"}` : base,
+  };
+}
+
 async function safeQuery<T>(table: string, query: string): Promise<T[]> {
   try { return await pipelineDb<T[]>(table, query); } catch { return []; }
 }
@@ -65,7 +78,7 @@ export async function collectAttention(): Promise<{ items: AttentionItem[] }> {
   //
   // 審稿不看日期。原本只撈兩天內要發的，結果排在兩天後的文章在這裡完全看不到，
   // 審稿按鈕等於消失，只能等時間逼近才出現。需要審就給按鈕，不管多久以後發。
-  const jobSelect = "id,brand_id,scheduled_at,status,error_reason,draft_content,prompt,queue_id,reviewed,current_step,social_results";
+  const jobSelect = "id,brand_id,scheduled_at,status,error_reason,draft_content,prompt,queue_id,reviewed,current_step,social_results,experiment_json";
   const [problemJobs, unreviewedJobs] = await Promise.all([
     safeQuery<any>("auto_pipeline_jobs", `status=in.(manual,failed)&reviewed=eq.false&order=scheduled_at.asc&limit=100&select=${jobSelect}`),
     safeQuery<any>("auto_pipeline_jobs", `status=eq.scheduled&reviewed=eq.false&scheduled_at=gte.${iso(now)}&order=scheduled_at.asc&limit=200&select=${jobSelect}`),
@@ -73,7 +86,8 @@ export async function collectAttention(): Promise<{ items: AttentionItem[] }> {
 
   for (const job of problemJobs) {
     const brand = brandOf(job.brand_id);
-    const reason = String(job.error_reason || job.current_step || "");
+    const meta = storyMeta(job);
+    const reason = meta.reason(String(job.error_reason || job.current_step || ""));
     const blocked = job.status === "manual" && brand !== "erick" && /品管|紅線|阻擋|違規|未通過|禁用詞|請改寫/.test(reason);
     const kind: AttentionKind = job.status === "failed" ? "failed" : blocked ? "blocked" : "manual";
     items.push({
@@ -90,16 +104,19 @@ export async function collectAttention(): Promise<{ items: AttentionItem[] }> {
       canRetry: kind === "failed", retryRisk: null,
       canMarkDone: true, canCancel: false, canDismiss: kind === "failed" && !job.queue_id,
       stalePlatforms: readStalePlatforms(job.social_results),
+      storyMode: meta.storyMode, storyTechnique: meta.technique || undefined,
     });
   }
   for (const job of unreviewedJobs) {
+    const meta = storyMeta(job);
     items.push({
       key: `job:${job.id}`, kind: "review", brand: brandOf(job.brand_id), platform: "FB", scheduledAt: job.scheduled_at,
-      reason: "還沒有審稿",
+      ...(meta.storyMode ? { reason: meta.reason("還沒有審稿") } : { reason: "還沒有審稿" }),
       text: snippet(job.draft_content || job.prompt), full: String(job.draft_content || job.prompt || ""), source: "job", refId: job.id, jobId: job.id,
       advice: "讀過內容沒問題就標記已審，需要調整就先修改。官網、IG、Threads 衍生稿跟著這一則。",
       canEdit: !!job.draft_content, queued: !!job.queue_id, canRetry: false, retryRisk: null, canMarkDone: true, canCancel: true, canDismiss: false,
       stalePlatforms: readStalePlatforms(job.social_results),
+      storyMode: meta.storyMode, storyTechnique: meta.technique || undefined,
     });
   }
 

@@ -119,6 +119,27 @@ assert.ok(retrySnapshot.retryReason?.includes("對比句"));
 assert.match(retryResult.text, /真正要處理的是新說法/u);
 assert.equal(retryResult.skipped, 0);
 
+// 故事稿逐句修正：語意／通順檢查不過時同一句重試，兩次都不過就保留原句並記成語意失敗。
+let semanticCalls = 0;
+const semanticRetry = await repairNamedSentences("原句不是舊說法，而是新說法。", [
+  { original: "原句不是舊說法，而是新說法。", category: "comparison" },
+], {
+  model: async (input) => ({ replacement: semanticCalls++ === 0 ? "這些都屬於偶然。" : "真正要處理的是新說法。", provider: "openai" as const }),
+  semanticCheck: async ({ replacement }) => replacement === "真正要處理的是新說法。" ? { ok: true } : { ok: false, reason: "意思變了" },
+});
+assert.equal(semanticCalls, 2);
+assert.equal(semanticRetry.text, "真正要處理的是新說法。", "第二次語意通過才採用");
+assert.equal(semanticRetry.semanticFailures.length, 0);
+
+const semanticFail = await repairNamedSentences("原句不是舊說法，而是新說法。", [
+  { original: "原句不是舊說法，而是新說法。", category: "comparison" },
+], {
+  model: async () => ({ replacement: "這些都屬於偶然。", provider: "openai" as const }),
+  semanticCheck: async () => ({ ok: false, reason: "意思變了" }),
+});
+assert.equal(semanticFail.text, "原句不是舊說法，而是新說法。", "語意兩次不過不能帶著壞句子交出");
+assert.equal(semanticFail.semanticFailures.length, 1);
+
 console.log("sentence-repair tests passed");
 })().catch((error) => {
   console.error(error);

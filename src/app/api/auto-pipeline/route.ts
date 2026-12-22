@@ -8,9 +8,33 @@ import { scheduleManualJob } from "@/lib/auto-pipeline-schedule";
 import { enforceCopyRules } from "@/lib/quality-gate";
 import { firstLine, makeCardUrl } from "@/lib/auto-generate";
 import { existingDerivatives, markDerivativesStale } from "@/data/skills/derivative-sync";
+import { isStoryModeEnabled, isWeeklyResearchBatch, mergeStoryExperiment, selectStoryEntries, type StorySelection } from "@/data/skills/story-craft";
+import { nextStoryScheduleSlot, type StoryOccupiedSlot } from "@/lib/story-schedule";
+
+const STORY_ATTENTION_URL = "https://ek-article-dashboard.onrender.com/needs-attention?jobId=";
 
 function disabled() {
   return NextResponse.json({ error: "自動流水線尚未啟用。設定 AUTO_PIPELINE_ENABLED=true 後才會啟用。", enabled: false }, { status: 404 });
+}
+
+async function addNoticeForStory(batchId: string, text: string) {
+  const batches = await pipelineDb<any[]>("auto_pipeline_batches", `id=eq.${encodeURIComponent(batchId)}&select=id,notification_items`);
+  const batch = batches[0];
+  if (!batch) return;
+  const items = Array.isArray(batch.notification_items) ? batch.notification_items : [];
+  items.push(text);
+  await pipelineDb("auto_pipeline_batches", `id=eq.${encodeURIComponent(batchId)}`, { method: "PATCH", body: JSON.stringify({ notification_items: items, status: "attention", updated_at: new Date().toISOString() }) });
+}
+
+async function notifyStory(text: string) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return;
+  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text: text.slice(0, 3900) }),
+  });
 }
 
 export async function GET() {
@@ -62,7 +86,10 @@ export async function POST(req: NextRequest) {
     if (!env) return NextResponse.json({ error: "後台未設定 Supabase 連線資訊" }, { status: 500 });
     const batchRows = await pipelineDb<any[]>("auto_pipeline_batches", "", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(makeBatchRow(source)) });
     const batch = batchRows[0];
-    const rows = entries.map((entry) => makeJobRow(batch.id, entry, projectId));
+    const weeklyStory = isStoryModeEnabled() && isWeeklyResearchBatch(source, String(batch.created_at || new Date().toISOString()));
+    const selected = weeklyStory ? selectStoryEntries(entries) : [];
+    const selectedByIndex = new Map(selected.map((item, index) => [entries.indexOf(item.entry), { selected: true as const, reason: item.reason, technique: item.technique, original_scheduled_at: item.entry.scheduledAt || null, confirm_status: "pending" as const, feedback: "", source_prompt: item.entry.prompt }]));
+    const rows = entries.map((entry, index) => makeJobRow(batch.id, entry, projectId, selectedByIndex.get(index) || null));
     const jobs = await pipelineDb<any[]>("auto_pipeline_jobs", "", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(rows) });
     return NextResponse.json({ success: true, batch, jobs });
   } catch (error) {
@@ -83,6 +110,39 @@ export async function PATCH(req: NextRequest) {
       });
       if (!jobs.length) return NextResponse.json({ error: "找不到可標記審稿的任務" }, { status: 404 });
       return NextResponse.json({ success: true, job: jobs[0] });
+    }
+    if (["story_approve", "story_rewrite", "story_normal"].includes(String(action)) && typeof id === "string") {
+      const currentRows = await pipelineDb<any[]>("auto_pipeline_jobs", `id=eq.${encodeURIComponent(id)}&select=*`);
+      const current = currentRows[0];
+      const story = current?.experiment_json?.story as StorySelection | undefined;
+      if (!current || !story?.selected) return NextResponse.json({ error: "找不到待確認的故事稿" }, { status: 404 });
+      if (current.status !== "manual" || current.queue_id) return NextResponse.json({ error: "這篇已不是待確認狀態" }, { status: 409 });
+      if (action === "story_rewrite" || action === "story_normal") {
+        const feedbackText = typeof content === "string" ? content.trim() : "";
+        const nextStory: StorySelection = { ...story, selected: action === "story_rewrite", confirm_status: action === "story_rewrite" ? "rewrite_requested" : "normal_requested", feedback: feedbackText };
+        await pipelineDb("auto_pipeline_jobs", `id=eq.${encodeURIComponent(id)}&status=eq.manual&queue_id=is.null`, { method: "PATCH", body: JSON.stringify({ status: "pending", current_step: action === "story_rewrite" ? "收到退回意見，等待故事稿重寫" : "改用一般寫法，等待重新生成", draft_content: null, error_reason: feedbackText || null, experiment_json: mergeStoryExperiment(current.experiment_json, nextStory), updated_at: new Date().toISOString() }) });
+        return NextResponse.json({ success: true, status: "pending" });
+      }
+      const gate = enforceCopyRules(String(current.draft_content || ""), "facebook");
+      if (gate.blockers.length) return NextResponse.json({ error: "故事稿仍有品管阻擋項目，請先修改。", violations: gate.blockers.map((item) => item.message) }, { status: 422 });
+      const start = new Date();
+      const end = new Date(start.getTime() + 8 * 86400000);
+      const queueRows = await pipelineDb<any[]>("publish_queue", `brand_id=eq.${encodeURIComponent(String(current.brand_id))}&scheduled_at=gte.${encodeURIComponent(start.toISOString())}&scheduled_at=lt.${encodeURIComponent(end.toISOString())}&status=not.in.(cancelled,failed)&select=brand_id,scheduled_at&limit=500`);
+      const jobRows = await pipelineDb<any[]>("auto_pipeline_jobs", `brand_id=eq.${encodeURIComponent(String(current.brand_id))}&scheduled_at=gte.${encodeURIComponent(start.toISOString())}&scheduled_at=lt.${encodeURIComponent(end.toISOString())}&status=in.(scheduled,optimizing)&select=brand_id,scheduled_at&limit=500`);
+      const occupied: StoryOccupiedSlot[] = [...queueRows, ...jobRows].filter((row) => row.scheduled_at).map((row) => ({ brandId: String(row.brand_id || current.brand_id), scheduledAt: String(row.scheduled_at) }));
+      const slot = nextStoryScheduleSlot({ brandId: String(current.brand_id), originalScheduledAt: story.original_scheduled_at, now: start, occupied });
+      if (!slot) {
+        await pipelineDb("auto_pipeline_jobs", `id=eq.${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ error_reason: "本週時段已滿，故事稿留在待確認，不排到下週", experiment_json: mergeStoryExperiment(current.experiment_json, { ...story, confirm_status: "pending" }), updated_at: new Date().toISOString() }) });
+        const notice = `${String(current.brand_id).toUpperCase()} 故事稿 ${id}：本週時段已滿，仍待 Erick 確認，不會排到下週。\n${STORY_ATTENTION_URL}${encodeURIComponent(id)}`;
+        await addNoticeForStory(current.batch_id, notice);
+        try { await notifyStory(notice); } catch { /* Telegram 失敗不影響狀態 */ }
+        return NextResponse.json({ success: true, scheduled: false, reason: "本週時段已滿" });
+      }
+      const outcome = await scheduleManualJob(current, gate.text, slot);
+      if (!outcome.ok) return NextResponse.json({ error: outcome.error }, { status: outcome.status });
+      const updatedStory = { ...story, confirm_status: "approved" as const, feedback: "" };
+      const rows = await pipelineDb<any[]>("auto_pipeline_jobs", `id=eq.${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ experiment_json: mergeStoryExperiment(current.experiment_json, updatedStory), current_step: "故事稿已確認並排程", updated_at: new Date().toISOString() }) });
+      return NextResponse.json({ success: true, scheduled: true, queueId: outcome.queueId, scheduledAt: slot, job: rows[0] });
     }
     if (action === "edit" && typeof id === "string") {
       let updatedContent = typeof content === "string" ? content : "";
