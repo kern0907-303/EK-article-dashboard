@@ -43,15 +43,24 @@ function usageFromPayload(provider: ProviderName, model: string, payload: any): 
     : provider === "anthropic" ? usage?.output_tokens
     : usage?.candidatesTokenCount);
   const cacheWrite = provider === "anthropic" ? Number(usage?.cache_creation_input_tokens || 0) : 0;
-  const cacheRead = provider === "anthropic" ? Number(usage?.cache_read_input_tokens || 0) : 0;
+  const cacheRead = provider === "anthropic" ? Number(usage?.cache_read_input_tokens || 0)
+    : provider === "openai" ? Number(usage?.prompt_tokens_details?.cached_tokens || 0) : 0;
   const hasUsage = Number.isFinite(inputTokens) && Number.isFinite(outputTokens);
-  const rates = provider === "anthropic" && model === "claude-sonnet-4-6" ? { input: 3, output: 15 } : null;
+  // Standard text API rates per million tokens. Unknown model aliases remain unpriced.
+  // https://platform.claude.com/docs/en/about-claude/pricing
+  // https://developers.openai.com/api/docs/models/gpt-5.4-mini
+  const rates = provider === "anthropic" && model === "claude-sonnet-4-6" ? { input: 3, output: 15, cached: 0.3, write: 3.75 }
+    : provider === "openai" && /^gpt-5\.4-mini(?:-2026-03-17)?$/.test(model) ? { input: 0.75, output: 4.5, cached: 0.075, write: 0 } : null;
+  const inputCost = rates ? provider === "anthropic"
+    ? inputTokens * rates.input + cacheWrite * rates.write + cacheRead * rates.cached
+    : Math.max(0, inputTokens - cacheRead) * rates.input + cacheRead * rates.cached : null;
   return {
     provider, model,
-    inputTokens: hasUsage ? inputTokens + cacheWrite + cacheRead : null,
-    ...(provider === "anthropic" ? { cacheCreationInputTokens: cacheWrite, cacheReadInputTokens: cacheRead } : {}),
+    inputTokens: hasUsage ? inputTokens + cacheWrite + (provider === "anthropic" ? cacheRead : 0) : null,
+    ...(provider === "anthropic" ? { cacheCreationInputTokens: cacheWrite, cacheReadInputTokens: cacheRead }
+      : provider === "openai" ? { cacheReadInputTokens: cacheRead } : {}),
     outputTokens: hasUsage ? outputTokens : null,
-    estimatedCostUsd: hasUsage && rates ? Number((((inputTokens + 1.25 * cacheWrite + 0.1 * cacheRead) * rates.input + outputTokens * rates.output) / 1_000_000).toFixed(8)) : null,
+    estimatedCostUsd: hasUsage && rates && inputCost !== null ? Number(((inputCost + outputTokens * rates.output) / 1_000_000).toFixed(8)) : null,
     succeeded: true,
   };
 }
@@ -65,7 +74,7 @@ function safeProviderError(error: unknown): string {
     .slice(0, 240);
 }
 
-async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void, maxTokens = 1200): Promise<string> {
+async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void, maxTokens = 1200, system?: string): Promise<string> {
   const config = getAIConfig();
   const model = modelFor(provider, config);
   const outputLimit = Math.max(1, Math.floor(maxTokens));
@@ -75,7 +84,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.apiKey },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: outputLimit }),
+      body: JSON.stringify({ model, messages: [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: outputLimit }),
       signal: AbortSignal.timeout(75_000),
     });
   } else if (provider === "anthropic") {
@@ -83,7 +92,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await anthropicFetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-api-key": config.anthropicApiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ model, max_tokens: outputLimit, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({ model, max_tokens: outputLimit, ...(system ? { system } : {}), messages: [{ role: "user", content: prompt }] }),
       signal: AbortSignal.timeout(75_000),
     });
   } else {
@@ -92,7 +101,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: outputLimit } }),
+      body: JSON.stringify({ ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}), contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: outputLimit } }),
       signal: AbortSignal.timeout(75_000),
     });
   }
@@ -135,7 +144,7 @@ export async function callConfiguredTextModelOnce(prompt: string, providerOverri
 }
 
 /** Calls the selected provider with usage metadata for auditable content-revision costs. */
-export async function callConfiguredTextModelWithUsage(prompt: string, providerOverride?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
+export async function callConfiguredTextModelWithUsage(prompt: string, providerOverride?: string, system?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
   const config = getAIConfig();
   const wanted = resolveProvider(config, providerOverride);
   const preferred = (["openai", "anthropic", "gemini"] as string[]).includes(wanted) ? wanted as ProviderName : "anthropic";
@@ -146,7 +155,7 @@ export async function callConfiguredTextModelWithUsage(prompt: string, providerO
   for (const provider of order.filter(hasKey)) {
     let usage: TextModelCallUsage | undefined;
     try {
-      const text = await requestText(provider, prompt, (value) => { usage = value; });
+      const text = await requestText(provider, prompt, (value) => { usage = value; }, 1200, system);
       calls.push(usage || { provider, model: modelFor(provider, config), inputTokens: null, outputTokens: null, estimatedCostUsd: null, succeeded: true });
       return { text, calls };
     } catch (error) {
@@ -161,7 +170,7 @@ export async function callConfiguredTextModelWithUsage(prompt: string, providerO
 }
 
 /** Calls only the selected review provider once and retains its token usage. */
-export async function callConfiguredTextModelOnceWithUsage(prompt: string, providerOverride?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
+export async function callConfiguredTextModelOnceWithUsage(prompt: string, providerOverride?: string, system?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
   const config = getAIConfig();
   const provider = resolveProvider(config, providerOverride);
   if (!(provider === "openai" || provider === "anthropic" || provider === "gemini")) {
@@ -170,7 +179,7 @@ export async function callConfiguredTextModelOnceWithUsage(prompt: string, provi
   const calls: TextModelCallUsage[] = [];
   let usage: TextModelCallUsage | undefined;
   try {
-    const text = await requestText(provider, prompt, (value) => { usage = value; });
+    const text = await requestText(provider, prompt, (value) => { usage = value; }, 1200, system);
     calls.push(usage || { provider, model: modelFor(provider, config), inputTokens: null, outputTokens: null, estimatedCostUsd: null, succeeded: true });
     return { text, calls };
   } catch (error) {

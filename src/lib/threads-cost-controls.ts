@@ -1,0 +1,145 @@
+import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, buildThreadsSelectionPrompt, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "../data/skills/threads-method";
+import type { TextModelCallUsage } from "./ai-text";
+
+export type ThreadsCallKind = "selection" | "writing" | "rewrite" | "review" | "json_repair";
+export type ThreadsUsageCall = TextModelCallUsage & { kind: ThreadsCallKind };
+
+export function summarizeThreadsUsage(calls: ThreadsUsageCall[]) {
+  const count = (kind: ThreadsCallKind) => calls.filter((call) => call.kind === kind).length;
+  const sum = (key: "inputTokens" | "outputTokens" | "estimatedCostUsd" | "cacheCreationInputTokens" | "cacheReadInputTokens") => {
+    if (!calls.length) return 0;
+    const values = calls.map((call) => call[key]);
+    if (values.some((value) => typeof value !== "number")) return null;
+    return Number((values as number[]).reduce((total, value) => total + value, 0).toFixed(8));
+  };
+  return {
+    selection_count: count("selection"), writing_count: count("writing"),
+    rewrite_count: count("rewrite"), review_count: count("review"), json_repair_count: count("json_repair"),
+    call_count: calls.length, input_tokens: sum("inputTokens"), output_tokens: sum("outputTokens"),
+    cache_creation_input_tokens: sum("cacheCreationInputTokens"), cache_read_input_tokens: sum("cacheReadInputTokens"),
+    estimated_cost_usd: sum("estimatedCostUsd"),
+    estimated_cost_complete: calls.every((call) => call.estimatedCostUsd !== null),
+    known_estimated_cost_usd: Number(calls.reduce((total, call) => total + (call.estimatedCostUsd || 0), 0).toFixed(8)), calls,
+  };
+}
+
+export function buildBatchSelectionPrompt(brand: ThreadsBrand, topics: Array<{ number: number; summary: string }>) {
+  const marker = "__THREADS_SCENE__";
+  const original = buildThreadsSelectionPrompt(brand, marker).split("\n");
+  const rules = original.filter((line) => !line.startsWith("題目場面摘要（") && !line.startsWith("只回 JSON："));
+  return {
+    system: [
+      ...rules,
+      "依題目編號順序逐題回答原本三問，遇到第一個三問全通過且結構型與鉤子合法的題目就停止。全部不通過時 selectedNumber、structureType、hookId 回 null。",
+      '只回 JSON：{"selectedNumber":5,"structureType":"J1","hookId":"challenge","evaluations":[{"number":1,"answers":[true,false,true],"reason":"簡短理由"}]}。evaluations 依序列出已判斷的題目，包含選中的題目。只輸出 JSON。',
+    ].join("\n"),
+    user: JSON.stringify({ topics }),
+  };
+}
+
+export type BatchTopic = { id: string; summary: string };
+export function parseBatchSelection(result: Record<string, unknown>, topics: BatchTopic[], rejectedAt: string) {
+  const evaluations = Array.isArray(result.evaluations) ? result.evaluations : [];
+  const attempts: Array<Record<string, unknown>> = [];
+  let chosen: { topic: BatchTopic; structureType: ThreadsStructureId; hookId: ThreadsHookId; answers: boolean[]; reason: string } | null = null;
+  for (const [index, raw] of evaluations.entries()) {
+    if (index >= topics.length || !raw || typeof raw !== "object" || raw.number !== index + 1 ||
+      !Array.isArray(raw.answers) || raw.answers.length !== 3 || raw.answers.some((answer: unknown) => typeof answer !== "boolean")) {
+      throw new Error("批次選題回覆的題號或三問格式不合法");
+    }
+    const answers = raw.answers as boolean[];
+    const passed = answers.every(Boolean);
+    const reason = String(raw.reason || "").slice(0, 160);
+    if (passed) {
+      const structureType = THREADS_STRUCTURE_IDS.find((id) => id === result.structureType);
+      const hookId = THREADS_HOOK_IDS.find((id) => id === result.hookId);
+      if (result.selectedNumber !== index + 1 || !structureType || !hookId) {
+        attempts.push({ topicId: topics[index].id, rank: index + 1, answers, accepted: false, reason: "invalid_selection" });
+        return { chosen, attempts };
+      }
+      chosen = { topic: topics[index], structureType, hookId, answers, reason };
+      attempts.push({ topicId: topics[index].id, rank: index + 1, answers, structureType, hookId, accepted: true, reason });
+      return { chosen, attempts };
+    }
+    attempts.push({ topicId: topics[index].id, rank: index + 1, answers, accepted: false, reason, rejected_at: rejectedAt });
+  }
+  if (evaluations.length !== topics.length || result.selectedNumber != null) throw new Error("批次選題回覆未涵蓋全部題目");
+  return { chosen, attempts };
+}
+
+export function recentlyRejectedTopicIds(runs: Array<{ selection_attempts?: unknown }>, now: Date): Set<string> {
+  const cutoff = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+  const ids = new Set<string>();
+  for (const run of runs) {
+    if (!Array.isArray(run.selection_attempts)) continue;
+    for (const attempt of run.selection_attempts) {
+      const time = Date.parse(String(attempt?.rejected_at || ""));
+      if (attempt?.accepted === false && typeof attempt.topicId === "string" && time > cutoff && time <= now.getTime()) ids.add(attempt.topicId);
+    }
+  }
+  return ids;
+}
+
+// Only remove markup and normalize punctuation/paragraph separators.
+export function normalizeThreadsFormatting(text: string): string {
+  return text.replace(/\r\n?/g, "\n")
+    .replace(/^\s*```(?:markdown|text)?\s*$/gim, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/\*\*\*([^\n]+?)\*\*\*/g, "$1")
+    .replace(/\*\*([^\n]+?)\*\*/g, "$1")
+    .replace(/__([^\n]+?)__/g, "$1")
+    .replace(/(?<!\w)\*([^*\n]+?)\*(?!\w)/g, "$1")
+    .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/^[ \t]*[—―─━–－-]{2,}[ \t]*$/gm, "")
+    .replace(/[ \t]*[—―─━–－]+[ \t]*/g, (dash, offset: number, whole: string) => {
+      const before = whole[offset - 1] || "\n";
+      const after = whole[offset + dash.length] || "\n";
+      return /[\n，。！？、：；「『（(]/u.test(before) || /[\n，。！？、：；」』）)]/u.test(after) ? "" : "，";
+    })
+    .replace(/\n(?:[ \t]*\n)*/g, "\n\n").trim();
+}
+
+export function countRejectionReasons(reasons: string[]): Record<string, number> {
+  return Object.fromEntries([...new Set(reasons)].map((reason) => [reason, 1]));
+}
+
+export function weeklyRejectionCounts(runs: Array<{ qa_json?: Record<string, unknown> | null }>, current: Record<string, number>) {
+  const counts: Record<string, number> = { ...current };
+  for (const run of runs) {
+    const previous = run.qa_json?.first_draft_rejection_counts;
+    if (!previous || typeof previous !== "object" || Array.isArray(previous)) continue;
+    for (const [reason, value] of Object.entries(previous)) {
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) counts[reason] = (counts[reason] || 0) + value;
+    }
+  }
+  return counts;
+}
+
+// Move dynamic source material into the user message while retaining the original rules.
+export function separateThreadsPrompt(prompt: string, fields: Array<[string, string]>) {
+  let system = prompt;
+  const data: Record<string, string> = {};
+  for (const [name, value] of fields) {
+    if (!value || !system.includes(value)) continue;
+    system = system.split(value).join(`〔使用者資料：${name}〕`);
+    data[name] = value;
+  }
+  // Place the shared rules first so the cache prefix remains reusable across topics.
+  const markers = ["寫作規則（依接話五步分組，每條都要套用）：", "寫作規則庫中 inPrompt=true 且適用此平台的 check 欄位（逐條核對）："];
+  const marker = markers.find((value) => system.includes(value));
+  if (marker) {
+    const index = system.indexOf(marker);
+    system = system.slice(index) + "\n\n" + system.slice(0, index).trimEnd();
+  }
+  return { system, user: JSON.stringify(data) };
+}
+
+export async function prepareThreadsFirstDraft<T extends { post: string }>(
+  raw: T, check: (post: T) => string[], rewrite: (post: T, reasons: string[]) => Promise<T>,
+) {
+  const first = { ...raw, post: normalizeThreadsFormatting(raw.post) };
+  const reasons = check(first);
+  const originalReasons = check(raw);
+  const final = reasons.length ? await rewrite(first, reasons) : first;
+  return { first, final: { ...final, post: normalizeThreadsFormatting(final.post) }, reasons, originalReasons, rewriteAttempted: reasons.length > 0 };
+}

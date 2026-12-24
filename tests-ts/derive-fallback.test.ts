@@ -35,7 +35,8 @@ assert.equal((robustJSONParse(body + "\n\n以上是三個版本，請確認。")
 const directRoute = readFileSync(new URL("../src/app/api/threads/daily-generate/route.ts", import.meta.url), "utf8");
 const directWriter = readFileSync(new URL("../src/lib/threads-direct-server.ts", import.meta.url), "utf8");
 assert.ok(directRoute.includes("generateThreadsForTomorrow(new Date(), body.force === true)"), "每日 Threads API 要直接呼叫隔日稿產生器");
-assert.ok(directWriter.includes("buildThreadsSelectionPrompt") && directWriter.includes("buildThreadsWritingPrompt"), "Threads 要依新方法先選題再直接寫短文");
+const selectionControls = readFileSync(new URL("../src/lib/threads-cost-controls.ts", import.meta.url), "utf8");
+assert.ok(directWriter.includes("buildBatchSelectionPrompt") && selectionControls.includes("buildThreadsSelectionPrompt") && directWriter.includes("buildThreadsWritingPrompt"), "Threads 要依原三問批次選題再直接寫短文");
 assert.ok(!directWriter.includes("deriveVersions"), "Threads 直寫不可再從 FB 長文衍生");
 assert.ok(multi.includes("wantsInstagram || wantsSlides ? 8000 : 1800"), "IG 與輪播長文仍需保留足夠輸出空間");
 // 2026-10-31 第二輪：補上三家回退之後，重跑那四篇仍然失敗。

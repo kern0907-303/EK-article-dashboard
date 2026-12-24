@@ -522,7 +522,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     };
   }
 
-  if (!offlineStory) {
+  if (!offlineStory && process.env.FACEBOOK_SOCIAL_SEO_ENABLED === "true") {
     draft = await retry(async () => {
       const result = await callSeoOptimizer(draft, brandName, [], input.modelProvider || await getPipelineProvider(), "facebook");
       if (!result.optimized_content?.trim()) throw new Error("SEO 優化器沒有回傳文案");
