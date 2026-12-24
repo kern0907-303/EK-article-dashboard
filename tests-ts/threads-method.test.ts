@@ -111,6 +111,10 @@ assert.ok(countComparisonPhrases(v22Calibration.facebook_i8_v2_2_final) >= 2, "F
 assert.equal(countComparisonPhrases("我以為會很順。其實第一步就卡住。"), 1, "以為與其實相鄰兩句時算一次");
 assert.equal(countComparisonPhrases("表面上很順。底層其實有問題。"), 1, "表面上與底層其實相鄰兩句時算一次");
 assert.equal(countComparisonPhrases("看起來沒事。\n其實問題還在。"), 1, "看起來與其實跨換行時算一次");
+assert.equal(countComparisonPhrases("重點不在速度，而在順序。"), 1, "不在……而在要算對比句");
+assert.equal(countComparisonPhrases("沒說出口，只是先放著。"), 1, "沒……只是要算對比句");
+assert.ok(checkThreadsV2HardRules("想把關係說清楚的人，這篇可以跳過。\n\n補充場景。\n\n列出一件事。", undefined, "challenge").hits.includes("challenge_reader_exclusion"), "challenge 不得排除目標讀者");
+assert.ok(!checkThreadsV2HardRules("有一次你想把話說清楚。\n\n補充場景。\n\n列出一件事。", undefined, "challenge").hits.includes("challenge_reader_exclusion"), "有一次你是讀者自身經驗，不應誤擋");
 const bannedMiddle = ["第一段有場景。", "最近忙到很晚。", "有個男生說他很累。"].join("\n\n");
 assert.deepEqual(checkThreadsV2HardRules(bannedMiddle).bannedHookParagraphs, [2, 3]);
 const noBenefitAction = ["分潤爭議很少只關於錢。", "我認為雙方要先說清楚各自期待。", "真正難談的，是彼此怎麼看公平。", "你會怎麼選？"].join("\n\n");

@@ -9,6 +9,7 @@ export interface ContentReview {
   factQuotes?: string[];
   factKinds?: string[];
   factEntities?: string[];
+  review_error?: string;
   fix: string;
 }
 export type ThreadsContentReview = ContentReview;
@@ -156,7 +157,7 @@ export function classifyFinalReviewSeverity(input: {
   const failed = new Set(input.failedRuleIds);
   const severeRule = ["F1", "X1", "X2", "X3"].some((id) => failed.has(id));
   const severeHardIssue = input.hardIssues.some((issue) =>
-    /(?:erick_rule|comparison_phrase_over_once|標題不可以用先否定再肯定|標題.*對比|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
+    /(?:erick_rule|comparison_phrase_over_once|review_error|標題不可以用先否定再肯定|標題.*對比|paragraph|段落|字數|字元|char_count|length_over|品牌紅線)/iu.test(issue)
   );
   if (severeRule || severeHardIssue || input.comparisonCount > 1) return "major";
   if (input.hasMinorIssues || !input.reviewPass || input.failedRuleIds.length || input.hardIssues.length) return "minor";
@@ -173,8 +174,6 @@ export function minorReviewRuleTitles(failedRuleIds: string[]): string[] {
   }))];
 }
 
-const THREADS_REQUIRED_IDS = ["H1", "H2", "H3", "H6", "A3", "V2", "V3", "P1", "P2", "A4", "X1", "X2", "X3", "T5", "F1", "COMP"] as const;
-const FACEBOOK_REQUIRED_IDS = ["H1", "H3", "H6", "V2", "V3", "X1", "X2", "X3", "T5", "F1", "COMP"] as const;
 const SYNTHETIC_RULES: Record<string, string> = {
   F1: "只檢查題目或摘要沒有提供的世界事實：年份、人名、公司或機構名、統計數字、研究結果或歷史事件；讀者動作裡的時間和數量、問讀者自己的問題、明確標成假設的例子不列 F1。",
   COMP: THREADS_COMPARISON_RULE,
@@ -186,16 +185,14 @@ const FACEBOOK_TARGET_READERS: Record<string, string> = {
   erick: "依題目中明確指定的讀者為準；沒有指定時，以對 Erick 個人品牌有興趣的讀者為準。",
 };
 
-function requiredIds(platform: ContentReviewPlatform): readonly string[] {
-  return platform === "threads" ? THREADS_REQUIRED_IDS : FACEBOOK_REQUIRED_IDS;
-}
-
-function defaultFailedReview(platform: ContentReviewPlatform): ContentReview {
+export function defaultFailedReview(platform: ContentReviewPlatform, reviewError = "審稿回覆不是可解析的規定 JSON，無法逐項確認必查項目；需人工核對。"): ContentReview {
   return {
     pass: false,
-    failedRuleIds: [...requiredIds(platform)],
+    // A transport/parse failure is not evidence that every rule failed.
+    failedRuleIds: [],
     skippedRuleIds: [],
-    fix: "審稿回覆不是可解析的規定 JSON，或含無效規則代碼，無法逐項確認必查項目；需人工核對。",
+    review_error: reviewError.slice(0, 500),
+    fix: "審稿模型失敗，保留原文並交人工核對。",
   };
 }
 
@@ -236,12 +233,13 @@ export function parseContentReview(text: string, platform: ContentReviewPlatform
     const factEntities = [...rawFix.matchAll(/名稱[：:]\s*[『「]([^』」]+)[』」]/gu)].map((match) => match[1].trim());
     const policyText = rawFix.replace(/原句[：:]\s*[『「][^』」]+[』」]/gu, "");
     const fix = FORBIDDEN_FIX_COMPARISON.test(policyText) ? SAFE_FIX_DIRECTION : rawFix;
+    const reviewError = typeof value.review_error === "string" ? value.review_error.trim().slice(0, 500) : undefined;
     const pass = value.pass || (skippedA3 && !failedRuleIds.length);
-    if (pass && failedRuleIds.length) return { pass: false, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, fix };
-    if (!pass && !failedRuleIds.length) return defaultFailedReview(platform);
-    return { pass, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, fix };
+    if (pass && failedRuleIds.length) return { pass: false, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, ...(reviewError ? { review_error: reviewError } : {}), fix };
+    if (!pass && !failedRuleIds.length) return defaultFailedReview(platform, reviewError || "審稿回覆未列出任何合法 failedRuleIds，無法確認必查項目；需人工核對。");
+    return { pass, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, ...(reviewError ? { review_error: reviewError } : {}), fix };
   } catch {
-    return defaultFailedReview(platform);
+    return defaultFailedReview(platform, "審稿回覆 JSON 解析失敗，無法逐項確認必查項目；需人工核對。");
   }
 }
 

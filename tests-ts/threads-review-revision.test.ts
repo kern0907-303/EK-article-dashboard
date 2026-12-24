@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 import { parseContentReview } from "../src/data/skills/threads-content-review";
 import {
-  assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, feedbackRequestsIndustry, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction,
+  assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, feedbackRequestsIndustry, feedbackRequestsTopicChange, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction,
   rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, shouldResumeThreadsQueue,
 } from "../src/lib/threads-review-revision";
 
@@ -22,6 +22,10 @@ assert.ok(feedbackPrompt.includes("我建議你……"), "立場句仍以讀者�
 assert.ok(feedbackPrompt.includes("readerAction 欄位"), "重寫要明確回填讀者動作欄位");
 assert.ok(feedbackPrompt.includes("failedRuleIds 與程式硬性問題"), "重寫須逐項修正審稿與硬性問題");
 assert.ok(feedbackPrompt.includes("先前全文"));
+assert.equal(feedbackRequestsTopicChange(["孕婦題目太敏感，請換題"]), true);
+const topicChangePrompt = buildThreadsFeedbackRewritePrompt(basePrompt, "先前全文", "孕婦題目太敏感，請換題");
+assert.ok(topicChangePrompt.includes("換題指示優先"));
+assert.ok(topicChangePrompt.includes("新的不敏感題目"));
 const reviewPrompt = buildThreadsFeedbackReviewPrompt("原內容審稿提示詞", "行業與抽成要交代清楚");
 assert.ok(reviewPrompt.startsWith("原內容審稿提示詞"));
 assert.ok(reviewPrompt.includes("Erick 的修改意見（必須逐條落實）：行業與抽成要交代清楚"));

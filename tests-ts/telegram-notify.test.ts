@@ -114,6 +114,21 @@ async function main() {
   assert.deepEqual(waits, [2000, 6000]);
 }
 
+{
+  let calls = 0;
+  const waits: number[] = [];
+  await assert.rejects(
+    sendTelegramMessage({
+      token: "TOKEN", chatId: "CHAT", message: "x",
+      fetchImpl: async () => { calls += 1; throw new TypeError("fetch failed"); },
+      sleep: async (ms) => { waits.push(ms); },
+    }),
+    (error: unknown) => error instanceof TelegramNotificationError && error.retryable && !error.unknownDelivery,
+  );
+  assert.equal(calls, 3, "泛型 fetch failed 應重試三次");
+  assert.deepEqual(waits, [2000, 6000], "fetch failed 使用遞增等待");
+}
+
 console.log("telegram-notify tests passed");
 }
 

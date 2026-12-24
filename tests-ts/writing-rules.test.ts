@@ -76,6 +76,9 @@ assert.equal(parseContentReview('審稿結果如下：```json\n{"pass":true,"fai
 assert.deepEqual(parseContentReview('{"pass":false,"failedRuleIds":["F1","COMP"],"fix":"刪掉新增事實原句"}', "facebook").failedRuleIds, ["F1", "COMP"]);
 assert.deepEqual(parseContentReview('{"pass":false,"failedRuleIds":["H1／H3","X1–X3"],"fix":"逐項修正"}').failedRuleIds, ["H1", "H3", "X1", "X2", "X3"], "合併的必查 ID 需展開為單一規則代碼");
 assert.ok(!parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"不是重寫方式不對，而是要補真實案例。"}').fix.includes("不是"), "違反限制的審稿 fix 必須替換成安全修改方向");
+const malformedReview = parseThreadsContentReview("模型逾時，沒有 JSON");
+assert.deepEqual(malformedReview.failedRuleIds, [], "審稿回覆解析失敗不能偽造所有規則失敗");
+assert.ok(malformedReview.review_error, "審稿解析失敗要留下 review_error");
 assert.deepEqual(findUnsupportedFactStatements("未來三十天的資金如何流動。多數人都只看月底餘額。", "應收款和預計入帳日、庫存、固定成本和付款日。"), ["未來三十天的資金如何流動。", "多數人都只看月底餘額。"]);
 assert.deepEqual(findUnsupportedFactStatements("今天做一件事，把兩件事寫下來；利潤摸不到現金。", "今天就能做一件事。"), [], "流程數字和「不到」等一般用語不應當成統計");
 assert.deepEqual(findUnsupportedFactStatements("五分鐘就能開始，不用另外排時間。", "今天找一份舊題，定好時間坐下來做完。"), [], "讀者動作裡的時間不得當成 F1");

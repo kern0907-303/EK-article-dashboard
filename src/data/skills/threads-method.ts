@@ -31,7 +31,7 @@ export const THREADS_FRAMEWORK_NAMES = ["意識結構", "生命數字", "生命�
 const THREADS_ACTION_VERB = /(?:寫下|寫上|寫一句|寫一遍|記下|列出|對照|填寫|填完|填入|填進|先問自己|問自己|先問|問一件|問他|問完|直接問|真的問|回一句|回覆|等他回|存進|另存|存到|傳訊息|傳給|提出|算一算|比較|拆解|檢查|停一下|停三秒|停一秒|開口|唸出|念出|蓋住|遮住|記錄|圈出|試著|試一次|選出|選擇|選(?:[一二三四五六七八九十0-9]+(?:個|件|題|項))|拿出|先看|確認|標記|整理|畫出|挑出|回看|調整|放到|放下|默寫|換成|安排|睡滿|睡一晚|早睡|多睡|減少|增加|設定|移開|改成|先想|重新安排|先試|做一次|做一件事|留出|走一遍|演練)/u;
 
 const COMPARISON_NEGATIONS = ["並不是", "不是", "不在", "沒有錯", "沒有", "不需要", "不代表", "不一定", "不只", "與其"] as const;
-const COMPARISON_TURNS = ["而是", "只是", "在於", "更是", "不如", "是", "更"] as const;
+const COMPARISON_TURNS = ["而是", "只是", "而在", "在於", "更是", "不如", "是", "更"] as const;
 const STRUCTURAL_COMPARISONS = [
   { lead: "以為", turn: "其實" },
   { lead: "表面上", turn: "(?:其實|底層|實際上)" },
@@ -83,6 +83,9 @@ export function findComparisonPhraseSentences(text: string): string[] {
       record(sentences[index], matches.length);
       if (!matches.length && sentences[index + 1] && sentences[index].includes(lead) && new RegExp(turn, "u").test(sentences[index + 1])) record(`${sentences[index]} ${sentences[index + 1]}`);
     }
+    // 「沒……只是」是低頻但明確的否定／轉折句型，獨立處理避免
+    // 單一「沒」和句中的「是」被過度配對。
+    record(sentences[index], (sentences[index].match(/(?<!有)沒(?!有)[^。！？!?\n]{0,120}只是/gu) || []).length);
   }
   return hits;
 }
@@ -339,7 +342,12 @@ export function threadsStyleRewriteReasons(text: string, hits = checkErickRules(
   ];
 }
 
-export function checkThreadsV2HardRules(text: string, erickHits = checkErickRules(text, "").hits): {
+export function findChallengeReaderExclusionSentences(text: string): string[] {
+  const sentences = String(text || "").split(/(?<=[。！？!?])|\n+/u).map((item) => item.trim()).filter(Boolean);
+  return [...new Set(sentences.filter((sentence) => /的人[，,、 ]*(?:這篇可以跳過|不用看|先不用看)/u.test(sentence)))];
+}
+
+export function checkThreadsV2HardRules(text: string, erickHits = checkErickRules(text, "").hits, hookId?: ThreadsHookId): {
   paragraphCount: number;
   paragraphLengths: number[];
   hookLength: number;
@@ -350,6 +358,7 @@ export function checkThreadsV2HardRules(text: string, erickHits = checkErickRule
   comparisonPhraseCount: number;
   benefitActionFound: boolean;
   forbiddenFrameworks: string[];
+  challengeReaderExclusionSentences: string[];
   hits: string[];
 } {
   const body = String(text || "").trim();
@@ -364,6 +373,7 @@ export function checkThreadsV2HardRules(text: string, erickHits = checkErickRule
   const comparisonPhraseCount = countComparisonPhrases(body);
   const benefitActionFound = paragraphs.slice(-2).some((paragraph) => THREADS_ACTION_VERB.test(paragraph));
   const forbiddenFrameworks = THREADS_FRAMEWORK_NAMES.filter((term) => body.includes(term));
+  const challengeReaderExclusionSentences = hookId === "challenge" ? findChallengeReaderExclusionSentences(body) : [];
   const paragraphCheck = checkThreadsParagraphs(body);
   const hits = [
     ...erickHardIssues(erickHits),
@@ -372,8 +382,9 @@ export function checkThreadsV2HardRules(text: string, erickHits = checkErickRule
     ...(!hookSingleSentence ? ["hook_not_single_sentence"] : []),
     ...(bannedHook ? ["banned_hook_opening"] : []),
     ...(comparisonPhraseCount > 1 ? ["comparison_phrase_over_once"] : []),
+    ...(challengeReaderExclusionSentences.length ? ["challenge_reader_exclusion"] : []),
     ...(!benefitActionFound ? ["benefit_action_missing"] : []),
     ...(forbiddenFrameworks.length ? ["framework_name_present"] : []),
   ];
-  return { paragraphCount: paragraphs.length, paragraphLengths: paragraphCheck.lengths, hookLength, hookSingleSentence, bannedHook, bannedHookParagraphs, notButIsCount, comparisonPhraseCount, benefitActionFound, forbiddenFrameworks: [...forbiddenFrameworks], hits: [...new Set(hits)] };
+  return { paragraphCount: paragraphs.length, paragraphLengths: paragraphCheck.lengths, hookLength, hookSingleSentence, bannedHook, bannedHookParagraphs, notButIsCount, comparisonPhraseCount, benefitActionFound, forbiddenFrameworks: [...forbiddenFrameworks], challengeReaderExclusionSentences, hits: [...new Set(hits)] };
 }

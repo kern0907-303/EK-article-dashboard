@@ -26,7 +26,12 @@ function isTimeout(error: unknown): boolean {
 
 function isEstablishmentFailure(error: unknown): boolean {
   const code = errorCauseCode(error);
-  return Boolean(code && CONNECTION_ESTABLISHMENT_CODES.has(code));
+  if (code && CONNECTION_ESTABLISHMENT_CODES.has(code)) return true;
+  // Node's undici reports a request that never obtained a response as the
+  // generic `fetch failed`. Treat that as an establishment failure so a
+  // transient Render egress failure receives the same three-attempt retry.
+  const message = error instanceof Error ? error.message : String(error || "");
+  return /^fetch failed$/iu.test(message.trim());
 }
 
 export class TelegramNotificationError extends Error {

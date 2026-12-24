@@ -672,7 +672,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         return validateA3Evidence(validateFactReviewEvidence(parseContentReview(reviewText, "facebook"), text, reviewSource), reviewSource, "facebook");
       } catch (error) {
         const reason = error instanceof Error ? error.message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, "[已遮蔽]").replace(/AIzaSy[A-Za-z0-9_-]{8,}/gu, "[已遮蔽]").slice(0, 180) : "未知錯誤";
-        return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: ["H1", "H3", "H6", "V2", "V3", "X1", "X2", "X3", "T5", "F1", "COMP"], fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "facebook");
+        return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: [], review_error: reason, fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "facebook");
       }
     },
     rewrite: async ({ post, review, hardIssues, mode }) => {
