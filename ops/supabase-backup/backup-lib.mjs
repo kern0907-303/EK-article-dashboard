@@ -71,31 +71,8 @@ export function redactEnvForLog(env) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !SECRET_KEY_RE.test(key)));
 }
 
-export function resolveConnectionString(env) {
-  const keys = ["SUPABASE_DB_URL", "DATABASE_URL", "SUPABASE_DB_CONNECTION_STRING", "POSTGRES_URL"];
-  for (const key of keys) if (env[key]) return { key, value: env[key] };
-  return null;
-}
-
 export function resolveSupabaseUrl(env) {
-  return env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || null;
-}
-
-export function pgDumpArgs(connectionString, outputFile) {
-  return [
-    "--dbname", connectionString,
-    "--schema=public",
-    "--format=custom",
-    "--compress=0",
-    ...EXCLUDED_TABLE_DATA.map((table) => `--exclude-table-data=${table}`),
-    "--no-owner",
-    "--no-acl",
-    "--file", outputFile,
-  ];
-}
-
-export function psqlArgs(connectionString, sql) {
-  return ["--dbname", connectionString, "--no-psqlrc", "--tuples-only", "--no-align", "--command", sql];
+  return env.NEXT_PUBLIC_SUPABASE_URL || null;
 }
 
 export function md5File(buffer) {

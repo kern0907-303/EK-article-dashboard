@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { createWriteStream } from "node:fs";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import {
@@ -18,20 +19,16 @@ import {
   mergeRuntimeEnv,
   monthlyTrafficEstimate,
   normalizeStorageObject,
-  pgDumpArgs,
-  psqlArgs,
   redactText,
-  resolveConnectionString,
   resolveSupabaseUrl,
   retentionCandidates,
   safeJoin,
   storageObjectKey,
   taipeiDateString,
 } from "./backup-lib.mjs";
+import { exportPublicTables } from "./postgrest-backup.mjs";
 
 const DEFAULT_ENV_FILE = process.env.SUPABASE_BACKUP_ENV_FILE || "/Volumes/4T/Frontend Dashboard/.env.local";
-const DEFAULT_DB_TOOL = "/opt/homebrew/bin/pg_dump";
-const DEFAULT_PSQL_TOOL = "/opt/homebrew/bin/psql";
 
 function parseArgs(argv) {
   const args = { images: false, noTelegram: false };
@@ -48,82 +45,26 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`每日 Supabase 備份\n\n用法：node backup.mjs [--env-file 路徑] [--backup-root 路徑] [--images] [--no-telegram]\n\n第一次圖片執行只建立 skipped_existing 清單，不下載既有圖片；之後只下載新檔。`);
-}
-
-async function runCommand(command, args, { cwd, stdoutFile } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, stdio: ["ignore", stdoutFile ? "pipe" : "ignore", "pipe"] });
-    const stderr = [];
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    const output = stdoutFile ? createWriteStream(stdoutFile, { mode: 0o600 }) : null;
-    if (output) child.stdout.pipe(output);
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (output) output.close();
-      if (code === 0) return resolve({ code, signal, stderr: Buffer.concat(stderr).toString("utf8") });
-      const reason = signal ? `以 ${signal} 結束` : `退出碼 ${code}`;
-      reject(new Error(`${command} ${reason}：${redactText(Buffer.concat(stderr).toString("utf8"))}`));
-    });
-  });
-}
-
-async function runTextCommand(command, args, options = {}) {
-  const chunks = [];
-  const errorChunks = [];
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => errorChunks.push(Buffer.from(chunk)));
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (code === 0) return resolve(Buffer.concat(chunks).toString("utf8"));
-      reject(new Error(`${command} ${signal ? `以 ${signal} 結束` : `退出碼 ${code}`}：${redactText(Buffer.concat(errorChunks).toString("utf8"))}`));
-    });
-  });
+  console.log(`每 3 天一次的 Supabase 備份（PostgREST）\n\n用法：node backup.mjs [--env-file 路徑] [--backup-root 路徑] [--images] [--no-telegram]\n\n資料從 NEXT_PUBLIC_SUPABASE_URL 的 PostgREST 讀取，使用 SUPABASE_SERVICE_ROLE_KEY；每頁最多 1000 列。第一次圖片執行只建立 skipped_existing 清單，不下載既有圖片。`);
 }
 
 async function writeJson(filePath, value) {
   await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
 }
 
-async function collectPublicTableCounts(connectionString, psqlTool) {
-  const tableText = await runTextCommand(psqlTool, psqlArgs(connectionString, "select tablename from pg_tables where schemaname = 'public' order by tablename;"));
-  const tables = tableText.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
-  const counts = {};
-  for (const table of tables) {
-    const identifier = table.replaceAll('"', '""');
-    const result = await runTextCommand(psqlTool, psqlArgs(connectionString, `select count(*) from public."${identifier}";`));
-    counts[table] = Number(result.trim());
-  }
-  return counts;
-}
-
-async function exportMetadata(connectionString, metadataDir, psqlTool) {
-  const schedulesSql = "select jobid || E'\\t' || jobname || E'\\t' || schedule || E'\\t' || command from cron.job order by jobid;";
-  const vaultSql = "select name from vault.secrets order by name;";
-  const records = [
-    ["schedules.tsv", schedulesSql, "排程清單"],
-    ["vault-secret-names.tsv", vaultSql, "保險箱名稱清單"],
-  ];
-  const notes = [];
-  for (const [fileName, sql, label] of records) {
-    try {
-      const output = await runTextCommand(psqlTool, psqlArgs(connectionString, sql));
-      await fs.writeFile(path.join(metadataDir, fileName), output, { mode: 0o600 });
-    } catch (error) {
-      const note = `${label}無法讀取：${redactText(error.message)}`;
-      notes.push(note);
-      await fs.writeFile(path.join(metadataDir, fileName), `${note}\n`, { mode: 0o600 });
-    }
-  }
-  return notes;
-}
-
 async function createArchive(backupDir, archivePath) {
   const parent = path.dirname(backupDir);
   const base = path.basename(backupDir);
-  await runCommand("/usr/bin/tar", ["-czf", archivePath, "--exclude", path.basename(archivePath), base], { cwd: parent });
+  return new Promise((resolve, reject) => {
+    const child = spawn("/usr/bin/tar", ["-czf", archivePath, "--exclude", path.basename(archivePath), base], { cwd: parent, stdio: ["ignore", "ignore", "pipe"] });
+    const stderr = [];
+    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code === 0) return resolve();
+      reject(new Error(`tar ${signal ? `以 ${signal} 結束` : `退出碼 ${code}`}：${redactText(Buffer.concat(stderr).toString("utf8"))}`));
+    });
+  });
 }
 
 async function sendTelegram(env, text) {
@@ -143,22 +84,37 @@ function imageApiUrl(supabaseUrl, bucket, objectName) {
   return `${supabaseUrl.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${objectName.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-async function listStorageObjects(connectionString, psqlTool) {
-  const sql = `select coalesce(json_agg(json_build_object('bucket_id', bucket_id, 'name', name, 'metadata', metadata) order by name)::text, '[]') from storage.objects where bucket_id = '${IMAGE_BUCKET}';`;
-  const output = await runTextCommand(psqlTool, psqlArgs(connectionString, sql));
-  try {
-    const rows = JSON.parse(output.trim() || "[]");
-    return Array.isArray(rows) ? rows.map(normalizeStorageObject) : [];
-  } catch {
-    throw new Error("讀取 Storage 清單失敗：psql 回傳不是 JSON");
+async function listStorageObjects({ supabaseUrl, apiKey, fetchImpl = fetch }) {
+  const baseUrl = supabaseUrl.replace(/\/$/, "");
+  const rows = [];
+  let offset = 0;
+  let responseBytes = 0;
+  while (true) {
+    const response = await fetchImpl(`${baseUrl}/storage/v1/object/list/${encodeURIComponent(IMAGE_BUCKET)}`, {
+      method: "POST",
+      headers: { apikey: apiKey, authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ prefix: "", limit: 1000, offset, sortBy: { column: "name", order: "asc" } }),
+    });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    responseBytes += bytes.byteLength;
+    if (!response.ok) throw new Error(`讀取 Storage 清單失敗：HTTP ${response.status}`);
+    let page;
+    try { page = JSON.parse(bytes.toString("utf8")); } catch { throw new Error("讀取 Storage 清單失敗：回傳不是 JSON"); }
+    if (!Array.isArray(page)) throw new Error("讀取 Storage 清單失敗：回傳不是陣列");
+    rows.push(...page.map((row) => normalizeStorageObject({ bucket_id: IMAGE_BUCKET, name: row.name, metadata: row.metadata, etag: row.etag })));
+    if (page.length < 1000) break;
+    offset += page.length;
   }
+  return { objects: rows, responseBytes };
 }
 
-async function syncImages({ env, connectionString, psqlTool = DEFAULT_PSQL_TOOL, backupRoot, databaseBytesThisCycle = 0, fetchImpl = fetch, listObjects = null }) {
+async function syncImages({ supabaseUrl, apiKey, backupRoot, databaseBytesThisCycle = 0, fetchImpl = fetch, listObjects = null }) {
   const storageDir = path.join(backupRoot, "storage", IMAGE_BUCKET);
   const manifestPath = path.join(backupRoot, "storage", ".manifest.json");
   await fs.mkdir(storageDir, { recursive: true });
-  const remoteObjects = await (listObjects ? listObjects() : listStorageObjects(connectionString, psqlTool));
+  const listed = await (listObjects ? listObjects() : listStorageObjects({ supabaseUrl, apiKey, fetchImpl }));
+  const remoteObjects = Array.isArray(listed) ? listed : listed.objects;
+  let responseBytes = Array.isArray(listed) ? 0 : Number(listed.responseBytes) || 0;
   let localManifest = null;
   try { localManifest = JSON.parse(await fs.readFile(manifestPath, "utf8")); } catch (error) { if (error?.code !== "ENOENT") throw error; }
   if (!localManifest) {
@@ -173,6 +129,7 @@ async function syncImages({ env, connectionString, psqlTool = DEFAULT_PSQL_TOOL,
       skipped_existing: remoteObjects.length,
       pendingCount: 0,
       pendingBytes: 0,
+      responseBytes,
       reason: "第一次只建立 Storage 清單並標記 skipped_existing，沒有下載既有圖片",
     };
   }
@@ -182,8 +139,6 @@ async function syncImages({ env, connectionString, psqlTool = DEFAULT_PSQL_TOOL,
     const traffic = monthlyTrafficEstimate({ databaseRawBytes: databaseBytesThisCycle, imageBytesThisCycle: pendingBytes });
     if (!traffic.withinCap) throw new Error(`資料庫與圖片增量合計推估 ${formatBytes(traffic.total)} 超過本月 0.5 GB 備份流量上限，已停止下載`);
   }
-  const apiKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
-  const supabaseUrl = resolveSupabaseUrl(env);
   if (!apiKey || !supabaseUrl) throw new Error("下載新增圖片缺少 Supabase Storage URL 或金鑰");
   const objects = { ...(localManifest.objects || {}) };
   let downloadedBytes = 0;
@@ -195,20 +150,24 @@ async function syncImages({ env, connectionString, psqlTool = DEFAULT_PSQL_TOOL,
       temporary = `${destination}.part`;
       const response = await fetchImpl(imageApiUrl(supabaseUrl, IMAGE_BUCKET, object.name), { headers: { apikey: apiKey, authorization: `Bearer ${apiKey}` } });
       if (!response.ok || !response.body) throw new Error(`下載圖片失敗：${object.name}，HTTP ${response.status}`);
-      await pipeline(response.body, createWriteStream(temporary, { mode: 0o600 }));
+      let receivedBytes = 0;
+      const counter = new Transform({ transform(chunk, _encoding, callback) { receivedBytes += chunk.length; callback(null, chunk); } });
+      await pipeline(response.body, counter, createWriteStream(temporary, { mode: 0o600 }));
+      responseBytes += receivedBytes;
       const actualSize = await fileSize(temporary);
-      downloadedBytes += actualSize;
+      downloadedBytes += receivedBytes;
       if (object.size && actualSize !== object.size) throw new Error(`圖片大小不符：${object.name}`);
       await fs.rename(temporary, destination);
       objects[storageObjectKey(object)] = { ...object, downloaded_at: new Date().toISOString(), local_size: actualSize };
     } catch (error) {
       if (temporary) await fs.rm(temporary, { force: true });
       error.downloadedBytes = downloadedBytes;
+      error.responseBytes = responseBytes;
       throw error;
     }
   }
   await writeJson(manifestPath, { bucket: IMAGE_BUCKET, updated_at: new Date().toISOString(), objects });
-  return { status: "synced", pendingCount: pending.length, pendingBytes, downloadedBytes };
+  return { status: "synced", pendingCount: pending.length, pendingBytes, downloadedBytes, responseBytes };
 }
 
 async function moveOldBackups(backupRoot, today) {
@@ -267,7 +226,7 @@ export async function recentBackupDecision(backupRoot, currentDate, intervalDays
   };
 }
 
-async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT, images = false, noTelegram = false, now = new Date() } = {}) {
+async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT, images = false, noTelegram = false, now = new Date(), fetchImpl = fetch } = {}) {
   const date = taipeiDateString(now);
   const recent = await recentBackupDecision(backupRoot, date, 3);
   if (recent.skip) {
@@ -276,19 +235,17 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
   await fs.mkdir(backupRoot, { recursive: true });
   const fileEnv = await loadEnvFile(envFile);
   const env = mergeRuntimeEnv(fileEnv);
-  const connection = resolveConnectionString(env);
-  if (!connection) throw new Error("找不到資料庫連線字串；請在 4T 設定檔加入 SUPABASE_DB_URL（不放進 Git）");
+  const supabaseUrl = resolveSupabaseUrl(env);
+  const apiKey = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !apiKey) throw new Error("找不到 NEXT_PUBLIC_SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY；請在 4T 設定檔確認設定（不放進 Git）");
   const backupDir = path.join(backupRoot, date);
   const metadataDir = path.join(backupDir, "metadata");
+  const tablesDir = path.join(backupDir, "tables");
   await fs.mkdir(metadataDir, { recursive: true });
-  const dumpPath = path.join(backupDir, "public.dump");
-  const psqlTool = env.PSQL_BIN || DEFAULT_PSQL_TOOL;
-  const pgDumpTool = env.PG_DUMP_BIN || DEFAULT_DB_TOOL;
-  await runCommand(pgDumpTool, pgDumpArgs(connection.value, dumpPath));
-  const databaseTransferBytes = await fileSize(dumpPath);
-  const counts = await collectPublicTableCounts(connection.value, psqlTool);
-  await writeJson(path.join(metadataDir, "public-table-counts.json"), counts);
-  const metadataNotes = await exportMetadata(connection.value, metadataDir, psqlTool);
+  const exported = await exportPublicTables({ supabaseUrl, apiKey, outputDir: tablesDir, fetchImpl });
+  const databaseTransferBytes = exported.responseBytes;
+  await writeJson(path.join(metadataDir, "public-table-counts.json"), exported.counts);
+  await writeJson(path.join(metadataDir, "table-files.json"), { page_size: exported.pageSize, tables: exported.tables });
   const archivePath = path.join(backupDir, backupArchiveName(date));
   await createArchive(backupDir, archivePath);
   const archiveBytes = await fileSize(archivePath);
@@ -308,8 +265,10 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
     actual_transfer_bytes: databaseTransferBytes,
     estimated_monthly_transfer_bytes: trafficEstimate.total,
     traffic_warning: trafficWarning,
-    public_table_counts: counts,
-    metadata_notes: metadataNotes,
+    public_table_counts: exported.counts,
+    postgrest_response_bytes: databaseTransferBytes,
+    table_count: exported.tables.length,
+    excluded_tables: exported.tables.filter((table) => table.excluded).map((table) => table.name),
     image_sync: null,
     traffic_estimate: trafficEstimate,
   };
@@ -318,15 +277,16 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
       result.image_sync = { status: "skipped", pendingCount: 0, pendingBytes: 0, downloadedBytes: 0, reason: `資料庫備份未壓縮傳輸量 ${formatBytes(databaseTransferBytes)} 推估每月傳輸量超過 0.5 GB，已停止圖片下載` };
     } else {
       try {
-        result.image_sync = await syncImages({ env, connectionString: connection.value, psqlTool, backupRoot, databaseBytesThisCycle: databaseTransferBytes });
+        result.image_sync = await syncImages({ supabaseUrl, apiKey, backupRoot, databaseBytesThisCycle: databaseTransferBytes, fetchImpl });
       } catch (error) {
-        result.image_sync = { status: "failed", pendingCount: 0, pendingBytes: 0, downloadedBytes: Number(error.downloadedBytes) || 0, reason: redactText(error.message) };
+        result.image_sync = { status: "failed", pendingCount: 0, pendingBytes: 0, downloadedBytes: Number(error.downloadedBytes) || 0, responseBytes: Number(error.responseBytes) || 0, reason: redactText(error.message) };
       }
     }
     if (result.image_sync) {
-      const downloadedBytes = Number(result.image_sync.downloadedBytes) || 0;
-      result.actual_transfer_bytes = databaseTransferBytes + downloadedBytes;
-      result.traffic_estimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: downloadedBytes });
+      const imageResponseBytes = Number(result.image_sync.responseBytes) || 0;
+      result.actual_transfer_bytes = databaseTransferBytes + imageResponseBytes;
+      result.image_response_bytes = imageResponseBytes;
+      result.traffic_estimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: imageResponseBytes });
       result.estimated_monthly_transfer_bytes = result.traffic_estimate.total;
       result.traffic_warning = result.traffic_estimate.total >= MONTHLY_TRAFFIC_CAP_BYTES * 0.8
         ? `流量提醒：推估每月傳輸量 ${formatBytes(result.traffic_estimate.total)} 已達上限的 80% 以上`
@@ -370,4 +330,4 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
 
-export { collectPublicTableCounts, listStorageObjects, moveOldBackups, runBackup, sendTelegram, syncImages };
+export { listStorageObjects, moveOldBackups, runBackup, sendTelegram, syncImages };
