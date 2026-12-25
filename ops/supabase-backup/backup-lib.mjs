@@ -127,7 +127,7 @@ export function formatBytes(bytes) {
 
 export function monthlyTrafficEstimate({
   databaseRawBytes = 14_000_000,
-  databaseRuns = 30,
+  databaseRuns = 10,
   imageBytesThisCycle = 0,
   usageResponseBytes = 50_000,
   usageCallsPerDay = 2,

@@ -18,7 +18,7 @@ import {
   retentionCandidates,
   thresholdCrossings,
 } from "../ops/supabase-backup/backup-lib.mjs";
-import { hasSuccessfulBackup, listStorageObjects, runBackup, syncImages } from "../ops/supabase-backup/backup.mjs";
+import { hasSuccessfulBackup, latestSuccessfulBackupDate, listStorageObjects, recentBackupDecision, runBackup, syncImages } from "../ops/supabase-backup/backup.mjs";
 import { checkUsage } from "../ops/supabase-backup/usage-check.mjs";
 import { billingCycleStartDay, currentMonthWindow } from "../ops/supabase-backup/usage-check.mjs";
 import { compareTableCounts, restoreLocal } from "../ops/supabase-backup/restore-local.mjs";
@@ -65,7 +65,7 @@ test("還原比對把兩張排除表視為預期 0 筆並標記 excluded", () =>
 test("流量估算把未壓縮資料傳輸量直接乘每月次數，不再乘壓縮率", () => {
   const estimate = monthlyTrafficEstimate({ databaseRawBytes: 10_000_000, compressionRatio: 0.4, imageBytesThisCycle: 0, usageResponseBytes: 50_000, usageCallsPerDay: 2 });
   assert.equal(estimate.A_database_per_run, 10_000_000);
-  assert.equal(estimate.A_database_monthly, 300_000_000);
+  assert.equal(estimate.A_database_monthly, 100_000_000);
   assert.equal(estimate.B_images_monthly, 0);
   assert.equal(estimate.withinCap, true);
 });
@@ -188,13 +188,28 @@ test("備份流程使用未壓縮 dump 計算實際傳輸量，並跳過當天�
   assert.equal((JSON.parse(await fs.readFile(path.join(imageRoot, "2026-12-26", "manifest.json"), "utf8"))).status, "success");
 });
 
+test("成功備份間隔未滿 3 天跳過，滿 3 天執行，沒有紀錄也執行", async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "supabase-backup-interval-"));
+  const previous = path.join(temp, "2026-12-25");
+  await fs.mkdir(previous, { recursive: true });
+  await fs.writeFile(path.join(previous, "manifest.json"), JSON.stringify({ status: "success" }));
+  assert.equal(await latestSuccessfulBackupDate(temp), "2026-12-25");
+  assert.deepEqual(await recentBackupDecision(temp, "2026-12-26"), { skip: true, lastDate: "2026-12-25", elapsedDays: 1 });
+  assert.deepEqual(await recentBackupDecision(temp, "2026-12-27"), { skip: true, lastDate: "2026-12-25", elapsedDays: 2 });
+  assert.deepEqual(await recentBackupDecision(temp, "2026-12-28"), { skip: false, lastDate: "2026-12-25", elapsedDays: 3 });
+  const missing = path.join(temp, "missing");
+  assert.deepEqual(await recentBackupDecision(missing, "2026-12-28"), { skip: false, lastDate: null, elapsedDays: null });
+  const skipped = await runBackup({ envFile: path.join(temp, "no-env"), backupRoot: temp, now: new Date("2026-12-26T04:00:00+08:00"), noTelegram: true });
+  assert.equal(skipped.skipped, true);
+});
+
 test("流量超標時保留 dump、manifest 仍為 success 並帶警告", async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "supabase-backup-test-"));
   const binDir = path.join(temp, "bin");
   await fs.mkdir(binDir);
   const pgDump = path.join(binDir, "pg_dump");
   const psql = path.join(binDir, "psql");
-  await fs.writeFile(pgDump, "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--file\" ]; then shift; dd if=/dev/zero of=\"$1\" bs=1000000 count=17 2>/dev/null; fi; shift; done\n");
+  await fs.writeFile(pgDump, "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--file\" ]; then shift; dd if=/dev/zero of=\"$1\" bs=1000000 count=51 2>/dev/null; fi; shift; done\n");
   await fs.writeFile(psql, "#!/bin/sh\ncase \"$*\" in *pg_tables*) printf 'sample\\n';; *\"count(*)\"*) printf '2\\n';; *) printf '\\n';; esac\n");
   await fs.chmod(pgDump, 0o700);
   await fs.chmod(psql, 0o700);

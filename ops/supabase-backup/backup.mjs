@@ -230,10 +230,48 @@ export async function hasSuccessfulBackup(backupRoot, date) {
   }
 }
 
+export async function latestSuccessfulBackupDate(backupRoot) {
+  let entries;
+  try {
+    entries = await fs.readdir(backupRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  const dates = entries
+    .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .reverse();
+  for (const date of dates) {
+    if (await hasSuccessfulBackup(backupRoot, date)) return date;
+  }
+  return null;
+}
+
+export function daysSinceBackup(lastDate, currentDate) {
+  const last = Date.parse(`${lastDate}T00:00:00+08:00`);
+  const current = Date.parse(`${currentDate}T00:00:00+08:00`);
+  if (!Number.isFinite(last) || !Number.isFinite(current)) return null;
+  return Math.floor((current - last) / (24 * 60 * 60 * 1000));
+}
+
+export async function recentBackupDecision(backupRoot, currentDate, intervalDays = 3) {
+  const lastDate = await latestSuccessfulBackupDate(backupRoot);
+  if (!lastDate) return { skip: false, lastDate: null, elapsedDays: null };
+  const elapsedDays = daysSinceBackup(lastDate, currentDate);
+  return {
+    skip: elapsedDays !== null && elapsedDays < intervalDays,
+    lastDate,
+    elapsedDays,
+  };
+}
+
 async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT, images = false, noTelegram = false, now = new Date() } = {}) {
   const date = taipeiDateString(now);
-  if (await hasSuccessfulBackup(backupRoot, date)) {
-    return { date, skipped: true, reason: "當天已有成功的備份，避免 RunAtLoad 重複傳輸" };
+  const recent = await recentBackupDecision(backupRoot, date, 3);
+  if (recent.skip) {
+    return { date, skipped: true, last_successful_date: recent.lastDate, elapsed_days: recent.elapsedDays, reason: "距離上一次成功備份未滿 3 天，不連線、不傳輸" };
   }
   await fs.mkdir(backupRoot, { recursive: true });
   const fileEnv = await loadEnvFile(envFile);
@@ -316,7 +354,7 @@ async function main() {
   if (args.help) return printHelp();
   try {
     const result = await runBackup(args);
-    console.log(JSON.stringify({ date: result.date, skipped: result.skipped ?? false, archive: result.archive, archive_bytes: result.archive_bytes, database_transfer_bytes: result.database_transfer_bytes, actual_transfer_bytes: result.actual_transfer_bytes, estimated_monthly_transfer_bytes: result.estimated_monthly_transfer_bytes, traffic_warning: result.traffic_warning, archive_md5: result.archive_md5, image_sync: result.image_sync, retention_moved: result.retention_moved, telegram_sent: result.telegram?.sent ?? false }, null, 2));
+    console.log(JSON.stringify({ date: result.date, skipped: result.skipped ?? false, last_successful_date: result.last_successful_date, elapsed_days: result.elapsed_days, reason: result.reason, archive: result.archive, archive_bytes: result.archive_bytes, database_transfer_bytes: result.database_transfer_bytes, actual_transfer_bytes: result.actual_transfer_bytes, estimated_monthly_transfer_bytes: result.estimated_monthly_transfer_bytes, traffic_warning: result.traffic_warning, archive_md5: result.archive_md5, image_sync: result.image_sync, retention_moved: result.retention_moved, telegram_sent: result.telegram?.sent ?? false }, null, 2));
   } catch (error) {
     const message = redactText(error.message);
     console.error(`Supabase 備份失敗：${message}`);

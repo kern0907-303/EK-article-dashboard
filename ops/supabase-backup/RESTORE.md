@@ -30,7 +30,7 @@ tar -xzf /Volumes/4T/backups/supabase/YYYY-MM-DD/supabase-public-YYYY-MM-DD.tar.
 
 ## 3. 被排除的 MDbook 資料
 
-`knowledge_notes` 與 `knowledge_import_batches` 的資料刻意不在每日 dump 內，因為原始資料已保存在 `/Volumes/4T/MDbook`。還原完成後，先確認兩張表的 migration／結構已存在，再依 MDbook 現有的清洗、重複比對與匯入流程重新匯入；不要用未經核對的 SQL 直接灌入。匯入完成後記錄筆數，並與 MDbook 的匯入報告交叉核對。
+`knowledge_notes` 與 `knowledge_import_batches` 的資料刻意不在每 3 天一次的 dump 內，因為原始資料已保存在 `/Volumes/4T/MDbook`。還原完成後，先確認兩張表的 migration／結構已存在，再依 MDbook 現有的清洗、重複比對與匯入流程重新匯入；不要用未經核對的 SQL 直接灌入。匯入完成後記錄筆數，並與 MDbook 的匯入報告交叉核對。
 
 ## 4. 各系統要改的設定
 

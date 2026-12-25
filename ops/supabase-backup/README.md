@@ -1,4 +1,4 @@
-# Supabase 4T 備份
+# Supabase 4T 備份（每 3 天一次）
 
 所有密鑰和 Postgres connection string 只放在 Mac mini 的 4T 設定檔，不進 Git、不印 log。預設讀取 `/Volumes/4T/Frontend Dashboard/.env.local`；至少需要 `SUPABASE_DB_URL`（或 `DATABASE_URL` / `SUPABASE_DB_CONNECTION_STRING` / `POSTGRES_URL`）。圖片清單使用現有 Postgres 連線；實際下載圖片才需要 `NEXT_PUBLIC_SUPABASE_URL` 與 `SUPABASE_SERVICE_ROLE_KEY`。
 
@@ -20,4 +20,4 @@ node ops/supabase-backup/backup.mjs --images
 
 `pg_dump` 使用 `--format=custom --compress=0`；Supabase 傳輸量以未壓縮 `public.dump` 檔案大小計算，之後才用 `tar.gz` 壓縮存放。`public.knowledge_notes` 與 `public.knowledge_import_batches` 只保留表結構、不備份資料；兩張表的原始資料在 4T 的 MDbook，需還原後依 MDbook 匯入流程重新匯入。
 
-若最近一次 manifest 已有實際 `database_transfer_bytes`，`traffic-estimate.mjs` 優先用它；沒有時才用 2026-12-25 估計的 14 MB 預設值。launchd plist 要安裝到 `~/Library/LaunchAgents/` 前，先確認 repo 實際路徑和 4T 已掛載；`RunAtLoad` 只在開機時執行一次，當天已有成功 manifest 時會直接結束，lock 會避免同時執行並在結束時清除。清理 SQL 和 rollback 只供人工審閱，備份程式不會執行。
+若最近一次 manifest 已有實際 `database_transfer_bytes`，`traffic-estimate.mjs` 優先用它；沒有時才用 2026-12-25 估計的 14 MB 預設值。launchd plist 仍維持每天 04:00 觸發；程式會讀取最近成功 manifest，距離上次成功未滿 3 天就直接結束，不連線、不傳輸。沒有成功紀錄，或已滿 3 天才執行備份。安裝到 `~/Library/LaunchAgents/` 前，先確認 repo 實際路徑和 4T 已掛載；`RunAtLoad` 只在開機時執行一次，lock 會避免同時執行並在結束時清除。清理 SQL 和 rollback 只供人工審閱，備份程式不會執行。

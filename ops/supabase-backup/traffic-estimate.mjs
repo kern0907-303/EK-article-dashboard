@@ -34,7 +34,7 @@ const main = async () => {
   const databaseRawBytes = latest?.bytes ?? 14_000_000;
   const estimate = monthlyTrafficEstimate({
     databaseRawBytes,
-    databaseRuns: 30,
+    databaseRuns: 10,
     imageBytesThisCycle: 0,
     usageResponseBytes: 50_000,
     usageCallsPerDay: 2,
