@@ -5,8 +5,8 @@ import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITIN
 import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "@/data/skills/threads-content-review";
 import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { robustJSONParse } from "@/lib/ai-provider";
-import { callConfiguredTextModel, callConfiguredTextModelWithUsage, callConfiguredTextModelOnceWithUsage, MeteredTextModelError, type TextModelCallUsage } from "@/lib/ai-text";
-import { buildBatchSelectionPrompt, parseBatchSelection, selectTopicAcrossBatches, recentlyRejectedTopicIds, normalizeThreadsFormatting, prepareThreadsFirstDraft, countRejectionReasons, weeklyRejectionCounts, summarizeThreadsUsage, separateThreadsPrompt, type ThreadsCallKind, type ThreadsUsageCall } from "@/lib/threads-cost-controls";
+import { callConfiguredTextModel, callConfiguredTextModelWithUsage, callConfiguredTextModelOnceWithUsage, MeteredTextModelError, type TextModelCallUsage, type TextModelSystem } from "@/lib/ai-text";
+import { buildBatchSelectionPrompt, buildThreadsBrandSystem, parseBatchSelection, selectTopicAcrossBatches, recentlyRejectedTopicIds, normalizeThreadsFormatting, prepareThreadsFirstDraft, countRejectionReasons, weeklyRejectionCounts, summarizeThreadsUsage, separateThreadsPrompt, type ThreadsCallKind, type ThreadsUsageCall } from "@/lib/threads-cost-controls";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
@@ -50,13 +50,22 @@ interface TopicRow { id: string; summary: string | null; }
 interface Selection { answers: boolean[]; structureType: ThreadsStructureId; hookId: ThreadsHookId; reason: string; }
 
 type MeteredThreadsCall = (prompt: string, kind: ThreadsCallKind, options?: {
-  once?: boolean; system?: string; fields?: Array<[string, string]>;
+  once?: boolean; system?: TextModelSystem; fields?: Array<[string, string]>; brand?: ThreadsBrand;
 }) => Promise<string>;
 
 function createMeteredThreadsCall(usageCalls: ThreadsUsageCall[]): MeteredThreadsCall {
   return async (prompt, kind, options = {}) => {
-      const separated = options.fields ? separateThreadsPrompt(prompt, options.fields) : null;
-      const system = options.system || separated?.system;
+      const separated = options.fields
+        ? (options.brand ? separateThreadsPrompt(prompt, options.fields, options.brand) : separateThreadsPrompt(prompt, options.fields))
+        : null;
+      let system: TextModelSystem | undefined;
+      if (options.system) {
+        system = options.brand && typeof options.system === "string"
+          ? buildThreadsBrandSystem(options.brand, options.system)
+          : options.system;
+      } else {
+        system = separated?.system || (options.brand ? buildThreadsBrandSystem(options.brand, "") : undefined);
+      }
       const user = separated?.user || prompt;
       try {
         const result = options.once
@@ -85,7 +94,7 @@ async function selectTopic(brand: ThreadsBrand, now: Date, history: RecentThread
       brand,
       candidates,
       now.toISOString(),
-      async (_batch, prompt) => parseObject(await call(prompt.user, "selection", { system: prompt.system })),
+      async (_batch, prompt) => parseObject(await call(prompt.user, "selection", { system: prompt.system, brand })),
     );
     return {
       topic: chosen?.topic || null,
@@ -135,7 +144,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const basePrompt = buildThreadsWritingPrompt({ brand, sceneSummary, structureType, hookId });
   const fields: Array<[string, string]> = [["題目場面摘要", sceneSummary]];
   const writeCall = (prompt: string, kind: ThreadsCallKind, extra: Array<[string, string]> = []) =>
-    call(prompt, kind, { fields: [...fields, ...extra] });
+    call(prompt, kind, { fields: [...fields, ...extra], brand });
   const extract = (text: string) => extractPost(text, basePrompt, (prompt) => writeCall(prompt, "json_repair", [["原回覆", text.slice(0, 4000)]]));
   const rawFirst = await extract(await writeCall(basePrompt, "writing"));
   const prepared = await prepareThreadsFirstDraft(rawFirst,
@@ -281,7 +290,7 @@ export async function previewThreadsDraft(input: { brand: ThreadsBrand; sceneSum
   const call = createMeteredThreadsCall(usageCalls);
   const topics = [{ id: "preview", summary: sceneSummary }];
   const prompt = buildBatchSelectionPrompt(input.brand, [{ number: 1, summary: sceneSummary }]);
-  const decision = parseBatchSelection(parseObject(await call(prompt.user, "selection", { system: prompt.system })), topics, new Date().toISOString());
+  const decision = parseBatchSelection(parseObject(await call(prompt.user, "selection", { system: prompt.system, brand: input.brand })), topics, new Date().toISOString());
   if (!decision.chosen) throw new Error(`題目未通過選題三問或型別／鉤子無效：${JSON.stringify(decision.attempts)}`);
   const written = await writePost(input.brand, sceneSummary, decision.chosen.structureType, decision.chosen.hookId, call);
   return { ...written, qa: { ...written.qa, model_usage: summarizeThreadsUsage(usageCalls) }, structureType: decision.chosen.structureType, hookId: decision.chosen.hookId };
@@ -596,7 +605,7 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   const modelCalls: TextModelCallUsage[] = [];
   const callText = async (prompt: string): Promise<string> => {
     try {
-      const result = await callConfiguredTextModelWithUsage(prompt);
+      const result = await callConfiguredTextModelWithUsage(prompt, undefined, buildThreadsBrandSystem(claim.brand, ""));
       modelCalls.push(...result.calls);
       return result.text;
     } catch (error) {
@@ -606,7 +615,7 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   };
   const callReview = async (prompt: string): Promise<string> => {
     try {
-      const result = await callConfiguredTextModelOnceWithUsage(prompt);
+      const result = await callConfiguredTextModelOnceWithUsage(prompt, undefined, buildThreadsBrandSystem(claim.brand, ""));
       modelCalls.push(...result.calls);
       return result.text;
     } catch (error) {

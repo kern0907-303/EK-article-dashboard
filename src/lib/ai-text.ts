@@ -5,6 +5,13 @@ import { getAIConfig, resolveProvider } from "@/lib/ai-provider";
 
 type ProviderName = "openai" | "anthropic" | "gemini";
 
+export type TextModelSystemBlock = {
+  type: "text";
+  text: string;
+  cache_control?: { type: "ephemeral"; ttl?: "1h" };
+};
+export type TextModelSystem = string | TextModelSystemBlock[];
+
 export interface TextModelCallUsage {
   provider: ProviderName;
   model: string;
@@ -74,7 +81,11 @@ function safeProviderError(error: unknown): string {
     .slice(0, 240);
 }
 
-async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void, maxTokens = 1200, system?: string): Promise<string> {
+function systemText(system: TextModelSystem): string {
+  return typeof system === "string" ? system : system.map((block) => block.text).join("\n");
+}
+
+async function requestText(provider: ProviderName, prompt: string, onUsage?: (usage: TextModelCallUsage) => void, maxTokens = 1200, system?: TextModelSystem): Promise<string> {
   const config = getAIConfig();
   const model = modelFor(provider, config);
   const outputLimit = Math.max(1, Math.floor(maxTokens));
@@ -84,7 +95,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await fetch("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.apiKey },
-      body: JSON.stringify({ model, messages: [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: outputLimit }),
+      body: JSON.stringify({ model, messages: [...(system ? [{ role: "system", content: systemText(system) }] : []), { role: "user", content: prompt }], response_format: { type: "json_object" }, max_completion_tokens: outputLimit }),
       signal: AbortSignal.timeout(75_000),
     });
   } else if (provider === "anthropic") {
@@ -101,7 +112,7 @@ async function requestText(provider: ProviderName, prompt: string, onUsage?: (us
     response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}), contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: outputLimit } }),
+      body: JSON.stringify({ ...(system ? { systemInstruction: { parts: [{ text: systemText(system) }] } } : {}), contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: outputLimit } }),
       signal: AbortSignal.timeout(75_000),
     });
   }
@@ -144,7 +155,7 @@ export async function callConfiguredTextModelOnce(prompt: string, providerOverri
 }
 
 /** Calls the selected provider with usage metadata for auditable content-revision costs. */
-export async function callConfiguredTextModelWithUsage(prompt: string, providerOverride?: string, system?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
+export async function callConfiguredTextModelWithUsage(prompt: string, providerOverride?: string, system?: TextModelSystem): Promise<{ text: string; calls: TextModelCallUsage[] }> {
   const config = getAIConfig();
   const wanted = resolveProvider(config, providerOverride);
   const preferred = (["openai", "anthropic", "gemini"] as string[]).includes(wanted) ? wanted as ProviderName : "anthropic";
@@ -170,7 +181,7 @@ export async function callConfiguredTextModelWithUsage(prompt: string, providerO
 }
 
 /** Calls only the selected review provider once and retains its token usage. */
-export async function callConfiguredTextModelOnceWithUsage(prompt: string, providerOverride?: string, system?: string): Promise<{ text: string; calls: TextModelCallUsage[] }> {
+export async function callConfiguredTextModelOnceWithUsage(prompt: string, providerOverride?: string, system?: TextModelSystem): Promise<{ text: string; calls: TextModelCallUsage[] }> {
   const config = getAIConfig();
   const provider = resolveProvider(config, providerOverride);
   if (!(provider === "openai" || provider === "anthropic" || provider === "gemini")) {

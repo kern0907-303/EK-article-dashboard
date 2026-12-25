@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { buildThreadsWritingPrompt, THREADS_SELECTION_QUESTIONS, threadsLengthRewriteReason } from "../src/data/skills/threads-method";
+import { buildThreadsRewritePrompt, buildThreadsWritingPrompt, THREADS_SELECTION_QUESTIONS, threadsLengthRewriteReason } from "../src/data/skills/threads-method";
 import { buildContentReviewPrompt } from "../src/data/skills/threads-content-review";
 import {
-  buildBatchSelectionPrompt, parseBatchSelection, recentlyRejectedTopicIds, normalizeThreadsFormatting,
+  buildBatchSelectionPrompt, buildThreadsBrandSystem, buildThreadsCachePrefix, buildThreadsCachedSystem, parseBatchSelection, recentlyRejectedTopicIds, normalizeThreadsFormatting,
   prepareThreadsFirstDraft, summarizeThreadsUsage, countRejectionReasons, weeklyRejectionCounts, separateThreadsPrompt,
   selectTopicAcrossBatches,
   type ThreadsUsageCall,
@@ -84,6 +84,7 @@ async function main() {
   assert.equal(usage.review_count, 1);
   assert.equal(usage.input_tokens, 300);
   assert.equal(usage.estimated_cost_usd, 0.0018);
+  assert.equal(usage.cache_hit_rate, 0.1667);
   assert.equal(summarizeThreadsUsage([{ ...call, estimatedCostUsd: null }]).estimated_cost_usd, null);
   const current = countRejectionReasons(["長度", "破折號", "長度"]);
   assert.deepEqual(weeklyRejectionCounts([{ qa_json: { first_draft_rejection_counts: { "長度": 2 } } }], current), { "長度": 3, "破折號": 1 });
@@ -101,6 +102,25 @@ async function main() {
   assert.equal(restored, writing.slice(originalIndex) + "\n\n" + writing.slice(0, originalIndex).trimEnd());
   const other = separateThreadsPrompt(buildThreadsWritingPrompt({ brand: "abl", sceneSummary: "另一個題目", structureType: "J1", hookId: "challenge" }), [["題目場面摘要", "另一個題目"]]);
   assert.equal(separated.system, other.system, "題目變動時 system 保持相同");
+
+  const rewritePrompt = buildThreadsRewritePrompt({ basePrompt: writing, draft: "另一篇正文", reason: "固定檢查" });
+  const reviewPrompt = buildContentReviewPrompt({ platform: "threads", brand: "abl", source: "固定題目場面", post: "另一篇正文", contrastCount: 0, hardIssues: [] });
+  const cachedWriting = separateThreadsPrompt(writing, [["題目場面摘要", "固定題目場面"]], "abl");
+  const cachedRewrite = separateThreadsPrompt(rewritePrompt, [["題目場面摘要", "固定題目場面"], ["上一版正文", "另一篇正文"]], "abl");
+  const cachedReview = separateThreadsPrompt(reviewPrompt, [["題目／摘要（事實查核依據）", "固定題目場面"], ["正文", "另一篇正文"]], "abl");
+  for (const request of [cachedWriting, cachedRewrite, cachedReview]) {
+    assert.ok(Array.isArray(request.system), "達到最小長度時使用區塊式 system");
+    const firstBlock = (request.system as unknown as Array<{ cache_control?: unknown; text?: string }>)[0];
+    assert.deepEqual(firstBlock.cache_control, { type: "ephemeral" });
+    assert.equal(firstBlock.text, buildThreadsCachePrefix("abl"));
+  }
+  const writingPrefix = (cachedWriting.system as unknown as Array<{ text: string }>)[0].text;
+  assert.equal(writingPrefix, (cachedRewrite.system as unknown as Array<{ text: string }>)[0].text);
+  assert.equal(writingPrefix, (cachedReview.system as unknown as Array<{ text: string }>)[0].text);
+  const shortSystem = buildThreadsCachedSystem("太短", "每次不同的內容");
+  assert.equal(typeof shortSystem, "string", "共用前綴不足最小長度時不設快取");
+  assert.doesNotMatch(JSON.stringify(shortSystem), /cache_control/u);
+  assert.ok(Array.isArray(buildThreadsBrandSystem("abl", "動態指示")));
   console.log("Threads 省用量測試通過");
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

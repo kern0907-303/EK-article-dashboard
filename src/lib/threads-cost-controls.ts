@@ -1,8 +1,36 @@
-import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, buildThreadsSelectionPrompt, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "../data/skills/threads-method";
-import type { TextModelCallUsage } from "./ai-text";
+import { buildWritingRulesPrompt } from "../data/skills/writing-rules";
+import { THREADS_HOOK_IDS, THREADS_STANCE_RULE, THREADS_STRUCTURE_IDS, buildThreadsSelectionPrompt, threadsBrandContext, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "../data/skills/threads-method";
+import type { TextModelCallUsage, TextModelSystem } from "./ai-text";
 
 export type ThreadsCallKind = "selection" | "writing" | "rewrite" | "review" | "json_repair";
 export type ThreadsUsageCall = TextModelCallUsage & { kind: ThreadsCallKind };
+
+/** Anthropic Claude Sonnet 4.6 的官方最小快取前綴是 1,024 tokens。 */
+export const THREADS_CACHE_MINIMUM_TOKENS = 1_024;
+// 不引入 tokenizer；以 4 字元／token 的保守上限估算，低於此長度一律不設斷點。
+const THREADS_CACHE_MINIMUM_CHARS = THREADS_CACHE_MINIMUM_TOKENS * 4;
+
+export function buildThreadsCachePrefix(brand: ThreadsBrand): string {
+  return [
+    "Threads 同品牌共用提示前綴（同一品牌同一晚固定，不放題目、草稿或單次指示）：",
+    `品牌與受眾：${threadsBrandContext(brand)}`,
+    "寫作規則（依接話五步分組，每條都要套用）：",
+    ...buildWritingRulesPrompt("threads"),
+    THREADS_STANCE_RULE,
+  ].join("\n");
+}
+
+export function buildThreadsCachedSystem(shared: string, dynamic: string): TextModelSystem {
+  if (Array.from(shared).length < THREADS_CACHE_MINIMUM_CHARS) return `${shared}\n${dynamic}`.trim();
+  return [
+    { type: "text", text: shared, cache_control: { type: "ephemeral" } },
+    ...(dynamic.trim() ? [{ type: "text" as const, text: dynamic.trim() }] : []),
+  ];
+}
+
+export function buildThreadsBrandSystem(brand: ThreadsBrand, dynamic: string): TextModelSystem {
+  return buildThreadsCachedSystem(buildThreadsCachePrefix(brand), dynamic);
+}
 
 export function summarizeThreadsUsage(calls: ThreadsUsageCall[]) {
   const count = (kind: ThreadsCallKind) => calls.filter((call) => call.kind === kind).length;
@@ -12,11 +40,15 @@ export function summarizeThreadsUsage(calls: ThreadsUsageCall[]) {
     if (values.some((value) => typeof value !== "number")) return null;
     return Number((values as number[]).reduce((total, value) => total + value, 0).toFixed(8));
   };
+  const cacheRead = calls.reduce((total, call) => total + (typeof call.cacheReadInputTokens === "number" ? call.cacheReadInputTokens : 0), 0);
+  const cacheWrite = calls.reduce((total, call) => total + (typeof call.cacheCreationInputTokens === "number" ? call.cacheCreationInputTokens : 0), 0);
+  const cacheTotal = cacheRead + cacheWrite;
   return {
     selection_count: count("selection"), writing_count: count("writing"),
     rewrite_count: count("rewrite"), review_count: count("review"), json_repair_count: count("json_repair"),
     call_count: calls.length, input_tokens: sum("inputTokens"), output_tokens: sum("outputTokens"),
     cache_creation_input_tokens: sum("cacheCreationInputTokens"), cache_read_input_tokens: sum("cacheReadInputTokens"),
+    cache_hit_rate: cacheTotal ? Number((cacheRead / cacheTotal).toFixed(4)) : 0,
     estimated_cost_usd: sum("estimatedCostUsd"),
     estimated_cost_complete: calls.every((call) => call.estimatedCostUsd !== null),
     known_estimated_cost_usd: Number(calls.reduce((total, call) => total + (call.estimatedCostUsd || 0), 0).toFixed(8)), calls,
@@ -148,7 +180,9 @@ export function weeklyRejectionCounts(runs: Array<{ qa_json?: Record<string, unk
 }
 
 // Move dynamic source material into the user message while retaining the original rules.
-export function separateThreadsPrompt(prompt: string, fields: Array<[string, string]>) {
+export function separateThreadsPrompt(prompt: string, fields: Array<[string, string]>): { system: string; user: string };
+export function separateThreadsPrompt(prompt: string, fields: Array<[string, string]>, brand: ThreadsBrand): { system: TextModelSystem; user: string };
+export function separateThreadsPrompt(prompt: string, fields: Array<[string, string]>, brand?: ThreadsBrand): { system: TextModelSystem; user: string } {
   let system = prompt;
   const data: Record<string, string> = {};
   for (const [name, value] of fields) {
@@ -163,7 +197,20 @@ export function separateThreadsPrompt(prompt: string, fields: Array<[string, str
     const index = system.indexOf(marker);
     system = system.slice(index) + "\n\n" + system.slice(0, index).trimEnd();
   }
-  return { system, user: JSON.stringify(data) };
+  if (!brand) return { system, user: JSON.stringify(data) };
+
+  const shared = buildThreadsCachePrefix(brand);
+  const sharedRules = [
+    "寫作規則（依接話五步分組，每條都要套用）：",
+    ...buildWritingRulesPrompt("threads"),
+  ].join("\n");
+  const dynamic = system
+    .replace(`品牌與受眾：${threadsBrandContext(brand)}\n`, "")
+    .replace(`品牌：${threadsBrandContext(brand)}\n`, "")
+    .replace(`${sharedRules}\n`, "")
+    .replace(`${THREADS_STANCE_RULE}\n`, "")
+    .trim();
+  return { system: buildThreadsCachedSystem(shared, dynamic), user: JSON.stringify(data) };
 }
 
 export async function prepareThreadsFirstDraft<T extends { post: string }>(
