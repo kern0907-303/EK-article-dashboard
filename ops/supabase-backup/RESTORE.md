@@ -24,11 +24,15 @@ mkdir -m 700 /tmp/ek-supabase-restore
 tar -xzf /Volumes/4T/backups/supabase/YYYY-MM-DD/supabase-public-YYYY-MM-DD.tar.gz -C /tmp/ek-supabase-restore
 ```
 
-4. 先建立 extensions、RLS policy 與 migration 定義，再以 `pg_restore` 匯入 `public.dump`。不要把 `cron.job_run_details`、`net._http_response` 等系統表直接灌回新專案；排程由 `cleanup-system-records.sql` 另經人工審閱後建立。
+4. 先建立 extensions、RLS policy 與 migration 定義，再以 `pg_restore` 匯入未壓縮 custom format 的 `public.dump`。這個 dump 已排除 `public.knowledge_notes` 與 `public.knowledge_import_batches` 的資料，只保留表結構；不要把 `cron.job_run_details`、`net._http_response` 等系統表直接灌回新專案；排程由 `cleanup-system-records.sql` 另經人工審閱後建立。
 5. 匯入完成後，對照 `metadata/public-table-counts.json` 的表筆數；任何不一致先停，不要接回網站。
-6. Storage 圖片是獨立同步流程。只有流量檢查通過、且已在新週期明確允許時，才用 `--allow-full-image-bootstrap` 同步 `social-images`；不直接把雲端舊圖重抓。
+6. Storage 圖片是獨立同步流程。第一次執行只建立 `skipped_existing` 清單、不下載既有圖片；之後只下載新增的圖片，且每次都先通過流量上限檢查。
 
-## 3. 各系統要改的設定
+## 3. 被排除的 MDbook 資料
+
+`knowledge_notes` 與 `knowledge_import_batches` 的資料刻意不在每日 dump 內，因為原始資料已保存在 `/Volumes/4T/MDbook`。還原完成後，先確認兩張表的 migration／結構已存在，再依 MDbook 現有的清洗、重複比對與匯入流程重新匯入；不要用未經核對的 SQL 直接灌入。匯入完成後記錄筆數，並與 MDbook 的匯入報告交叉核對。
+
+## 4. 各系統要改的設定
 
 - 官網：`NEXT_PUBLIC_SUPABASE_URL`、伺服器端 `SUPABASE_SERVICE_ROLE_KEY`，並確認 redirect URL、Auth site URL。
 - 儀表板：同樣的 Supabase URL／server key，以及排程、Storage bucket 名稱；不要把 service role key 放前端。
@@ -38,7 +42,7 @@ tar -xzf /Volumes/4T/backups/supabase/YYYY-MM-DD/supabase-public-YYYY-MM-DD.tar.
 
 以上設定值只在各服務的祕密管理器或本機設定檔保存。vault 只備份名稱，不含 secret 值；每一個 secret 必須由負責人重新建立。
 
-## 4. 本機演練
+## 5. 本機演練
 
 `restore-local.mjs` 只接受本機 Postgres/Docker 連線，並會將還原後各 public table 筆數與備份時的 `public-table-counts.json` 比對。演練紀錄寫入備份目錄的 `restore-local-result.json`，不連任何 Supabase URL。
 

@@ -82,7 +82,9 @@ export function pgDumpArgs(connectionString, outputFile) {
     "--dbname", connectionString,
     "--schema=public",
     "--format=custom",
-    "--compress=9",
+    "--compress=0",
+    "--exclude-table-data=public.knowledge_notes",
+    "--exclude-table-data=public.knowledge_import_batches",
     "--no-owner",
     "--no-acl",
     "--file", outputFile,
@@ -122,14 +124,13 @@ export function formatBytes(bytes) {
 
 export function monthlyTrafficEstimate({
   databaseRawBytes = 30_000_000,
-  compressionRatio = 0.4,
   databaseRuns = 30,
   imageBytesThisCycle = 0,
   usageResponseBytes = 50_000,
   usageCallsPerDay = 2,
   daysPerMonth = 30,
 } = {}) {
-  const databasePerRun = Math.ceil(databaseRawBytes * compressionRatio);
+  const databasePerRun = Math.ceil(databaseRawBytes);
   const a = databasePerRun * databaseRuns;
   const b = imageBytesThisCycle;
   const c = usageResponseBytes * usageCallsPerDay * daysPerMonth;
@@ -172,7 +173,7 @@ export function diffStorageObjects(remoteRows, localManifest = {}) {
   return remoteRows.map(normalizeStorageObject).filter((row) => {
     const key = storageObjectKey(row);
     const previous = local?.[key];
-    return !previous || (row.etag && previous.etag && row.etag !== previous.etag) || (!row.etag && previous.size !== row.size);
+    return !previous;
   });
 }
 

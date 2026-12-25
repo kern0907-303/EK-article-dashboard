@@ -33,13 +33,12 @@ const DEFAULT_DB_TOOL = "/opt/homebrew/bin/pg_dump";
 const DEFAULT_PSQL_TOOL = "/opt/homebrew/bin/psql";
 
 function parseArgs(argv) {
-  const args = { images: false, allowFullImageBootstrap: false, noTelegram: false };
+  const args = { images: false, noTelegram: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--env-file") args.envFile = argv[++index];
     else if (arg === "--backup-root") args.backupRoot = argv[++index];
     else if (arg === "--images") args.images = true;
-    else if (arg === "--allow-full-image-bootstrap") args.allowFullImageBootstrap = true;
     else if (arg === "--no-telegram") args.noTelegram = true;
     else if (arg === "--help") args.help = true;
     else throw new Error(`不認得的參數：${arg}`);
@@ -48,7 +47,7 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`每日 Supabase 備份\n\n用法：node backup.mjs [--env-file 路徑] [--backup-root 路徑] [--images] [--allow-full-image-bootstrap] [--no-telegram]\n\n圖片第一次完整同步必須明確帶 --allow-full-image-bootstrap，且會先做流量上限檢查。`);
+  console.log(`每日 Supabase 備份\n\n用法：node backup.mjs [--env-file 路徑] [--backup-root 路徑] [--images] [--no-telegram]\n\n第一次圖片執行只建立 skipped_existing 清單，不下載既有圖片；之後只下載新檔。`);
 }
 
 async function runCommand(command, args, { cwd, stdoutFile } = {}) {
@@ -154,22 +153,32 @@ async function listStorageObjects(env, fetchImpl = fetch) {
   return Array.isArray(rows) ? rows.map(normalizeStorageObject) : [];
 }
 
-async function syncImages({ env, backupRoot, allowFullImageBootstrap, databaseBytesThisCycle = 0, fetchImpl = fetch, now = new Date() }) {
+async function syncImages({ env, backupRoot, databaseBytesThisCycle = 0, fetchImpl = fetch }) {
   const storageDir = path.join(backupRoot, "storage", IMAGE_BUCKET);
   const manifestPath = path.join(backupRoot, "storage", ".manifest.json");
   await fs.mkdir(storageDir, { recursive: true });
   const remoteObjects = await listStorageObjects(env, fetchImpl);
-  let localManifest = { objects: {} };
+  let localManifest = null;
   try { localManifest = JSON.parse(await fs.readFile(manifestPath, "utf8")); } catch (error) { if (error?.code !== "ENOENT") throw error; }
+  if (!localManifest) {
+    const objects = Object.fromEntries(remoteObjects.map((object) => [storageObjectKey(object), {
+      ...object,
+      status: "skipped_existing",
+      skipped_existing_at: new Date().toISOString(),
+    }]));
+    await writeJson(manifestPath, { bucket: IMAGE_BUCKET, updated_at: new Date().toISOString(), objects });
+    return {
+      status: "initialized",
+      skipped_existing: remoteObjects.length,
+      pendingCount: 0,
+      pendingBytes: 0,
+      reason: "第一次只建立 Storage 清單並標記 skipped_existing，沒有下載既有圖片",
+    };
+  }
   const pending = diffStorageObjects(remoteObjects, localManifest);
   const pendingBytes = pending.reduce((sum, item) => sum + item.size, 0);
-  if (!Object.keys(localManifest.objects || {}).length && pending.length > 0 && !allowFullImageBootstrap) {
-    const inventoryPath = path.join(backupRoot, "storage", `remote-inventory-${taipeiDateString(now)}.json`);
-    await writeJson(inventoryPath, { bucket: IMAGE_BUCKET, generated_at: new Date().toISOString(), objects: remoteObjects, pending_bytes: pendingBytes, deferred: true });
-    return { status: "deferred", reason: "第一次完整圖片同步等下一個計費週期第一天；本次沒有下載", pendingCount: pending.length, pendingBytes };
-  }
   if (pending.length) {
-    const traffic = monthlyTrafficEstimate({ databaseRawBytes: databaseBytesThisCycle, compressionRatio: 1, imageBytesThisCycle: pendingBytes });
+    const traffic = monthlyTrafficEstimate({ databaseRawBytes: databaseBytesThisCycle, imageBytesThisCycle: pendingBytes });
     if (!traffic.withinCap) throw new Error(`資料庫與圖片增量合計推估 ${formatBytes(traffic.total)} 超過本月 0.5 GB 備份流量上限，已停止下載`);
   }
   const apiKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
@@ -200,13 +209,26 @@ async function moveOldBackups(backupRoot, today) {
   return old;
 }
 
-async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT, images = false, allowFullImageBootstrap = false, noTelegram = false, now = new Date() } = {}) {
+export async function hasSuccessfulBackup(backupRoot, date) {
+  try {
+    const manifest = JSON.parse(await fs.readFile(path.join(backupRoot, date, "manifest.json"), "utf8"));
+    return manifest.status === "success";
+  } catch (error) {
+    if (error?.code === "ENOENT" || error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
+async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT, images = false, noTelegram = false, now = new Date() } = {}) {
+  const date = taipeiDateString(now);
+  if (await hasSuccessfulBackup(backupRoot, date)) {
+    return { date, skipped: true, reason: "當天已有成功的備份，避免 RunAtLoad 重複傳輸" };
+  }
   await fs.mkdir(backupRoot, { recursive: true });
   const fileEnv = await loadEnvFile(envFile);
   const env = mergeRuntimeEnv(fileEnv);
   const connection = resolveConnectionString(env);
   if (!connection) throw new Error("找不到資料庫連線字串；請在 4T 設定檔加入 SUPABASE_DB_URL（不放進 Git）");
-  const date = taipeiDateString(now);
   const backupDir = path.join(backupRoot, date);
   const metadataDir = path.join(backupDir, "metadata");
   await fs.mkdir(metadataDir, { recursive: true });
@@ -214,6 +236,7 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
   const psqlTool = env.PSQL_BIN || DEFAULT_PSQL_TOOL;
   const pgDumpTool = env.PG_DUMP_BIN || DEFAULT_DB_TOOL;
   await runCommand(pgDumpTool, pgDumpArgs(connection.value, dumpPath));
+  const databaseTransferBytes = await fileSize(dumpPath);
   const counts = await collectPublicTableCounts(connection.value, psqlTool);
   await writeJson(path.join(metadataDir, "public-table-counts.json"), counts);
   const metadataNotes = await exportMetadata(connection.value, metadataDir, psqlTool);
@@ -221,24 +244,32 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
   await createArchive(backupDir, archivePath);
   const archiveBytes = await fileSize(archivePath);
   const archiveMd5 = await md5FilePath(archivePath);
-  const trafficEstimate = monthlyTrafficEstimate({ databaseRawBytes: archiveBytes, compressionRatio: 1, imageBytesThisCycle: 0 });
+  const trafficEstimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: 0 });
   if (!trafficEstimate.withinCap) {
-    throw new Error(`資料庫備份實際壓縮檔 ${formatBytes(archiveBytes)} 推估每月流量超過 0.5 GB，已停止後續同步`);
+    throw new Error(`資料庫備份未壓縮傳輸量 ${formatBytes(databaseTransferBytes)} 推估每月流量超過 0.5 GB，已停止後續同步`);
   }
   const result = {
+    status: "success",
     date,
     created_at: new Date().toISOString(),
     archive: path.basename(archivePath),
     archive_bytes: archiveBytes,
     archive_md5: archiveMd5,
+    database_transfer_bytes: databaseTransferBytes,
+    actual_transfer_bytes: databaseTransferBytes,
+    estimated_monthly_transfer_bytes: trafficEstimate.total,
     public_table_counts: counts,
     metadata_notes: metadataNotes,
     image_sync: null,
     traffic_estimate: trafficEstimate,
   };
   if (images) {
-    result.image_sync = await syncImages({ env, backupRoot, allowFullImageBootstrap, databaseBytesThisCycle: archiveBytes, now });
-    if (result.image_sync.status === "synced") result.traffic_estimate = monthlyTrafficEstimate({ databaseRawBytes: archiveBytes, compressionRatio: 1, imageBytesThisCycle: result.image_sync.pendingBytes });
+    result.image_sync = await syncImages({ env, backupRoot, databaseBytesThisCycle: databaseTransferBytes });
+    if (result.image_sync.status === "synced") {
+      result.actual_transfer_bytes = databaseTransferBytes + result.image_sync.pendingBytes;
+      result.traffic_estimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: result.image_sync.pendingBytes });
+      result.estimated_monthly_transfer_bytes = result.traffic_estimate.total;
+    }
   }
   await writeJson(path.join(backupDir, "manifest.json"), result);
   const moved = await moveOldBackups(backupRoot, date);
@@ -246,7 +277,7 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
   await writeJson(path.join(backupDir, "manifest.json"), result);
   if (!noTelegram) {
     try {
-      result.telegram = await sendTelegram(env, `Supabase 備份成功\n日期：${date}\n壓縮檔：${formatBytes(archiveBytes)}\nMD5：${archiveMd5}${result.image_sync?.status === "deferred" ? `\n圖片：${result.image_sync.reason}` : ""}`);
+      result.telegram = await sendTelegram(env, `Supabase 備份成功\n日期：${date}\n本次實際傳輸量：${formatBytes(result.actual_transfer_bytes)}\n推估每月傳輸量：${formatBytes(result.estimated_monthly_transfer_bytes)}\n儲存壓縮檔：${formatBytes(archiveBytes)}\nMD5：${archiveMd5}${result.image_sync?.reason ? `\n圖片：${result.image_sync.reason}` : ""}`);
     } catch (error) {
       result.telegram = { sent: false, reason: redactText(error.message) };
       await writeJson(path.join(backupDir, "manifest.json"), result);
@@ -260,7 +291,7 @@ async function main() {
   if (args.help) return printHelp();
   try {
     const result = await runBackup(args);
-    console.log(JSON.stringify({ date: result.date, archive: result.archive, archive_bytes: result.archive_bytes, archive_md5: result.archive_md5, image_sync: result.image_sync, retention_moved: result.retention_moved, telegram_sent: result.telegram?.sent ?? false }, null, 2));
+    console.log(JSON.stringify({ date: result.date, skipped: result.skipped ?? false, archive: result.archive, archive_bytes: result.archive_bytes, database_transfer_bytes: result.database_transfer_bytes, actual_transfer_bytes: result.actual_transfer_bytes, estimated_monthly_transfer_bytes: result.estimated_monthly_transfer_bytes, archive_md5: result.archive_md5, image_sync: result.image_sync, retention_moved: result.retention_moved, telegram_sent: result.telegram?.sent ?? false }, null, 2));
   } catch (error) {
     const message = redactText(error.message);
     console.error(`Supabase 備份失敗：${message}`);

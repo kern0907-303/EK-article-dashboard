@@ -3,7 +3,6 @@ import { MONTHLY_TRAFFIC_CAP_BYTES, formatBytes, monthlyTrafficEstimate } from "
 
 const estimate = monthlyTrafficEstimate({
   databaseRawBytes: 30_000_000,
-  compressionRatio: 0.4,
   databaseRuns: 30,
   imageBytesThisCycle: 0,
   usageResponseBytes: 50_000,
@@ -13,8 +12,7 @@ const estimate = monthlyTrafficEstimate({
 
 console.log(JSON.stringify({
   assumptions: {
-    database_raw: "30 MB public 業務資料上限估計",
-    compression_ratio: 0.4,
+    database_raw: "30 MB public 業務資料上限估計；pg_dump 未壓縮傳輸",
     images: "本計費週期延後，0 bytes",
     usage: "每天 egress + logs_ingested 各 1 次，每次保守 50 KB",
   },
