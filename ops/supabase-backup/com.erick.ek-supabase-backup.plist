@@ -16,7 +16,7 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Background</string>
-  <key>StandardOutPath</key><string>/Volumes/4T/backups/supabase/logs/backup.stdout.log</string>
-  <key>StandardErrorPath</key><string>/Volumes/4T/backups/supabase/logs/backup.stderr.log</string>
+  <key>StandardOutPath</key><string>/Users/erickair/Library/Logs/ek-supabase-backup.stdout.log</string>
+  <key>StandardErrorPath</key><string>/Users/erickair/Library/Logs/ek-supabase-backup.stderr.log</string>
 </dict>
 </plist>
