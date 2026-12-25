@@ -5,6 +5,7 @@ import { buildContentReviewPrompt } from "../src/data/skills/threads-content-rev
 import {
   buildBatchSelectionPrompt, parseBatchSelection, recentlyRejectedTopicIds, normalizeThreadsFormatting,
   prepareThreadsFirstDraft, summarizeThreadsUsage, countRejectionReasons, weeklyRejectionCounts, separateThreadsPrompt,
+  selectTopicAcrossBatches,
   type ThreadsUsageCall,
 } from "../src/lib/threads-cost-controls";
 
@@ -21,10 +22,40 @@ async function main() {
   const none = parseBatchSelection({ selectedNumber: null, structureType: null, hookId: null, evaluations: evaluations.map((e) => ({ ...e, answers: [false, true, true] })) }, topics, now);
   assert.equal(none.chosen, null);
   assert.equal(none.attempts.length, 12);
-  const invalid = parseBatchSelection({ selectedNumber: 5, structureType: "BAD", hookId: "challenge", evaluations: evaluations.slice(0, 5) }, topics, now);
-  assert.equal(invalid.chosen, null);
-  assert.equal(invalid.attempts.at(-1)?.rejected_at, undefined);
+  assert.throws(
+    () => parseBatchSelection({ selectedNumber: 5, structureType: "BAD", hookId: "challenge", evaluations: evaluations.slice(0, 5) }, topics, now),
+    /structureType 或 hookId 不合法/,
+  );
+  const selectedNumberMismatch = parseBatchSelection({ selectedNumber: 99, structureType: "J1", hookId: "challenge", evaluations: evaluations.slice(0, 5) }, topics, now);
+  assert.equal(selectedNumberMismatch.chosen?.topic.id, "id-5");
+  assert.match(String(selectedNumberMismatch.attempts.at(-1)?.reason), /selectedNumber_mismatch/);
   assert.throws(() => parseBatchSelection({ selectedNumber: null, evaluations: [] }, topics, now));
+
+  const twentyFourTopics = Array.from({ length: 24 }, (_, i) => ({ id: `batch-${i + 1}`, summary: `批次場面${i + 1}` }));
+  const selectionCalls: number[] = [];
+  const secondBatch = await selectTopicAcrossBatches("abl", twentyFourTopics, now, async (batch) => {
+    selectionCalls.push(batch.length);
+    if (selectionCalls.length === 1) {
+      return { selectedNumber: null, structureType: null, hookId: null, evaluations: batch.map((_, index) => ({ number: index + 1, answers: [false, false, false], reason: "第一批不合格" })) };
+    }
+    return { selectedNumber: 1, structureType: "J1", hookId: "challenge", evaluations: batch.map((_, index) => ({ number: index + 1, answers: [index === 0, true, true], reason: "第二批通過" })) };
+  });
+  assert.deepEqual(selectionCalls, [12, 12]);
+  assert.equal(secondBatch.chosen?.topic.id, "batch-13");
+  const noSecondBatchCalls: number[] = [];
+  const noSecondBatch = await selectTopicAcrossBatches("abl", twentyFourTopics.slice(0, 12), now, async (batch) => {
+    noSecondBatchCalls.push(batch.length);
+    return { selectedNumber: null, structureType: null, hookId: null, evaluations: batch.map((_, index) => ({ number: index + 1, answers: [false, false, false], reason: "全部不合格" })) };
+  });
+  assert.deepEqual(noSecondBatchCalls, [12]);
+  assert.equal(noSecondBatch.chosen, null);
+  const twoBatchFailureCalls: number[] = [];
+  const twoBatchFailure = await selectTopicAcrossBatches("abl", twentyFourTopics, now, async (batch) => {
+    twoBatchFailureCalls.push(batch.length);
+    return { selectedNumber: null, structureType: null, hookId: null, evaluations: batch.map((_, index) => ({ number: index + 1, answers: [false, false, false], reason: "兩批不合格" })) };
+  });
+  assert.deepEqual(twoBatchFailureCalls, [12, 12]);
+  assert.equal(twoBatchFailure.chosen, null);
   const rejected = recentlyRejectedTopicIds([{ selection_attempts: [
     ...selected.attempts, { topicId: "old", accepted: false, rejected_at: "2026-12-18T12:00:00.000Z" },
     { topicId: "future", accepted: false, rejected_at: "2026-12-26T12:00:00.000Z" },

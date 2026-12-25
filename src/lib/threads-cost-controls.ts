@@ -38,7 +38,15 @@ export function buildBatchSelectionPrompt(brand: ThreadsBrand, topics: Array<{ n
 }
 
 export type BatchTopic = { id: string; summary: string };
-export function parseBatchSelection(result: Record<string, unknown>, topics: BatchTopic[], rejectedAt: string) {
+export type ParsedBatchSelection = {
+  chosen: { topic: BatchTopic; structureType: ThreadsStructureId; hookId: ThreadsHookId; answers: boolean[]; reason: string } | null;
+  attempts: Array<Record<string, unknown>>;
+};
+
+export const THREADS_SELECTION_BATCH_SIZE = 12;
+export const THREADS_SELECTION_MAX_BATCHES = 2;
+
+export function parseBatchSelection(result: Record<string, unknown>, topics: BatchTopic[], rejectedAt: string): ParsedBatchSelection {
   const evaluations = Array.isArray(result.evaluations) ? result.evaluations : [];
   const attempts: Array<Record<string, unknown>> = [];
   let chosen: { topic: BatchTopic; structureType: ThreadsStructureId; hookId: ThreadsHookId; answers: boolean[]; reason: string } | null = null;
@@ -53,18 +61,42 @@ export function parseBatchSelection(result: Record<string, unknown>, topics: Bat
     if (passed) {
       const structureType = THREADS_STRUCTURE_IDS.find((id) => id === result.structureType);
       const hookId = THREADS_HOOK_IDS.find((id) => id === result.hookId);
-      if (result.selectedNumber !== index + 1 || !structureType || !hookId) {
-        attempts.push({ topicId: topics[index].id, rank: index + 1, answers, accepted: false, reason: "invalid_selection" });
-        return { chosen, attempts };
-      }
-      chosen = { topic: topics[index], structureType, hookId, answers, reason };
-      attempts.push({ topicId: topics[index].id, rank: index + 1, answers, structureType, hookId, accepted: true, reason });
+      if (!structureType || !hookId) throw new Error("三問通過題目的 structureType 或 hookId 不合法");
+      const selectedNumberMismatch = result.selectedNumber !== index + 1;
+      const acceptedReason = selectedNumberMismatch
+        ? [reason, "selectedNumber_mismatch"].filter(Boolean).join("；")
+        : reason;
+      chosen = { topic: topics[index], structureType, hookId, answers, reason: acceptedReason };
+      attempts.push({ topicId: topics[index].id, rank: index + 1, answers, structureType, hookId, accepted: true, reason: acceptedReason });
       return { chosen, attempts };
     }
     attempts.push({ topicId: topics[index].id, rank: index + 1, answers, accepted: false, reason, rejected_at: rejectedAt });
   }
   if (evaluations.length !== topics.length || result.selectedNumber != null) throw new Error("批次選題回覆未涵蓋全部題目");
   return { chosen, attempts };
+}
+
+/**
+ * 以最多兩批、每批十二題進行選題。候選題已先排除七天內拒絕的題目；
+ * 只有第一批全部不通過且仍有候選題時，才會呼叫第二批。
+ */
+export async function selectTopicAcrossBatches(
+  brand: ThreadsBrand,
+  candidates: BatchTopic[],
+  rejectedAt: string,
+  request: (batch: BatchTopic[], prompt: ReturnType<typeof buildBatchSelectionPrompt>) => Promise<Record<string, unknown>>,
+): Promise<ParsedBatchSelection> {
+  const attempts: Array<Record<string, unknown>> = [];
+  const maxCandidates = THREADS_SELECTION_BATCH_SIZE * THREADS_SELECTION_MAX_BATCHES;
+  const limitedCandidates = candidates.slice(0, maxCandidates);
+  for (let offset = 0; offset < limitedCandidates.length; offset += THREADS_SELECTION_BATCH_SIZE) {
+    const batch = limitedCandidates.slice(offset, offset + THREADS_SELECTION_BATCH_SIZE);
+    const prompt = buildBatchSelectionPrompt(brand, batch.map((topic, index) => ({ number: index + 1, summary: topic.summary })));
+    const parsed = parseBatchSelection(await request(batch, prompt), batch, rejectedAt);
+    attempts.push(...parsed.attempts);
+    if (parsed.chosen) return { chosen: parsed.chosen, attempts };
+  }
+  return { chosen: null, attempts };
 }
 
 export function recentlyRejectedTopicIds(runs: Array<{ selection_attempts?: unknown }>, now: Date): Set<string> {

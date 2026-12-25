@@ -6,7 +6,7 @@ import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalRevie
 import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { robustJSONParse } from "@/lib/ai-provider";
 import { callConfiguredTextModel, callConfiguredTextModelWithUsage, callConfiguredTextModelOnceWithUsage, MeteredTextModelError, type TextModelCallUsage } from "@/lib/ai-text";
-import { buildBatchSelectionPrompt, parseBatchSelection, recentlyRejectedTopicIds, normalizeThreadsFormatting, prepareThreadsFirstDraft, countRejectionReasons, weeklyRejectionCounts, summarizeThreadsUsage, separateThreadsPrompt, type ThreadsCallKind, type ThreadsUsageCall } from "@/lib/threads-cost-controls";
+import { buildBatchSelectionPrompt, parseBatchSelection, selectTopicAcrossBatches, recentlyRejectedTopicIds, normalizeThreadsFormatting, prepareThreadsFirstDraft, countRejectionReasons, weeklyRejectionCounts, summarizeThreadsUsage, separateThreadsPrompt, type ThreadsCallKind, type ThreadsUsageCall } from "@/lib/threads-cost-controls";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
@@ -40,10 +40,10 @@ export function threadsScheduledAt(date: string, brand: ThreadsBrand): string {
 function jsonFlag(value: unknown): boolean { return value === true || value === "true" || value === "yes"; }
 function hashToken(value: string): string { return createHash("sha256").update(value).digest("hex"); }
 
-function parseObject(text: string): Record<string, any> {
+function parseObject(text: string): Record<string, unknown> {
   const value = robustJSONParse(text);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("AI 回覆不是 JSON 物件");
-  return value as Record<string, any>;
+  return value as Record<string, unknown>;
 }
 
 interface TopicRow { id: string; summary: string | null; }
@@ -78,12 +78,15 @@ async function selectTopic(brand: ThreadsBrand, now: Date, history: RecentThread
   const topics = await pipelineDb<TopicRow[]>("topic_ledger", `brand=eq.${brand}&status=eq.available&select=id,summary&order=created_at.desc`);
   const candidates = topics.filter((topic) => !rejected.has(topic.id))
     .map((topic) => ({ id: topic.id, summary: buildThreadsSceneSummary(topic.summary) }))
-    .filter((topic) => Boolean(topic.summary)).slice(0, 12);
+    .filter((topic) => Boolean(topic.summary));
   if (!candidates.length) return { topic: null, selection: null, attempts: [] };
-  const prompt = buildBatchSelectionPrompt(brand, candidates.map((topic, index) => ({ number: index + 1, summary: topic.summary })));
   try {
-    const response = parseObject(await call(prompt.user, "selection", { system: prompt.system }));
-    const { chosen, attempts } = parseBatchSelection(response, candidates, now.toISOString());
+    const { chosen, attempts } = await selectTopicAcrossBatches(
+      brand,
+      candidates,
+      now.toISOString(),
+      async (_batch, prompt) => parseObject(await call(prompt.user, "selection", { system: prompt.system })),
+    );
     return {
       topic: chosen?.topic || null,
       selection: chosen ? { answers: chosen.answers, structureType: chosen.structureType, hookId: chosen.hookId, reason: chosen.reason } : null,
@@ -94,7 +97,7 @@ async function selectTopic(brand: ThreadsBrand, now: Date, history: RecentThread
 
 function countCharacters(text: string): number { return Array.from(text.trim()).length; }
 async function extractPost(text: string, basePrompt: string, modelCall: (prompt: string) => Promise<string> = callConfiguredTextModel): Promise<{ post: string; exampleAnswers: boolean[]; readerAction: string }> {
-  let result: Record<string, any>;
+  let result: Record<string, unknown>;
   try {
     result = parseObject(text);
   } catch {
