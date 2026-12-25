@@ -32,7 +32,7 @@ for (const mode of ["dedupe", "redo"] as const) {
     }));
     const rows: Row[] = Array.from({length: 8}, (_, i) => ({
       id: uuid(i + 100), job_id: pick([null, ...jobs.map(j => j.id)]),
-      article_id: pick([null, "a", "b", "c"]), brand: pick(["nas", "abl", " NAS ", "\u00a0NAS\t"]),
+      article_id: pick([null, "", "a", "b", "c"]), brand: pick(["nas", "abl", " NAS ", "\u00a0NAS\t"]),
       platform: pick(["instagram", "threads", "facebook"]),
       status: mode === "dedupe" ? pick(["pending","pending","sent","sending","failed","cancelled"]) : pick(["cancelled","cancelled","failed"]),
       error: pick([null, "編輯 AI 退稿", "其他原因"]),

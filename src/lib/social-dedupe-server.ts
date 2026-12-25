@@ -20,8 +20,8 @@ export async function cancelDuplicateSocialRows(_env?: unknown): Promise<{ check
   const articleIds = [...new Set(pending.map((row) => row.article_id).filter((id): id is string => Boolean(id)))];
   const select = "select=id,platform,brand,status,job_id,article_id,created_at";
   const [byJob, byArticle, jobs] = await Promise.all([
-    jobIds.length ? pipelineDb<SocialRowLite[]>("social_publish_queue", `job_id=in.(${idList(jobIds)})&status=neq.cancelled&${select}`) : Promise.resolve([]),
-    articleIds.length ? pipelineDb<SocialRowLite[]>("social_publish_queue", `article_id=in.(${idList(articleIds)})&status=neq.cancelled&${select}`) : Promise.resolve([]),
+    jobIds.length ? pipelineDb<SocialRowLite[]>("social_publish_queue", `job_id=in.(${idList(jobIds)})&status=neq.cancelled&order=id.asc&limit=1000&${select}`) : Promise.resolve([]),
+    articleIds.length ? pipelineDb<SocialRowLite[]>("social_publish_queue", `article_id=in.(${idList(articleIds)})&status=neq.cancelled&order=id.asc&limit=1000&${select}`) : Promise.resolve([]),
     jobIds.length ? pipelineDb<Array<{ id: string; queue_id: string | null }>>("auto_pipeline_jobs", `id=in.(${idList(jobIds)})&select=id,queue_id`) : Promise.resolve([]),
   ]);
   const queueIds = jobs.map((job) => job.queue_id).filter((id): id is string => Boolean(id));

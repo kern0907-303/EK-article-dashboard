@@ -100,7 +100,7 @@ export async function runAutoRedo(env: { url: string; key: string }): Promise<Re
 
     const rows = await pipelineDb<any[]>(
       "social_publish_queue",
-      `job_id=eq.${encodeURIComponent(jobId)}&select=platform,status,error`
+      `job_id=eq.${encodeURIComponent(jobId)}&order=id.asc&limit=1000&select=platform,status,error`
     );
     const previous = job.social_results && typeof job.social_results === "object" ? job.social_results : {};
     const platforms = planRedo(rows, previous.auto_redo).filter((platform) => platform !== "instagram" || isInstagramEnabled());
@@ -121,7 +121,7 @@ export async function runAutoRedo(env: { url: string; key: string }): Promise<Re
     // 2026-11-22 就是這樣在 IG 與 Threads 連發兩篇幾乎一樣的貼文。
     const fresh = await pipelineDb<any[]>(
       "social_publish_queue",
-      `job_id=eq.${encodeURIComponent(jobId)}&status=neq.cancelled&select=platform`
+      `job_id=eq.${encodeURIComponent(jobId)}&status=neq.cancelled&order=id.asc&limit=1000&select=platform`
     );
     const taken = new Set(fresh.map((row) => String(row.platform ?? "").toLowerCase()));
     const stillNeeded = platforms.filter((platform) => !taken.has(platform));

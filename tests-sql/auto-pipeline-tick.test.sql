@@ -67,6 +67,17 @@ insert into social_publish_queue values
  ('00000000-0000-0000-0000-000000000007','00000000-0000-0000-0000-000000000001','other','nas','threads','pending',null,now(),now()),
  ('00000000-0000-0000-0000-000000000008','00000000-0000-0000-0000-000000000001','a','nas','threads','pending',null,now(),now()+interval '1 second');
 select assert_tick(1,'duplicate job');
+-- 補讀上限外的 sent 不應改變去重判斷。
+delete from social_publish_queue;
+insert into social_publish_queue
+select ('00000000-0000-0000-0000-' || lpad(to_hex(i),12,'0'))::uuid,
+  '00000000-0000-0000-0000-000000000001', null, 'nas', 'threads',
+  case when i=1 then 'pending' when i=1001 then 'sent' else 'failed' end,
+  null, now(), now()
+from generate_series(1,1001) i;
+select assert_tick(0,'dedupe lookup limit');
+update social_publish_queue set status='sent' where id='00000000-0000-0000-0000-000000000002';
+select assert_tick(1,'dedupe delivered within limit');
 update vault.decrypted_secrets set decrypted_secret='{"pipeline":false,"multiplatform":true,"instagram":true}' where name='auto_pipeline_tick_flags_v1';
 select assert_tick(0,'pipeline disabled');
 delete from vault.decrypted_secrets where name='auto_pipeline_tick_flags_v1';

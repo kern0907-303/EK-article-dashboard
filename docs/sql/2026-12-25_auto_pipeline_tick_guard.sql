@@ -53,10 +53,13 @@ begin
       where r.error ~ '編輯 AI'
         and q.scheduled_at > now() + interval '35 minutes'
         and q.target_pages[1] in ('fb_nas','fb_abl','fb_i8')
-        -- 最近的退稿只用來選任務。planRedo 會檢查該任務的所有平台列。
+        -- 最近的退稿只用來選任務。planRedo 會檢查該任務最多 1,000 列。
         and exists (
-          select 1 from public.social_publish_queue blocked
-          where blocked.job_id = j.id and blocked.status = 'cancelled' and blocked.error ~ '編輯 AI'
+          select 1 from (
+            select platform, status, error from public.social_publish_queue
+            where job_id = j.id order by id asc limit 1000
+          ) blocked
+          where blocked.status = 'cancelled' and blocked.error ~ '編輯 AI'
             and lower(coalesce(blocked.platform,'')) in ('instagram','threads')
             and (lower(coalesce(blocked.platform,'')) <> 'instagram' or p_instagram)
             and not coalesce(
@@ -64,9 +67,19 @@ begin
               and (j.social_results->'auto_redo') ? lower(coalesce(blocked.platform,'')), false
             )
             and not exists (
-              select 1 from public.social_publish_queue live
-              where live.job_id = j.id and lower(coalesce(live.platform,'')) = lower(coalesce(blocked.platform,''))
+              select 1 from (
+                select platform, status from public.social_publish_queue
+                where job_id = j.id order by id asc limit 1000
+              ) live
+              where lower(coalesce(live.platform,'')) = lower(coalesce(blocked.platform,''))
                 and live.status is distinct from 'cancelled'
+            )
+            and not exists (
+              select 1 from (
+                select platform from public.social_publish_queue
+                where job_id = j.id and status <> 'cancelled' order by id asc limit 1000
+              ) fresh
+              where lower(coalesce(fresh.platform,'')) = lower(coalesce(blocked.platform,''))
             )
         )
     ) then return true; end if;
@@ -79,14 +92,18 @@ begin
       select id, job_id, article_id, scheduled_at from public.social_publish_queue
       where status = 'pending' and scheduled_at >= now() - interval '24 hours'
       order by scheduled_at asc, id asc limit 1000
+    ), by_job as (
+      select id from public.social_publish_queue
+      where status <> 'cancelled' and job_id in (select job_id from initial where job_id is not null)
+      order by id asc limit 1000
+    ), by_article as (
+      select id from public.social_publish_queue
+      where status <> 'cancelled' and article_id in (select article_id from initial where article_id is not null and article_id <> '')
+      order by id asc limit 1000
     ), all_rows as (
-      select s.id, s.job_id, s.article_id, s.brand, s.platform, s.status, s.created_at,
-             (i.id is not null) as is_initial
-      from public.social_publish_queue s left join initial i on i.id = s.id
-      where s.id in (select id from initial)
-         or (s.status <> 'cancelled' and (
-              s.job_id in (select job_id from initial where job_id is not null)
-              or s.article_id in (select article_id from initial where article_id is not null)))
+      select s.id, s.job_id, s.article_id, s.brand, s.platform, s.status, s.created_at
+      from public.social_publish_queue s
+      where s.id in (select id from initial union select id from by_job union select id from by_article)
     ), job_articles as (
       select j.id, q.article_id from public.auto_pipeline_jobs j
       left join public.publish_queue q on q.id = j.queue_id
