@@ -6,8 +6,8 @@
   <string>com.erick.ek-supabase-backup</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/zsh</string>
-    <string>/Volumes/4T/Frontend Dashboard/ops/supabase-backup/run.sh</string>
+    <string>/opt/homebrew/bin/node</string>
+    <string>/Volumes/4T/Frontend Dashboard/ops/supabase-backup/launchd-entry.mjs</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>

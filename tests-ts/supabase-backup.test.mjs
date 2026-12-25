@@ -23,6 +23,7 @@ import { checkUsage } from "../ops/supabase-backup/usage-check.mjs";
 import { billingCycleStartDay, currentMonthWindow } from "../ops/supabase-backup/usage-check.mjs";
 import { compareTableCounts, restoreLocal } from "../ops/supabase-backup/restore-local.mjs";
 import { readLatestDatabaseTransferBytes } from "../ops/supabase-backup/traffic-estimate.mjs";
+import { runLaunchdBackup } from "../ops/supabase-backup/launchd-entry.mjs";
 
 const execFile = promisify(execFileCallback);
 
@@ -280,6 +281,15 @@ test("run.sh 透過 PostgREST 真實執行，兩次皆清除 lock", async () => 
   } finally {
     await new Promise((resolve) => api.server.close(resolve));
   }
+});
+
+test("launchd Node 入口保留 lock 並在結束時清除", async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "supabase-backup-launchd-"));
+  await fs.mkdir(path.join(temp, "2026-12-25"), { recursive: true });
+  await fs.writeFile(path.join(temp, "2026-12-25", "manifest.json"), JSON.stringify({ status: "success" }));
+  const result = await runLaunchdBackup({ backupRoot: temp, envFile: path.join(temp, "missing.env") });
+  assert.equal(result.skipped, true);
+  await assert.rejects(() => fs.access(path.join(temp, ".lock")));
 });
 
 test("第一次圖片只建立 skipped_existing manifest，不下載既有圖片", async () => {
