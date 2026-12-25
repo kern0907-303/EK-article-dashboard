@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
-import { psqlArgs, redactText } from "./backup-lib.mjs";
+import { EXCLUDED_TABLE_DATA, psqlArgs, redactText } from "./backup-lib.mjs";
 
 function parseArgs(argv) {
   const args = {};
@@ -44,6 +44,18 @@ async function tableCounts(dbUrl, psqlBin) {
   return result;
 }
 
+export function compareTableCounts(expected = {}, actual = {}) {
+  const excluded = new Set(EXCLUDED_TABLE_DATA.map((table) => table.replace(/^public\./, "")));
+  const tables = [...new Set([...Object.keys(expected), ...Object.keys(actual), ...excluded])].sort();
+  return tables.map((table) => {
+    if (excluded.has(table)) {
+      const actualCount = actual[table] ?? 0;
+      return { table, expected: 0, actual: actualCount, excluded: true, match: actualCount === 0 };
+    }
+    return { table, expected: expected[table] ?? null, actual: actual[table] ?? null, excluded: false, match: expected[table] === actual[table] };
+  });
+}
+
 export async function restoreLocal({ backupDir, localDbUrl, psqlBin = "/opt/homebrew/bin/psql", pgRestoreBin = "/opt/homebrew/bin/pg_restore" }) {
   if (!backupDir || !localDbUrl) throw new Error("需要 --backup-dir 與 --local-db-url");
   if (!/^postgres(?:ql)?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\//i.test(localDbUrl)) throw new Error("安全檢查：還原演練只允許 localhost Postgres，不接受雲端連線");
@@ -53,8 +65,7 @@ export async function restoreLocal({ backupDir, localDbUrl, psqlBin = "/opt/home
   const started = Date.now();
   await runText(pgRestoreBin, ["--dbname", localDbUrl, "--no-owner", "--no-acl", "--clean", "--if-exists", dumpPath]);
   const actual = await tableCounts(localDbUrl, psqlBin);
-  const tables = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].sort();
-  const comparison = tables.map((table) => ({ table, expected: expected[table] ?? null, actual: actual[table] ?? null, match: expected[table] === actual[table] }));
+  const comparison = compareTableCounts(expected, actual);
   const result = { started_at: new Date(started).toISOString(), finished_at: new Date().toISOString(), duration_ms: Date.now() - started, all_match: comparison.every((item) => item.match), comparison };
   await fs.writeFile(path.join(backupDir, "restore-local-result.json"), `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
   return result;

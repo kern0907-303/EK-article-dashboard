@@ -30,11 +30,30 @@ function parseArgs(argv) {
   return args;
 }
 
-function currentMonthWindow(now = new Date()) {
+export function billingCycleStartDay(env = {}) {
+  const configured = Number(env.SUPABASE_BILLING_CYCLE_START_DAY || 25);
+  if (!Number.isInteger(configured) || configured < 1 || configured > 28) {
+    throw new Error("SUPABASE_BILLING_CYCLE_START_DAY 必須是 1 到 28 的整數");
+  }
+  return configured;
+}
+
+function currentMonthWindow(now = new Date(), cycleStartDay = 25) {
   const today = taipeiDateString(now);
-  const [year, month] = today.split("-").map(Number);
-  const start = new Date(`${year}-${String(month).padStart(2, "0")}-01T00:00:00+08:00`);
-  return { startAt: start.toISOString(), endAt: now.toISOString() };
+  const [year, month, day] = today.split("-").map(Number);
+  if (!Number.isInteger(cycleStartDay) || cycleStartDay < 1 || cycleStartDay > 28) throw new Error("計費週期起始日必須是 1 到 28 的整數");
+  let startYear = year;
+  let startMonth = month;
+  if (day < cycleStartDay) {
+    startMonth -= 1;
+    if (startMonth === 0) {
+      startMonth = 12;
+      startYear -= 1;
+    }
+  }
+  const start = new Date(`${startYear}-${String(startMonth).padStart(2, "0")}-${String(cycleStartDay).padStart(2, "0")}T00:00:00+08:00`);
+  const cycleKey = taipeiDateString(start);
+  return { startAt: start.toISOString(), endAt: now.toISOString(), cycleStartDay, cycleKey };
 }
 
 function quantityToGb(quantity, meter) {
@@ -73,7 +92,7 @@ export async function checkUsage({ env, now = new Date(), fetchImpl = fetch, bac
     };
   }
   if (!orgSlug) throw new Error("已設定 SUPABASE_MANAGEMENT_API_TOKEN，但缺少 SUPABASE_ORG_SLUG");
-  const window = currentMonthWindow(now);
+  const window = currentMonthWindow(now, billingCycleStartDay(env));
   const alerts = [];
   const meters = [];
   for (const meter of METERS) {
@@ -93,7 +112,7 @@ export async function checkUsage({ env, now = new Date(), fetchImpl = fetch, bac
   const statePath = path.join(backupRoot, "usage-alert-state.json");
   let state = {};
   try { state = JSON.parse(await fs.readFile(statePath, "utf8")); } catch (error) { if (error?.code !== "ENOENT") throw error; }
-  const cycle = taipeiDateString(now).slice(0, 7);
+  const cycle = window.cycleKey;
   const sent = [];
   for (const alert of alerts) {
     const key = `${cycle}:${alert.meter}:${alert.threshold}`;

@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import {
   BACKUP_ROOT,
   IMAGE_BUCKET,
+  MONTHLY_TRAFFIC_CAP_BYTES,
   backupArchiveName,
   diffStorageObjects,
   fileSize,
@@ -142,22 +143,22 @@ function imageApiUrl(supabaseUrl, bucket, objectName) {
   return `${supabaseUrl.replace(/\/$/, "")}/storage/v1/object/${encodeURIComponent(bucket)}/${objectName.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-async function listStorageObjects(env, fetchImpl = fetch) {
-  const supabaseUrl = resolveSupabaseUrl(env);
-  const apiKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
-  if (!supabaseUrl || !apiKey) throw new Error("缺少 Supabase Storage 清單所需設定");
-  const endpoint = `${supabaseUrl.replace(/\/$/, "")}/rest/v1/storage.objects?select=bucket_id,name,metadata,etag&bucket_id=eq.${encodeURIComponent(IMAGE_BUCKET)}&limit=10000`;
-  const response = await fetchImpl(endpoint, { headers: { apikey: apiKey, authorization: `Bearer ${apiKey}` } });
-  if (!response.ok) throw new Error(`讀取 Storage 清單失敗：HTTP ${response.status}`);
-  const rows = await response.json();
-  return Array.isArray(rows) ? rows.map(normalizeStorageObject) : [];
+async function listStorageObjects(connectionString, psqlTool) {
+  const sql = `select coalesce(json_agg(json_build_object('bucket_id', bucket_id, 'name', name, 'metadata', metadata) order by name)::text, '[]') from storage.objects where bucket_id = '${IMAGE_BUCKET}';`;
+  const output = await runTextCommand(psqlTool, psqlArgs(connectionString, sql));
+  try {
+    const rows = JSON.parse(output.trim() || "[]");
+    return Array.isArray(rows) ? rows.map(normalizeStorageObject) : [];
+  } catch {
+    throw new Error("讀取 Storage 清單失敗：psql 回傳不是 JSON");
+  }
 }
 
-async function syncImages({ env, backupRoot, databaseBytesThisCycle = 0, fetchImpl = fetch }) {
+async function syncImages({ env, connectionString, psqlTool = DEFAULT_PSQL_TOOL, backupRoot, databaseBytesThisCycle = 0, fetchImpl = fetch, listObjects = null }) {
   const storageDir = path.join(backupRoot, "storage", IMAGE_BUCKET);
   const manifestPath = path.join(backupRoot, "storage", ".manifest.json");
   await fs.mkdir(storageDir, { recursive: true });
-  const remoteObjects = await listStorageObjects(env, fetchImpl);
+  const remoteObjects = await (listObjects ? listObjects() : listStorageObjects(connectionString, psqlTool));
   let localManifest = null;
   try { localManifest = JSON.parse(await fs.readFile(manifestPath, "utf8")); } catch (error) { if (error?.code !== "ENOENT") throw error; }
   if (!localManifest) {
@@ -183,21 +184,31 @@ async function syncImages({ env, backupRoot, databaseBytesThisCycle = 0, fetchIm
   }
   const apiKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY;
   const supabaseUrl = resolveSupabaseUrl(env);
+  if (!apiKey || !supabaseUrl) throw new Error("下載新增圖片缺少 Supabase Storage URL 或金鑰");
   const objects = { ...(localManifest.objects || {}) };
+  let downloadedBytes = 0;
   for (const object of pending) {
-    const destination = safeJoin(storageDir, object.name);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    const temporary = `${destination}.part`;
-    const response = await fetchImpl(imageApiUrl(supabaseUrl, IMAGE_BUCKET, object.name), { headers: { apikey: apiKey, authorization: `Bearer ${apiKey}` } });
-    if (!response.ok || !response.body) throw new Error(`下載圖片失敗：${object.name}，HTTP ${response.status}`);
-    await pipeline(response.body, createWriteStream(temporary, { mode: 0o600 }));
-    const actualSize = await fileSize(temporary);
-    if (object.size && actualSize !== object.size) throw new Error(`圖片大小不符：${object.name}`);
-    await fs.rename(temporary, destination);
-    objects[storageObjectKey(object)] = { ...object, downloaded_at: new Date().toISOString(), local_size: actualSize };
+    let temporary;
+    try {
+      const destination = safeJoin(storageDir, object.name);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      temporary = `${destination}.part`;
+      const response = await fetchImpl(imageApiUrl(supabaseUrl, IMAGE_BUCKET, object.name), { headers: { apikey: apiKey, authorization: `Bearer ${apiKey}` } });
+      if (!response.ok || !response.body) throw new Error(`下載圖片失敗：${object.name}，HTTP ${response.status}`);
+      await pipeline(response.body, createWriteStream(temporary, { mode: 0o600 }));
+      const actualSize = await fileSize(temporary);
+      downloadedBytes += actualSize;
+      if (object.size && actualSize !== object.size) throw new Error(`圖片大小不符：${object.name}`);
+      await fs.rename(temporary, destination);
+      objects[storageObjectKey(object)] = { ...object, downloaded_at: new Date().toISOString(), local_size: actualSize };
+    } catch (error) {
+      if (temporary) await fs.rm(temporary, { force: true });
+      error.downloadedBytes = downloadedBytes;
+      throw error;
+    }
   }
   await writeJson(manifestPath, { bucket: IMAGE_BUCKET, updated_at: new Date().toISOString(), objects });
-  return { status: "synced", pendingCount: pending.length, pendingBytes };
+  return { status: "synced", pendingCount: pending.length, pendingBytes, downloadedBytes };
 }
 
 async function moveOldBackups(backupRoot, today) {
@@ -245,9 +256,9 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
   const archiveBytes = await fileSize(archivePath);
   const archiveMd5 = await md5FilePath(archivePath);
   const trafficEstimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: 0 });
-  if (!trafficEstimate.withinCap) {
-    throw new Error(`資料庫備份未壓縮傳輸量 ${formatBytes(databaseTransferBytes)} 推估每月流量超過 0.5 GB，已停止後續同步`);
-  }
+  const trafficWarning = trafficEstimate.total >= MONTHLY_TRAFFIC_CAP_BYTES * 0.8
+    ? `流量提醒：推估每月傳輸量 ${formatBytes(trafficEstimate.total)} 已達上限的 80% 以上`
+    : null;
   const result = {
     status: "success",
     date,
@@ -258,17 +269,30 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
     database_transfer_bytes: databaseTransferBytes,
     actual_transfer_bytes: databaseTransferBytes,
     estimated_monthly_transfer_bytes: trafficEstimate.total,
+    traffic_warning: trafficWarning,
     public_table_counts: counts,
     metadata_notes: metadataNotes,
     image_sync: null,
     traffic_estimate: trafficEstimate,
   };
   if (images) {
-    result.image_sync = await syncImages({ env, backupRoot, databaseBytesThisCycle: databaseTransferBytes });
-    if (result.image_sync.status === "synced") {
-      result.actual_transfer_bytes = databaseTransferBytes + result.image_sync.pendingBytes;
-      result.traffic_estimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: result.image_sync.pendingBytes });
+    if (!trafficEstimate.withinCap) {
+      result.image_sync = { status: "skipped", pendingCount: 0, pendingBytes: 0, downloadedBytes: 0, reason: `資料庫備份未壓縮傳輸量 ${formatBytes(databaseTransferBytes)} 推估每月傳輸量超過 0.5 GB，已停止圖片下載` };
+    } else {
+      try {
+        result.image_sync = await syncImages({ env, connectionString: connection.value, psqlTool, backupRoot, databaseBytesThisCycle: databaseTransferBytes });
+      } catch (error) {
+        result.image_sync = { status: "failed", pendingCount: 0, pendingBytes: 0, downloadedBytes: Number(error.downloadedBytes) || 0, reason: redactText(error.message) };
+      }
+    }
+    if (result.image_sync) {
+      const downloadedBytes = Number(result.image_sync.downloadedBytes) || 0;
+      result.actual_transfer_bytes = databaseTransferBytes + downloadedBytes;
+      result.traffic_estimate = monthlyTrafficEstimate({ databaseRawBytes: databaseTransferBytes, imageBytesThisCycle: downloadedBytes });
       result.estimated_monthly_transfer_bytes = result.traffic_estimate.total;
+      result.traffic_warning = result.traffic_estimate.total >= MONTHLY_TRAFFIC_CAP_BYTES * 0.8
+        ? `流量提醒：推估每月傳輸量 ${formatBytes(result.traffic_estimate.total)} 已達上限的 80% 以上`
+        : result.traffic_warning;
     }
   }
   await writeJson(path.join(backupDir, "manifest.json"), result);
@@ -277,7 +301,8 @@ async function runBackup({ envFile = DEFAULT_ENV_FILE, backupRoot = BACKUP_ROOT,
   await writeJson(path.join(backupDir, "manifest.json"), result);
   if (!noTelegram) {
     try {
-      result.telegram = await sendTelegram(env, `Supabase 備份成功\n日期：${date}\n本次實際傳輸量：${formatBytes(result.actual_transfer_bytes)}\n推估每月傳輸量：${formatBytes(result.estimated_monthly_transfer_bytes)}\n儲存壓縮檔：${formatBytes(archiveBytes)}\nMD5：${archiveMd5}${result.image_sync?.reason ? `\n圖片：${result.image_sync.reason}` : ""}`);
+      const warnings = [result.traffic_warning, result.image_sync?.reason ? `圖片：${result.image_sync.reason}` : null].filter(Boolean).join("\n");
+      result.telegram = await sendTelegram(env, `Supabase 備份成功\n日期：${date}\n本次實際傳輸量：${formatBytes(result.actual_transfer_bytes)}\n推估每月傳輸量：${formatBytes(result.estimated_monthly_transfer_bytes)}\n儲存壓縮檔：${formatBytes(archiveBytes)}\nMD5：${archiveMd5}${warnings ? `\n${warnings}` : ""}`);
     } catch (error) {
       result.telegram = { sent: false, reason: redactText(error.message) };
       await writeJson(path.join(backupDir, "manifest.json"), result);
@@ -291,7 +316,7 @@ async function main() {
   if (args.help) return printHelp();
   try {
     const result = await runBackup(args);
-    console.log(JSON.stringify({ date: result.date, skipped: result.skipped ?? false, archive: result.archive, archive_bytes: result.archive_bytes, database_transfer_bytes: result.database_transfer_bytes, actual_transfer_bytes: result.actual_transfer_bytes, estimated_monthly_transfer_bytes: result.estimated_monthly_transfer_bytes, archive_md5: result.archive_md5, image_sync: result.image_sync, retention_moved: result.retention_moved, telegram_sent: result.telegram?.sent ?? false }, null, 2));
+    console.log(JSON.stringify({ date: result.date, skipped: result.skipped ?? false, archive: result.archive, archive_bytes: result.archive_bytes, database_transfer_bytes: result.database_transfer_bytes, actual_transfer_bytes: result.actual_transfer_bytes, estimated_monthly_transfer_bytes: result.estimated_monthly_transfer_bytes, traffic_warning: result.traffic_warning, archive_md5: result.archive_md5, image_sync: result.image_sync, retention_moved: result.retention_moved, telegram_sent: result.telegram?.sent ?? false }, null, 2));
   } catch (error) {
     const message = redactText(error.message);
     console.error(`Supabase 備份失敗：${message}`);

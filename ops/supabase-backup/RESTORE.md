@@ -25,7 +25,7 @@ tar -xzf /Volumes/4T/backups/supabase/YYYY-MM-DD/supabase-public-YYYY-MM-DD.tar.
 ```
 
 4. 先建立 extensions、RLS policy 與 migration 定義，再以 `pg_restore` 匯入未壓縮 custom format 的 `public.dump`。這個 dump 已排除 `public.knowledge_notes` 與 `public.knowledge_import_batches` 的資料，只保留表結構；不要把 `cron.job_run_details`、`net._http_response` 等系統表直接灌回新專案；排程由 `cleanup-system-records.sql` 另經人工審閱後建立。
-5. 匯入完成後，對照 `metadata/public-table-counts.json` 的表筆數；任何不一致先停，不要接回網站。
+5. 匯入完成後，對照 `metadata/public-table-counts.json` 的表筆數；`knowledge_notes` 與 `knowledge_import_batches` 是刻意排除資料的表，還原演練預期為 0 筆並在結果標成 `excluded`，不要拿原正式庫筆數判定失敗。其他表任何不一致先停，不要接回網站。
 6. Storage 圖片是獨立同步流程。第一次執行只建立 `skipped_existing` 清單、不下載既有圖片；之後只下載新增的圖片，且每次都先通過流量上限檢查。
 
 ## 3. 被排除的 MDbook 資料

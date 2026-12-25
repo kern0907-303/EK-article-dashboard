@@ -6,6 +6,10 @@ export const BACKUP_ROOT = "/Volumes/4T/backups/supabase";
 export const IMAGE_BUCKET = "social-images";
 export const MONTHLY_TRAFFIC_CAP_BYTES = 500_000_000;
 export const DEFAULT_TAIPEI_TIME_ZONE = "Asia/Taipei";
+export const EXCLUDED_TABLE_DATA = Object.freeze([
+  "public.knowledge_notes",
+  "public.knowledge_import_batches",
+]);
 
 const SECRET_KEY_RE = /(key|token|secret|password|database_url|connection|authorization)/i;
 
@@ -83,8 +87,7 @@ export function pgDumpArgs(connectionString, outputFile) {
     "--schema=public",
     "--format=custom",
     "--compress=0",
-    "--exclude-table-data=public.knowledge_notes",
-    "--exclude-table-data=public.knowledge_import_batches",
+    ...EXCLUDED_TABLE_DATA.map((table) => `--exclude-table-data=${table}`),
     "--no-owner",
     "--no-acl",
     "--file", outputFile,
@@ -123,7 +126,7 @@ export function formatBytes(bytes) {
 }
 
 export function monthlyTrafficEstimate({
-  databaseRawBytes = 30_000_000,
+  databaseRawBytes = 14_000_000,
   databaseRuns = 30,
   imageBytesThisCycle = 0,
   usageResponseBytes = 50_000,
