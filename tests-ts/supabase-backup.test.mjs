@@ -16,6 +16,8 @@ import {
 } from "../ops/supabase-backup/backup-lib.mjs";
 import { checkUsage } from "../ops/supabase-backup/usage-check.mjs";
 import { runBackup, syncImages } from "../ops/supabase-backup/backup.mjs";
+import { buildSchemaOnlyArgs, runSchemaOnlyTest, updateEnvText, validateConnectionString, writeConnectionString } from "../ops/supabase-backup/setup-connection.mjs";
+import { EventEmitter } from "node:events";
 import { restoreLocal } from "../ops/supabase-backup/restore-local.mjs";
 
 test("env parser 支援引號且不會在輸出中帶 secret", () => {
@@ -62,11 +64,12 @@ test("Management API 用量端點使用官方 v2 路徑，不猜測或爬頁", (
   assert.match(url, /start_at=/);
 });
 
-test("用量提醒在 70/90% 只通知一次，沒有 PAT 時清楚回報設定缺少", async () => {
+test("沒有 PAT 時用量提醒顯示未啟用並正常結束，不發通知", async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "supabase-backup-test-"));
   const result = await checkUsage({ env: {}, backupRoot: temp });
-  assert.equal(result.status, "configuration_missing");
-  assert.match(result.message, /Management API/);
+  assert.equal(result.status, "disabled");
+  assert.equal(result.message, "用量提醒未啟用");
+  assert.match(result.reason, /不發 Telegram/);
   assert.deepEqual(thresholdCrossings(4.6, 5), [70, 90]);
 });
 
@@ -141,4 +144,27 @@ test("圖片下載前把資料庫與圖片合計流量一起檢查", async () =>
       ? { ok: true, json: async () => [{ bucket_id: "social-images", name: "too-large.jpg", metadata: { size: 200_000_000 }, etag: "a" }] }
       : { ok: true, body: ReadableStream.from([Buffer.from("must not download")]) },
   }), /超過本月 0.5 GB/);
+});
+
+test("setup-connection 驗證 postgresql://、保留其他設定並把檔案設成 600", async () => {
+  assert.equal(validateConnectionString("postgresql://user:pw@localhost/db"), "postgresql://user:pw@localhost/db");
+  assert.throws(() => validateConnectionString("https://example.com"), /postgresql:\/\//);
+  assert.match(updateEnvText("FOO=bar\nSUPABASE_DB_URL=old\n", "postgresql://new/db"), /FOO=bar\nSUPABASE_DB_URL=postgresql:\/\/new\/db\n/);
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "supabase-backup-test-"));
+  const envFile = path.join(temp, ".env.local");
+  await writeConnectionString(envFile, "postgresql://new/db");
+  assert.equal((await fs.stat(envFile)).mode & 0o777, 0o600);
+  assert.match(await fs.readFile(envFile, "utf8"), /^SUPABASE_DB_URL=postgresql:\/\/new\/db/m);
+});
+
+test("setup-connection 的 schema-only 連線測試不輸出連線字串", async () => {
+  const fakeSpawn = () => {
+    const child = new EventEmitter();
+    child.stderr = new EventEmitter();
+    process.nextTick(() => child.emit("close", 0, null));
+    return child;
+  };
+  const result = await runSchemaOnlyTest({ connectionString: "postgresql://user:pw@localhost/db", spawnImpl: fakeSpawn });
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(buildSchemaOnlyArgs("postgresql://user:pw@localhost/db").slice(2, 5), ["--schema-only", "--schema=public", "--no-owner"]);
 });

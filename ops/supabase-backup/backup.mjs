@@ -28,7 +28,7 @@ import {
   taipeiDateString,
 } from "./backup-lib.mjs";
 
-const DEFAULT_ENV_FILE = "/Volumes/4T/Frontend Dashboard/.env.local";
+const DEFAULT_ENV_FILE = process.env.SUPABASE_BACKUP_ENV_FILE || "/Volumes/4T/Frontend Dashboard/.env.local";
 const DEFAULT_DB_TOOL = "/opt/homebrew/bin/pg_dump";
 const DEFAULT_PSQL_TOOL = "/opt/homebrew/bin/psql";
 

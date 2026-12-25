@@ -12,6 +12,7 @@ import {
 } from "./backup-lib.mjs";
 
 const BACKUP_ROOT = "/Volumes/4T/backups/supabase";
+const DEFAULT_ENV_FILE = process.env.SUPABASE_BACKUP_ENV_FILE || "/Volumes/4T/Frontend Dashboard/.env.local";
 const METERS = [
   { id: "egress", envQuota: "SUPABASE_EGRESS_QUOTA_GB", defaultQuota: 5, label: "Egress" },
   { id: "logs_ingested", envQuota: "SUPABASE_LOGS_INGEST_QUOTA_GB", defaultQuota: 1, label: "Logs Ingest" },
@@ -63,13 +64,15 @@ async function sendTelegram(env, text) {
 export async function checkUsage({ env, now = new Date(), fetchImpl = fetch, backupRoot = BACKUP_ROOT, notify = sendTelegram } = {}) {
   const orgSlug = env?.SUPABASE_ORG_SLUG;
   const token = env?.SUPABASE_MANAGEMENT_API_TOKEN;
-  if (!orgSlug || !token) {
+  if (!token) {
     return {
-      status: "configuration_missing",
-      message: "官方 Management API 用量查詢需要 SUPABASE_ORG_SLUG 與 SUPABASE_MANAGEMENT_API_TOKEN；未猜測端點，也未爬取網頁。",
+      status: "disabled",
+      message: "用量提醒未啟用",
+      reason: "未設定 SUPABASE_MANAGEMENT_API_TOKEN；本次正常結束，不發 Telegram、不算失敗。",
       alternative: "先在 Supabase Dashboard 的 Usage 頁查看 Egress／Logs Ingest，或由 Erick 提供具 organizations:read、analytics_usage_read 權限的 PAT。",
     };
   }
+  if (!orgSlug) throw new Error("已設定 SUPABASE_MANAGEMENT_API_TOKEN，但缺少 SUPABASE_ORG_SLUG");
   const window = currentMonthWindow(now);
   const alerts = [];
   const meters = [];
@@ -108,7 +111,7 @@ export async function checkUsage({ env, now = new Date(), fetchImpl = fetch, bac
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) return console.log("每日 Supabase Management API 用量提醒");
-  const env = mergeRuntimeEnv(await loadEnvFile(args.envFile || "/Volumes/4T/Frontend Dashboard/.env.local"));
+  const env = mergeRuntimeEnv(await loadEnvFile(args.envFile || DEFAULT_ENV_FILE));
   try {
     const result = await checkUsage({ env, backupRoot: args.backupRoot || BACKUP_ROOT, notify: args.noTelegram ? async () => ({ sent: false, reason: "測試或明確停用" }) : sendTelegram });
     console.log(JSON.stringify(result, null, 2));
