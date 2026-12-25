@@ -13,7 +13,7 @@ export async function cancelDuplicateSocialRows(_env?: unknown): Promise<{ check
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   const pending = await pipelineDb<SocialRowLite[]>(
     "social_publish_queue",
-    `status=eq.pending&scheduled_at=gte.${encodeURIComponent(since)}&order=scheduled_at.asc&limit=1000&select=id,platform,brand,status,job_id,article_id,created_at`,
+    `status=eq.pending&scheduled_at=gte.${encodeURIComponent(since)}&order=scheduled_at.asc,id.asc&limit=1000&select=id,platform,brand,status,job_id,article_id,created_at`,
   );
   if (!pending.length) return { checked: 0, cancelled: [] };
   const jobIds = [...new Set(pending.map((row) => row.job_id).filter((id): id is string => Boolean(id)))];

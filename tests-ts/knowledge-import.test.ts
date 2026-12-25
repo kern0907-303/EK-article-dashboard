@@ -167,7 +167,8 @@ const state: { notes: Record<string, any>[]; batches: any[]; nextId: number } = 
   nextId: 1,
 };
 const store = {
-  async listNotes() { return structuredClone(state.notes); },
+  async listNotes() { return structuredClone(state.notes.map(({ content: _content, ...note }) => note)); },
+  async getNote(id: string) { return structuredClone(state.notes.find((note) => note.id === id) || null); },
   async getBatch(id: string) { return structuredClone(state.batches.find((batch) => batch.batch_id === id) || null); },
   async insertBatch(batch: any) { state.batches.push(structuredClone(batch)); },
   async updateBatch(id: string, patch: any) { const row = state.batches.find((batch) => batch.batch_id === id); if (!row) throw new Error("missing batch"); Object.assign(row, structuredClone(patch)); return structuredClone(row); },
@@ -196,7 +197,8 @@ t("撤銷只刪本批新增 ID，與批次外同類資料無關", !state.notes.s
 
 const preserveTitleState: { notes: Record<string, any>[]; batches: any[] } = { notes: [nonemptyTitleTarget], batches: [] };
 const preserveTitleStore = {
-  async listNotes() { return structuredClone(preserveTitleState.notes); },
+  async listNotes() { return structuredClone(preserveTitleState.notes.map(({ content: _content, ...note }) => note)); },
+  async getNote(id: string) { return structuredClone(preserveTitleState.notes.find((note) => note.id === id) || null); },
   async getBatch() { return null; },
   async insertBatch(batch: any) { preserveTitleState.batches.push(structuredClone(batch)); },
   async updateBatch(_id: string, patch: any) { Object.assign(preserveTitleState.batches[0], structuredClone(patch)); return structuredClone(preserveTitleState.batches[0]); },

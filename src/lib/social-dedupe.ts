@@ -44,7 +44,7 @@ export function pickCancelsInGroup(rows: SocialRowLite[], fbArticleId?: string |
   const bound = fbArticleId ? pending.filter((row) => row.article_id && String(row.article_id) === String(fbArticleId)) : [];
   const withArticle = pending.filter((row) => row.article_id);
   const candidates = bound.length ? bound : withArticle.length ? withArticle : pending;
-  const keep = [...candidates].sort((a, b) => time(a.created_at) - time(b.created_at))[0];
+  const keep = [...candidates].sort((a, b) => time(a.created_at) - time(b.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
   return pending.filter((row) => row.id !== keep.id).map((row) => row.id);
 }
 

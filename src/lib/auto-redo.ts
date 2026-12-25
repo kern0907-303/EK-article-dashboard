@@ -81,7 +81,7 @@ export async function runAutoRedo(env: { url: string; key: string }): Promise<Re
   const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
   const cancelled = await pipelineDb<any[]>(
     "social_publish_queue",
-    `status=eq.cancelled&scheduled_at=gte.${encodeURIComponent(since)}&order=scheduled_at.asc&limit=100&select=job_id,platform,status,error`
+    `status=eq.cancelled&scheduled_at=gte.${encodeURIComponent(since)}&order=scheduled_at.asc,id.asc&limit=100&select=job_id,platform,status,error`
   );
   const jobIds = [...new Set(
     cancelled

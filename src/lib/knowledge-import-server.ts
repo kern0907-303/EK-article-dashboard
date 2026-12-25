@@ -64,7 +64,7 @@ export async function getKnowledgeImportNoteContent(id: string) {
 }
 
 export async function getKnowledgeImportNotes() {
-  return supabaseRequest<any[]>("knowledge_notes", "select=" + NOTE_SELECT + "&order=domain.asc,title.asc&limit=10000");
+  return supabaseRequest<any[]>("knowledge_notes", "select=" + NOTE_OVERVIEW_SELECT + "&order=domain.asc,title.asc&limit=10000");
 }
 
 export async function getKnowledgeImportNote(id: string) {
@@ -133,7 +133,7 @@ export async function previewKnowledgeImport(form: FormData) {
   const input = await getKnowledgeImportInputFiles(form);
   const existing = await supabaseRequest<any[]>(
     "knowledge_notes",
-    "select=id,domain,title,author,domain_tags,subdomain,source_file,chars,content_md5,title_zh,title_zh_subtitle,author_zh,translator_zh,publisher_zh,zh_source_url,zh_status,import_batch_id&limit=10000",
+    "select=" + NOTE_OVERVIEW_SELECT + "&limit=10000",
   );
   const rows = classifyKnowledgeImportFiles(input, existing || []);
   const classifications = { insert: 0, update: 0, skip: 0, problem: 0 };
@@ -149,7 +149,11 @@ export async function previewKnowledgeImport(form: FormData) {
 function makeKnowledgeImportStore() {
   return {
     async listNotes() {
-      return (await supabaseRequest<any[]>("knowledge_notes", "select=" + NOTE_SELECT + "&limit=10000")) || [];
+      return (await supabaseRequest<any[]>("knowledge_notes", "select=" + NOTE_OVERVIEW_SELECT + "&limit=10000")) || [];
+    },
+    async getNote(id: string) {
+      const rows = await supabaseRequest<any[]>("knowledge_notes", "select=" + NOTE_SELECT + "&id=eq." + encodeURIComponent(id) + "&limit=1");
+      return rows?.[0] || null;
     },
     async getBatch(batchId: string) {
       const rows = await supabaseRequest<any[]>(

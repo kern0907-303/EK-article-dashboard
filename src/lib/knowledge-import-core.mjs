@@ -370,7 +370,17 @@ export async function commitKnowledgeImportBatch(store, { batchId, files, select
   const inserts = selectedRows.filter((row) => row.classification === "insert");
   const updates = selectedRows.filter((row) => row.classification === "update");
   const skipped = selectedRows.filter((row) => row.classification === "skip");
-  const snapshots = updates.map((row) => existingRows.find((note) => note.id === row.matched_id)).filter(Boolean);
+  // Only updates need full bodies for the rollback snapshot. Recheck the overview
+  // before writing so a concurrent edit cannot be overwritten using a stale plan.
+  const snapshots = [];
+  for (const row of updates) {
+    const overview = existingRows.find((note) => note.id === row.matched_id);
+    const snapshot = await store.getNote(row.matched_id);
+    if (!overview || !snapshot || !sameImportFields(overview, snapshot)) {
+      throw new KnowledgeImportValidationError("筆記在預覽後已變更，請重新產生預覽。", classified);
+    }
+    snapshots.push(snapshot);
+  }
   const batch = {
     batch_id: batchId,
     created_at: now,
