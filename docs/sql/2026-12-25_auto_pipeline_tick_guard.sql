@@ -51,18 +51,23 @@ begin
       join public.auto_pipeline_jobs j on j.id = r.job_id and j.status = 'scheduled'
       join public.publish_queue q on q.id = j.queue_id and q.status = 'pending'
       where r.error ~ '編輯 AI'
-        and lower(coalesce(r.platform,'')) in ('instagram','threads')
-        and (lower(coalesce(r.platform,'')) <> 'instagram' or p_instagram)
         and q.scheduled_at > now() + interval '35 minutes'
         and q.target_pages[1] in ('fb_nas','fb_abl','fb_i8')
-        and not exists (
-          select 1 from public.social_publish_queue s
-          where s.job_id = j.id and lower(coalesce(s.platform,'')) = lower(coalesce(r.platform,''))
-            and s.status is distinct from 'cancelled'
-        )
-        and not coalesce(
-          jsonb_typeof(j.social_results->'auto_redo') = 'array'
-          and (j.social_results->'auto_redo') ? lower(coalesce(r.platform,'')), false
+        -- 最近的退稿只用來選任務。planRedo 會檢查該任務的所有平台列。
+        and exists (
+          select 1 from public.social_publish_queue blocked
+          where blocked.job_id = j.id and blocked.status = 'cancelled' and blocked.error ~ '編輯 AI'
+            and lower(coalesce(blocked.platform,'')) in ('instagram','threads')
+            and (lower(coalesce(blocked.platform,'')) <> 'instagram' or p_instagram)
+            and not coalesce(
+              jsonb_typeof(j.social_results->'auto_redo') = 'array'
+              and (j.social_results->'auto_redo') ? lower(coalesce(blocked.platform,'')), false
+            )
+            and not exists (
+              select 1 from public.social_publish_queue live
+              where live.job_id = j.id and lower(coalesce(live.platform,'')) = lower(coalesce(blocked.platform,''))
+                and live.status is distinct from 'cancelled'
+            )
         )
     ) then return true; end if;
   end if;

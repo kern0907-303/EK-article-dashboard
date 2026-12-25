@@ -37,6 +37,11 @@ update auto_pipeline_jobs set status='scheduled', queue_id='00000000-0000-0000-0
 insert into publish_queue values ('00000000-0000-0000-0000-000000000002','pending',now()+interval '1 hour',array['fb_nas'],'a');
 insert into social_publish_queue values ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001','a','nas','instagram','cancelled','編輯 AI 退稿',now(),now());
 select assert_tick(1,'redo');
+update social_publish_queue set platform='facebook';
+insert into social_publish_queue values ('00000000-0000-0000-0000-000000000009','00000000-0000-0000-0000-000000000001','a','nas','threads','cancelled','編輯 AI 退稿',now()-interval '15 days',now());
+select assert_tick(1,'recent candidate selects job with older blocked platform');
+delete from social_publish_queue where id='00000000-0000-0000-0000-000000000009';
+update social_publish_queue set platform='instagram';
 update vault.decrypted_secrets set decrypted_secret='{"pipeline":true,"multiplatform":true,"instagram":false}' where name='auto_pipeline_tick_flags_v1';
 select assert_tick(0,'instagram disabled');
 update vault.decrypted_secrets set decrypted_secret='{"pipeline":true,"multiplatform":true,"instagram":true}' where name='auto_pipeline_tick_flags_v1';

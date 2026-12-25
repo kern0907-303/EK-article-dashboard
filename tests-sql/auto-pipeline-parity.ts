@@ -33,10 +33,10 @@ for (const mode of ["dedupe", "redo"] as const) {
     const rows: Row[] = Array.from({length: 8}, (_, i) => ({
       id: uuid(i + 100), job_id: pick([null, ...jobs.map(j => j.id)]),
       article_id: pick([null, "a", "b", "c"]), brand: pick(["nas", "abl", " NAS ", "\u00a0NAS\t"]),
-      platform: pick(["instagram", "threads"]),
+      platform: pick(["instagram", "threads", "facebook"]),
       status: mode === "dedupe" ? pick(["pending","pending","sent","sending","failed","cancelled"]) : pick(["cancelled","cancelled","failed"]),
       error: pick([null, "編輯 AI 退稿", "其他原因"]),
-      scheduled_at: at(pick([-1600, -100, 10, 120])),
+      scheduled_at: at(pick([-22000, -1600, -100, 10, 120])),
       created_at: at(pick([-200, -100, -100, 0])),
     }));
     const multi = mode === "redo" && pick([true, false]), ig = pick([true, false]);
@@ -60,7 +60,7 @@ for (const mode of ["dedupe", "redo"] as const) {
         return Boolean(r.error?.includes("編輯 AI") && j && m &&
           ["fb_nas","fb_abl","fb_i8"].includes(m.page) && fbStillUsable(m.status, m.scheduled_at, now) &&
           planRedo(rows.filter(s => s.job_id === j.id), j.social_results.auto_redo)
-            .some(p => (p !== "instagram" || ig) && p === r.platform));
+            .some(p => p !== "instagram" || ig));
       });
     }
     const jobValues = jobs.map(j => `(${literal(j.id)},'scheduled',now(),${literal(j.queue_id)},${literal(JSON.stringify(j.social_results))}::jsonb)`).join(",");
