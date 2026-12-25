@@ -7,8 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/zsh</string>
-    <string>-lc</string>
-    <string>exec '/Volumes/4T/Frontend Dashboard/ops/supabase-backup/run.sh'</string>
+    <string>/Volumes/4T/Frontend Dashboard/ops/supabase-backup/run.sh</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>
