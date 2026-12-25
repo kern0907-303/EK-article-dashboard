@@ -6,7 +6,7 @@ const ticks = 24 * 60;
 const socialReads = 2074;
 const claims = 1032;
 const beforeRequests = ticks + socialReads + claims;
-const fullEstimate = contentBytes + overviewBytes + notes * 11;
+const fullEstimate = contentBytes + overviewBytes + notes * 13;
 console.log(JSON.stringify({
   assumptions: {
     idle: true, ticksPerDay: ticks, observedSocialReads: socialReads, observedClaims: claims,
