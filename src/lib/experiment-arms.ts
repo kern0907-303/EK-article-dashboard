@@ -1,10 +1,11 @@
+import { OPENING_ARMS } from "@/lib/opening-line-experiment";
 // 成效回流實驗的純邏輯（不連資料庫、不呼叫網路），方便單元測試。
 // 一次只改一個變數：目前開放「structure（開頭結構）」與「genre（文體）」，每個品牌同時只跑一個實驗，兩個臂（arm）對打。
 // 順序由伺服器強制：品牌要先完成一輪結構實驗，才能開文體實驗；文體實驗進行時，結構鎖在上一輪的勝者。
 
 import { parseTopicTags, type TopicTagInput } from "@/lib/topic-feedback";
 
-export const EXPERIMENT_VARIABLES = ["structure", "genre"] as const;
+export const EXPERIMENT_VARIABLES = ["structure", "genre", "opening_line"] as const;
 export type ExperimentVariable = (typeof EXPERIMENT_VARIABLES)[number];
 
 export type ExperimentBrand = "nas" | "abl" | "i8";
@@ -67,7 +68,7 @@ export const GENRE_ARMS: Record<string, { label: string; directive: string }> = 
 /** 文體實驗的預設（對照）臂：第一次開文體實驗時 arm_a 必須是它 */
 export const GENRE_DEFAULT_ARM = "breakdown";
 
-const ARMS_BY_VARIABLE: Record<string, Record<string, { label: string; directive: string }>> = { structure: STRUCTURE_ARMS, genre: GENRE_ARMS };
+const ARMS_BY_VARIABLE: Record<string, Record<string, { label: string; directive: string }>> = { structure: STRUCTURE_ARMS, genre: GENRE_ARMS, opening_line: Object.fromEntries(Object.entries(OPENING_ARMS).map(([k,v]) => [k, {label: v.label, directive: v.rule}])) };
 
 export function isKnownArm(variable: string, arm: string): boolean {
   const arms = ARMS_BY_VARIABLE[variable];
@@ -192,6 +193,7 @@ export interface VerdictInput {
   armB: string;
   rewardsA: number[];
   rewardsB: number[];
+  variable?: string;
 }
 
 /** 伺服器端的結案判定。分析員只能在這個判定允許時結案，並且不能宣告與判定相反的勝者。 */
@@ -201,19 +203,21 @@ export function judgeExperiment(input: VerdictInput): ExperimentVerdict {
   const pB = probBBeatsA(input.rewardsA, input.rewardsB);
   const leader = pB === 0.5 ? null : pB > 0.5 ? input.armB : input.armA;
   const pLeader = pB > 0.5 ? pB : 1 - pB;
-  const enough = input.rewardsA.length >= MIN_MATURE_POSTS_PER_ARM && input.rewardsB.length >= MIN_MATURE_POSTS_PER_ARM;
+  const minPosts = input.variable === "opening_line" ? 5 : MIN_MATURE_POSTS_PER_ARM;
+  const maxDays = input.variable === "opening_line" ? 28 : MAX_DAYS;
+  const enough = input.rewardsA.length >= minPosts && input.rewardsB.length >= minPosts;
 
   if (days < MIN_DAYS) {
     return { status: "not_ready", recommendation: "continue", leader, probLeaderBetter: pLeader, reason: `未滿 ${MIN_DAYS} 天（已 ${days.toFixed(1)} 天），話題還在發酵，不下結論` };
   }
   if (enough && pLeader >= WIN_PROBABILITY && leader) {
-    return { status: "ready", recommendation: "conclude", leader, probLeaderBetter: pLeader, reason: `兩臂各有至少 ${MIN_MATURE_POSTS_PER_ARM} 篇成熟貼文，${leader} 領先的機率 ${(pLeader * 100).toFixed(0)}%` };
+    return { status: "ready", recommendation: "conclude", leader, probLeaderBetter: pLeader, reason: `兩臂各有至少 ${minPosts} 篇成熟貼文，${leader} 領先的機率 ${(pLeader * 100).toFixed(0)}%` };
   }
-  if (days >= MAX_DAYS) {
-    const why = !enough ? `到期仍有臂的成熟貼文不足 ${MIN_MATURE_POSTS_PER_ARM} 篇（A ${input.rewardsA.length}、B ${input.rewardsB.length}）` : `差距不夠明顯（領先機率 ${(pLeader * 100).toFixed(0)}%，門檻 ${(WIN_PROBABILITY * 100).toFixed(0)}%）`;
+  if (days >= maxDays) {
+    const why = !enough ? `到期仍有臂的成熟貼文不足 ${minPosts} 篇（A ${input.rewardsA.length}、B ${input.rewardsB.length}）` : `差距不夠明顯（領先機率 ${(pLeader * 100).toFixed(0)}%，門檻 ${(WIN_PROBABILITY * 100).toFixed(0)}%）`;
     return { status: "ready", recommendation: "inconclusive", leader, probLeaderBetter: pLeader, reason: `${why}，結案但不宣告勝者，維持現有方向` };
   }
-  return { status: "not_ready", recommendation: "continue", leader, probLeaderBetter: pLeader, reason: enough ? `差距還不夠明顯（領先機率 ${(pLeader * 100).toFixed(0)}%），繼續觀察到第 ${MAX_DAYS} 天` : `成熟貼文還不足（A ${input.rewardsA.length}、B ${input.rewardsB.length}，各需 ${MIN_MATURE_POSTS_PER_ARM}），繼續觀察` };
+  return { status: "not_ready", recommendation: "continue", leader, probLeaderBetter: pLeader, reason: enough ? `差距還不夠明顯（領先機率 ${(pLeader * 100).toFixed(0)}%），繼續觀察到第 ${maxDays} 天` : `成熟貼文還不足（A ${input.rewardsA.length}、B ${input.rewardsB.length}，各需 ${minPosts}），繼續觀察` };
 }
 
 // ───────────── 分析員輸出（POST /api/experiment/decision）驗證 ─────────────
@@ -258,7 +262,7 @@ export function parseDecision(raw: unknown): { ok: true; value: ParsedDecision }
   if (body.start !== undefined && body.start !== null) {
     const row = body.start as Record<string, unknown>;
     if (!EXPERIMENT_BRANDS.includes(row.brand as ExperimentBrand)) errors.push("start.brand 必須是 nas、abl 或 i8");
-    else if (!EXPERIMENT_VARIABLES.includes(row.variable as ExperimentVariable)) errors.push("start.variable 必須是 structure 或 genre");
+    else if (!EXPERIMENT_VARIABLES.includes(row.variable as ExperimentVariable)) errors.push("start.variable 必須是 structure、genre 或 opening_line");
     else if (typeof row.arm_a !== "string" || typeof row.arm_b !== "string" || !isKnownArm(String(row.variable), row.arm_a) || !isKnownArm(String(row.variable), row.arm_b)) errors.push("start 的 arm_a、arm_b 必須是該變數已定義的臂");
     else if (row.arm_a === row.arm_b) errors.push("start 的兩個臂不可相同");
     else start = { brand: row.brand as ExperimentBrand, variable: row.variable as ExperimentVariable, armA: row.arm_a as string, armB: row.arm_b as string };

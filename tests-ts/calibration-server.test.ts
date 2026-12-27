@@ -82,6 +82,8 @@ async function main() {
     done("structure", "story_open", "question_open", "story_open", "2026-10-20T00:00:00Z"),
     done("structure", "story_open", "claim_open", "story_open", "2026-10-28T00:00:00Z"),
     done("genre", "breakdown", "stance", "stance", "2026-11-08T00:00:00Z"),
+    done("opening_line", "reader_words", "scene", null, "2026-11-10T00:00:00Z"),
+    done("opening_line", "reader_words", "question", null, "2026-11-12T00:00:00Z"),
   ];
   alertRows = [];
   calls.length = 0;

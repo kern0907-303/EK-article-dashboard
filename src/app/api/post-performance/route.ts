@@ -1,3 +1,4 @@
+import { openingPerformanceSummary } from "@/lib/experiment-server";
 import { NextResponse } from "next/server";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { fbResultsContain } from "@/lib/post-attribution";
@@ -144,7 +145,8 @@ export async function GET() {
     }
 
     result.sort((a, b) => Date.parse(String(b.publishedAt)) - Date.parse(String(a.publishedAt)));
-    return NextResponse.json({ success: true, generatedAt: new Date().toISOString(), posts: result });
+    const openingExperiments = await openingPerformanceSummary().catch(() => null);
+    return NextResponse.json({ success: true, generatedAt: new Date().toISOString(), posts: result, openingExperiments });
   } catch (error) {
     const message = error instanceof Error ? error.message : "逐篇成效查詢失敗";
     console.error("[post-performance] query failed:", message.slice(0, 240));

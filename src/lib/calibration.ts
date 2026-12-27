@@ -94,9 +94,9 @@ export function controlVsTreated(posts: RewardPost[], now: Date, epochMs: number
 export interface FinishedExperiment { brand: string; variable: string; arm_a: string; arm_b: string; status: string; winner: string | null; concluded_at?: string | null; started_at?: string }
 export interface Candidate { variable: string; armA: string; armB: string }
 
-export const VARIABLE_ORDER = ["structure", "genre"] as const;
+export const VARIABLE_ORDER = ["structure", "genre", "opening_line"] as const;
 /** 對照（預設）臂：沒有勝者時，新實驗用它當 arm_a */
-export const DEFAULT_ARM: Record<string, string> = { structure: "story_open", genre: "breakdown" };
+export const DEFAULT_ARM: Record<string, string> = { structure: "story_open", genre: "breakdown", opening_line: "reader_words" };
 
 /**
  * 沒有進行中實驗的品牌，下一個該測什麼。
@@ -137,7 +137,7 @@ export const brandName = (brand: ExperimentBrand) => BRAND_NAME[brand];
 const STAGNANT_TEXT =
   "連續兩個 14 天窗口，成效提升都不到 10%。實驗只能調整寫法，改不了有沒有人看到。建議你選一個方向：一、換題材（看題材成效標籤與海巡素材）；二、檢查發文時間與圖卡；三、暫停實驗，回到原本流程。";
 const NO_PAIRS_TEXT =
-  "目前可測的臂組合都測完了，沒有新的實驗可以自動開。需要你決定要新增什麼測試變數（例如長度、行動呼籲、圖卡風格）。";
+  "目前可測的臂組合都測完了。建議下一步測試行動呼籲、長度、圖片風格。";
 
 export function buildAlerts(input: {
   brandStatus: Record<ExperimentBrand, BrandTrendStatus>;
@@ -151,7 +151,7 @@ export function buildAlerts(input: {
       alerts.push({ code: "stagnant", brand, shared: STAGNANT_TEXT, message: `${BRAND_NAME[brand]}連續兩個 14 天窗口，成效提升都不到 10%。實驗只能調整寫法，改不了有沒有人看到。建議你選一個方向：一、換題材（看題材成效標籤與海巡素材）；二、檢查發文時間與圖卡；三、暫停實驗，回到原本流程。` });
     }
     if (!input.hasRunning[brand] && input.candidates[brand] === null) {
-      alerts.push({ code: "no_untested_pairs", brand, shared: NO_PAIRS_TEXT, message: `${BRAND_NAME[brand]}目前可測的臂組合都測完了，沒有新的實驗可以自動開。需要你決定要新增什麼測試變數（例如長度、行動呼籲、圖卡風格）。` });
+      alerts.push({ code: "no_untested_pairs", brand, shared: NO_PAIRS_TEXT, message: `${BRAND_NAME[brand]}目前可測的臂組合都測完了。建議下一步測試行動呼籲、長度、圖片風格。` });
     }
   }
   if (input.controlBeatsTreated) {

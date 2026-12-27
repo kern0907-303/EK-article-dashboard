@@ -72,6 +72,11 @@ function fmtDateTime(ms: number | string | null): string {
   return d.toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false });
 }
 
+interface OpeningPerformance {
+  brand: string; days: number;
+  a: { label: string; count: number; relative: number | null };
+  b: { label: string; count: number; relative: number | null };
+}
 interface PostPerformanceRow {
   queueId: string;
   postId: string;
@@ -89,6 +94,7 @@ const BRAND_NAME: Record<string, string> = { abl: "ABL", nas: "NAS", i8: "I8", e
 
 function PostPerformanceSection({ initialBrandKey }: { initialBrandKey: string | null }) {
   const [rows, setRows] = useState<PostPerformanceRow[]>([]);
+  const [opening, setOpening] = useState<OpeningPerformance[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [brandFilter, setBrandFilter] = useState(initialBrandKey && initialBrandKey !== "erick" ? initialBrandKey : "all");
@@ -98,9 +104,9 @@ function PostPerformanceSection({ initialBrandKey }: { initialBrandKey: string |
     let active = true;
     void fetch("/api/post-performance", { cache: "no-store" })
       .then(async (response) => {
-        const data = await response.json() as { success?: boolean; posts?: PostPerformanceRow[]; error?: string };
+        const data = await response.json() as { success?: boolean; posts?: PostPerformanceRow[]; openingExperiments?: OpeningPerformance[] | null; error?: string };
         if (!response.ok || !data.success) throw new Error(data.error || `讀取失敗（${response.status}）`);
-        if (active) { setRows(Array.isArray(data.posts) ? data.posts : []); setError(null); }
+        if (active) { setRows(Array.isArray(data.posts) ? data.posts : []); setOpening(data.openingExperiments ?? null); setError(null); }
       })
       .catch((reason: unknown) => {
         if (active) setError(reason instanceof Error ? reason.message : "逐篇成效讀取失敗");
@@ -117,6 +123,14 @@ function PostPerformanceSection({ initialBrandKey }: { initialBrandKey: string |
 
   return (
     <section>
+      <div className="mb-4 rounded-xl border border-slate-800 p-3 text-xs text-slate-300">
+        <h4 className="font-bold">開頭第一句實驗</h4>
+        {opening === null ? <p>實驗資料暫時無法讀取</p> :
+          opening.filter(e => (initialBrandKey === null || initialBrandKey === "all" || e.brand === initialBrandKey) && (brandFilter === "all" || e.brand === brandFilter)).length === 0
+            ? <p>目前沒有進行中的實驗</p>
+            : opening.filter(e => (initialBrandKey === null || initialBrandKey === "all" || e.brand === initialBrandKey) && (brandFilter === "all" || e.brand === brandFilter)).map(e =>
+              <p key={e.brand}>{BRAND_NAME[e.brand] || e.brand} 第 {e.days} 天，{e.a.label} {e.a.count} 篇，{e.a.relative === null ? "尚無成效" : e.a.relative.toFixed(2) + " 倍"}，{e.b.label} {e.b.count} 篇，{e.b.relative === null ? "尚無成效" : e.b.relative.toFixed(2) + " 倍"}</p>)}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div>
           <h4 className="text-xs font-bold text-slate-300">每篇成效（{filtered.length}）</h4>

@@ -1,3 +1,5 @@
+import { OPENING_ARMS, eligibleOpeningPost, openingLabel, selectOpeningArm, isOpeningArm, type OpeningArm } from "@/lib/opening-line-experiment";
+import { THREADS_METHOD_VERSION } from "@/data/skills/threads-method";
 // 成效回流實驗的伺服器端：快照寫入、報告、分析員決策套用、發文時查詢當天的實驗臂。
 // 只給伺服器端 API route 使用。所有規則寫在這裡與 experiment-arms.ts，不靠提示詞或 skill 約束分析員。
 import { timingSafeEqual } from "node:crypto";
@@ -45,7 +47,7 @@ interface ExperimentRow {
 }
 interface QueueRow {
   id: string; platform: Platform; brand: ExperimentBrand; content: string | null; result: { postId?: string } | null;
-  post_url: string | null; sent_at: string | null; experiment_json: { experiment_id?: string; arm?: string; variable?: string } | null;
+  post_url: string | null; sent_at: string | null; experiment_json: { experiment_id?: string; arm?: string; variable?: string; opening_line_text?: string; experiment_excluded?: boolean; revised_from_feedback?: boolean; threads_method_version?: string } | null;
 }
 interface FacebookQueueRow {
   id: string; brand_id: ExperimentBrand; results: Array<{ ok?: boolean; fbPostId?: string }> | null; sent_at: string | null;
@@ -93,6 +95,7 @@ export async function resolveExperimentArm(brand: string, scheduledAtIso: string
     const exps = await pipelineDb<ExperimentRow[]>("experiments", `id=eq.${encodeURIComponent(row.experiment_id)}&status=eq.running&select=id,variable,arm_a,arm_b`);
     const exp = exps[0];
     if (!exp || (row.arm !== exp.arm_a && row.arm !== exp.arm_b)) return null;
+    if (exp.variable === "opening_line") return null;
     let directive = armDirective(exp.variable, row.arm);
     // 文體實驗進行時，結構鎖在該品牌上一輪結構實驗的勝者（沒有勝者就不加結構指令，維持原流程）
     if (directive && exp.variable === "genre") {
@@ -232,6 +235,8 @@ async function loadState(now: Date) {
     if (!isExperimentPlatform(snap.platform)) continue;
     const q = queueById.get(queueId);
     if (!q || q.platform !== snap.platform) continue;
+    if (q.experiment_json?.variable === "opening_line" && (q.platform !== "threads" ||
+        !eligibleOpeningPost(q.content || "", q.experiment_json))) continue;
     const reward = rewardOf(snap.platform, snap);
     raw.push({ snap, q, reward });
     const key = `${snap.brand}:${snap.platform}`;
@@ -254,7 +259,7 @@ function verdictFor(exp: ExperimentRow, mature: MaturePost[], now: Date): { verd
   const b = mature.filter((m) => m.experimentId === exp.id && m.arm === exp.arm_b);
   const verdict = judgeExperiment({
     now, startedAt: new Date(exp.started_at), armA: exp.arm_a, armB: exp.arm_b,
-    rewardsA: a.map((m) => m.relative), rewardsB: b.map((m) => m.relative),
+    variable: exp.variable, rewardsA: a.map((m) => m.relative), rewardsB: b.map((m) => m.relative),
   });
   return { verdict, a, b };
 }
@@ -284,6 +289,7 @@ export async function buildReport(now = new Date()) {
     rules: { min_days: MIN_DAYS, max_days: MAX_DAYS, min_mature_posts_per_arm: MIN_MATURE_POSTS_PER_ARM, mature_hours: MATURE_HOURS, win_probability: WIN_PROBABILITY, max_ahead_days: MAX_AHEAD_DAYS },
     available_structure_arms: ["story_open", "question_open", "claim_open"],
     available_genre_arms: Object.keys(GENRE_ARMS),
+    available_opening_arms: Object.keys(OPENING_ARMS),
     running_experiments: experiments,
     recent_finished: state.experiments.filter((e) => e.status !== "running").slice(0, 5).map((e) => ({ experiment_id: e.id, brand: e.brand, arm_a: e.arm_a, arm_b: e.arm_b, status: e.status, winner: e.winner, note: e.decision_note })),
     brands_without_running_experiment: EXPERIMENT_BRANDS.filter((brand) => !running.some((e) => e.brand === brand)),
@@ -311,7 +317,7 @@ function computeCalibration(state: Awaited<ReturnType<typeof loadState>>, now: D
   const candidates = {} as Record<ExperimentBrand, ReturnType<typeof nextCandidate>>;
   const hasRunning = {} as Record<ExperimentBrand, boolean>;
   const controlDays: Record<string, string[]> = {};
-  const armsMap = { structure: Object.keys(STRUCTURE_ARMS), genre: Object.keys(GENRE_ARMS) };
+  const armsMap = { structure: Object.keys(STRUCTURE_ARMS), genre: Object.keys(GENRE_ARMS), opening_line: Object.keys(OPENING_ARMS) };
   const today = taipeiDate(now);
   for (const brand of EXPERIMENT_BRANDS) {
     const results = PLATFORMS.map((platform) => ({ platform, result: trendFor(posts.filter((p) => p.brand === brand && p.platform === platform), now) }));
@@ -439,9 +445,11 @@ export async function applyDecision(raw: unknown, now = new Date()): Promise<Dec
   const concludedNow = new Set<string>();
   const plannedConclusions: { exp: ExperimentRow; status: "concluded" | "inconclusive"; winner: string | null; note: string }[] = [];
 
+  if (d.start?.variable === "opening_line") errors.push("這個變數由伺服器自動執行");
   for (const c of d.conclude) {
     const exp = byId.get(c.experimentId);
     if (!exp) { errors.push(`找不到實驗 ${c.experimentId}`); continue; }
+    if (exp.variable === "opening_line") { errors.push("這個變數由伺服器自動執行"); continue; }
     if (exp.status !== "running") { errors.push(`實驗 ${c.experimentId} 已不是進行中`); continue; }
     const { verdict } = verdictFor(exp, state.mature, now);
     if (verdict.recommendation === "continue") { errors.push(`實驗 ${c.experimentId} 現在不能結案：${verdict.reason}`); continue; }
@@ -571,4 +579,92 @@ export async function getTopicLabels(now = new Date()): Promise<Record<string, P
     console.error("[experiment] getTopicLabels failed:", safeMessage(error));
     return {};
   }
+}
+
+export const openingExperimentEnabled = () => process.env.OPENING_EXPERIMENT_ENABLED === "true";
+const openingVersionNote = (version: string) => `threads_method_version=${version}`;
+export interface OpeningAssignment { experimentId: string; arm: OpeningArm }
+export async function resolveThreadsOpening(brand: ExperimentBrand, scheduledAt: string): Promise<OpeningAssignment | null> {
+  if (!openingExperimentEnabled() || isControlDay(brand, taipeiDate(scheduledAt))) return null;
+  try {
+    const exps = await pipelineDb<ExperimentRow[]>("experiments", `brand=eq.${brand}&status=eq.running&variable=eq.opening_line&select=*&limit=1`);
+    const exp = exps[0];
+    if (!exp || exp.decision_note !== openingVersionNote(THREADS_METHOD_VERSION) || !isOpeningArm(exp.arm_a) || !isOpeningArm(exp.arm_b)) return null;
+    const rows = await pipelineDb<Array<{ status: string; scheduled_at: string; experiment_json: QueueRow["experiment_json"]; content: string }>>(
+      "social_publish_queue", `brand=eq.${brand}&platform=eq.threads&status=in.(pending,sending,sent)&experiment_json->>experiment_id=eq.${exp.id}&select=status,scheduled_at,experiment_json,content&order=scheduled_at.desc&limit=1000`
+    );
+    const arm = selectOpeningArm(exp.arm_a, exp.arm_b, rows.map(r => ({
+      arm: r.experiment_json?.arm, status: r.status, time: r.scheduled_at,
+      excluded: !eligibleOpeningPost(r.content, r.experiment_json || {}),
+    })));
+    return isOpeningArm(arm) ? { experimentId: exp.id, arm } : null;
+  } catch { console.error("[opening] 分組查詢失敗，沿用原流程"); return null; }
+}
+
+async function startOpening(brand: ExperimentBrand, a: string, b: string, now: Date) {
+  try {
+    await pipelineDb("experiments", "", { method: "POST", body: JSON.stringify({
+      brand, variable: "opening_line", arm_a: a, arm_b: b, status: "running",
+      started_at: now.toISOString(), decision_note: openingVersionNote(THREADS_METHOD_VERSION),
+    }) });
+  } catch (error) {
+    if (String(error).includes("23505") || String(error).includes("experiments_one_running_per_brand")) return;
+    throw error;
+  }
+}
+
+/** Daily server-owned lifecycle. A unique partial index arbitrates concurrent starts. */
+export async function runOpeningExperiments(now = new Date()) {
+  if (!openingExperimentEnabled()) return { enabled: false };
+  const outcomes: Record<string, string> = {};
+  for (const brand of EXPERIMENT_BRANDS) {
+    try {
+      let state = await loadState(now);
+      const running = state.experiments.find(e => e.brand === brand && e.status === "running");
+      if (running && running.variable === "opening_line") {
+        if (running.decision_note !== openingVersionNote(THREADS_METHOD_VERSION)) {
+          const changed = await pipelineDb<ExperimentRow[]>("experiments", `id=eq.${running.id}&status=eq.running`, {
+            method: "PATCH", body: JSON.stringify({ status: "cancelled", winner: null, decision_note: "寫法版本更換", concluded_at: now.toISOString() }),
+          });
+          if (changed.length) await startOpening(brand, running.arm_a, running.arm_b, now);
+          outcomes[brand] = "版本更換，重新開始同組";
+          continue;
+        }
+        const { verdict, a, b } = verdictFor(running, state.mature.filter(m => m.platform === "threads"), now);
+        if (verdict.recommendation === "continue") { outcomes[brand] = "繼續觀察"; continue; }
+        const winner = verdict.recommendation === "conclude" ? verdict.leader : null;
+        const changed = await pipelineDb<ExperimentRow[]>("experiments", `id=eq.${running.id}&status=eq.running`, {
+          method: "PATCH", body: JSON.stringify({ status: winner ? "concluded" : "inconclusive", winner,
+            decision_note: `${openingVersionNote(THREADS_METHOD_VERSION)}，${verdict.reason}`.slice(0, 400), concluded_at: now.toISOString() }),
+        });
+        if (changed.length) {
+          const avg = (xs: MaturePost[]) => xs.length ? xs.reduce((sum, x) => sum + x.relative, 0) / xs.length : 0;
+          const ratio = avg(a) > 0 && avg(b) > 0 ? Math.max(avg(a), avg(b)) / Math.min(avg(a), avg(b)) : null;
+          const message = `${brandName(brand)}開頭實驗結案。本輪比較結果。\n${openingLabel(running.arm_a)} ${a.length} 篇，${openingLabel(running.arm_b)} ${b.length} 篇。\n${winner ? `${openingLabel(winner)}較好${ratio ? `，相對成效約 ${ratio.toFixed(2)} 倍` : ""}。` : "這一輪比不出來。"}`;
+          const token = process.env.TELEGRAM_BOT_TOKEN, chatId = process.env.TELEGRAM_CHAT_ID;
+          if (token && chatId) await sendTelegramMessage({ token, chatId, message });
+        }
+        state = await loadState(now);
+      } else if (running) { outcomes[brand] = "其他實驗進行中"; continue; }
+      const candidate = nextCandidate(brand, state.experiments, {
+        structure: Object.keys(STRUCTURE_ARMS), genre: Object.keys(GENRE_ARMS), opening_line: Object.keys(OPENING_ARMS),
+      });
+      if (candidate?.variable === "opening_line") {
+        await startOpening(brand, candidate.armA, candidate.armB, now);
+        outcomes[brand] = "已開啟或已有進行中的實驗";
+      } else outcomes[brand] = "無待開啟的開頭實驗";
+    } catch { outcomes[brand] = "本品牌處理失敗"; console.error("[opening] 品牌流程失敗", brand); }
+  }
+  return { enabled: true, outcomes };
+}
+
+export async function openingPerformanceSummary(now = new Date()) {
+  const state = await loadState(now);
+  return state.experiments.filter(e => e.variable === "opening_line" && e.status === "running").map(e => {
+    const { a, b } = verdictFor(e, state.mature.filter(m => m.platform === "threads"), now);
+    const avg = (xs: MaturePost[]) => xs.length ? xs.reduce((sum, x) => sum + x.relative, 0) / xs.length : null;
+    return { brand: e.brand, days: Math.max(1, Math.floor((now.getTime() - Date.parse(e.started_at)) / DAY_MS) + 1),
+      a: { label: openingLabel(e.arm_a), count: a.length, relative: avg(a) },
+      b: { label: openingLabel(e.arm_b), count: b.length, relative: avg(b) } };
+  });
 }

@@ -1,3 +1,4 @@
+import { OPENING_ARMS, type OpeningArm } from "@/lib/opening-line-experiment";
 import { ERICK_BANNED_OPENER as THREADS_BANNED_HOOK, ERICK_OPENERS, checkErickRules, erickHardIssues, erickRewriteReasons } from "@/data/skills/erick-corrections";
 import { FLOW_STRUCTURES } from "@/data/skills/flow-structures";
 import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId } from "@/data/skills/opening-styles";
@@ -220,17 +221,23 @@ export function buildThreadsSelectionPrompt(brand: ThreadsBrand, sceneSummary: s
   ].join("\n");
 }
 
-export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSummary: string; structureType: ThreadsStructureId; hookId: ThreadsHookId }): string {
+export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSummary: string; structureType: ThreadsStructureId; hookId: ThreadsHookId; openingArm?: OpeningArm }): string {
   const skeleton = threadsStructureSkeleton(input.structureType);
   const hook = OPENING_STYLES[input.hookId];
   return [
     `題目場面摘要（只轉述場面，不帶原文帳號或原句）：${input.sceneSummary}`,
     "不要省略摘要中明確出現的行業、職業或身分；若標記原文未說明行業，不可自行補猜。",
     `品牌與受眾：${threadsBrandContext(input.brand)}`,
-    `本篇固定鉤子：${input.hookId}（${hook.name}）。第一段依這個鉤子寫，規則：${hook.rule}`,
-    `鉤子語感參考（不可照抄）：${hook.examples.join("｜")}`,
+    ...(input.openingArm ? [
+      `第一句依此規則寫：${OPENING_ARMS[input.openingArm].rule}`,
+      `語感參考（不可照抄）：${OPENING_ARMS[input.openingArm].examples.join("、")}`,
+      "第一句只依上述規則，骨幹的開場步從第二段開始用。",
+    ] : [
+      `本篇固定鉤子：${input.hookId}（${hook.name}）。第一段依這個鉤子寫，規則：${hook.rule}`,
+      `鉤子語感參考（不可照抄）：${hook.examples.join("｜")}`,
+    ]),
     "接話五步：",
-    ...THREADS_REPLY_STEPS.map((step, index) => `${index + 1}. ${step}`),
+    ...THREADS_REPLY_STEPS.map((step, index) => `${index + 1}. ${input.openingArm && index === 0 ? "鉤子：第一句單獨成段，25 個字以內，依所選開頭規則，不交代背景。" : step}`),
     `該型 Threads 骨幹（三步，${input.structureType} ${skeleton.name}；每步只保留一個動作）：`,
     `開場步：${skeleton.opening}`,
     `關鍵句：${skeleton.keySentence}`,

@@ -1,3 +1,5 @@
+import { firstOpeningLine, openingLineIssue, isOpeningArm, type OpeningArm } from "@/lib/opening-line-experiment";
+import { resolveThreadsOpening } from "@/lib/experiment-server";
 import { checkErickRules, erickHardIssues, erickMinorTitles, erickRuleMetadata } from "@/data/skills/erick-corrections";
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
@@ -53,8 +55,13 @@ type MeteredThreadsCall = (prompt: string, kind: ThreadsCallKind, options?: {
   once?: boolean; system?: TextModelSystem; fields?: Array<[string, string]>; brand?: ThreadsBrand;
 }) => Promise<string>;
 
-function createMeteredThreadsCall(usageCalls: ThreadsUsageCall[]): MeteredThreadsCall {
+function createMeteredThreadsCall(usageCalls: ThreadsUsageCall[], budgetUsd?: number): MeteredThreadsCall {
   return async (prompt, kind, options = {}) => {
+      if (budgetUsd !== undefined) {
+        if (usageCalls.some(c => c.estimatedCostUsd === null)) throw new Error("模型費用無法確認，停止預演");
+        const spent = usageCalls.reduce((n, c) => n + (c.estimatedCostUsd || 0), 0);
+        if (spent + 0.15 > budgetUsd) throw new Error("預演費用接近上限，停止預演");
+      }
       const separated = options.fields
         ? (options.brand ? separateThreadsPrompt(prompt, options.fields, options.brand) : separateThreadsPrompt(prompt, options.fields))
         : null;
@@ -140,15 +147,15 @@ function threadsQualityReasons(post: { post: string; exampleAnswers: boolean[]; 
   ].filter((reason, index, all) => all.indexOf(reason) === index);
 }
 
-async function writePost(brand: ThreadsBrand, sceneSummary: string, structureType: ThreadsStructureId, hookId: ThreadsHookId, call: MeteredThreadsCall) {
-  const basePrompt = buildThreadsWritingPrompt({ brand, sceneSummary, structureType, hookId });
+async function writePost(brand: ThreadsBrand, sceneSummary: string, structureType: ThreadsStructureId, hookId: ThreadsHookId, call: MeteredThreadsCall, openingArm?: OpeningArm) {
+  const basePrompt = buildThreadsWritingPrompt({ brand, sceneSummary, structureType, hookId, ...(openingArm ? { openingArm } : {}) });
   const fields: Array<[string, string]> = [["題目場面摘要", sceneSummary]];
   const writeCall = (prompt: string, kind: ThreadsCallKind, extra: Array<[string, string]> = []) =>
     call(prompt, kind, { fields: [...fields, ...extra], brand });
   const extract = (text: string) => extractPost(text, basePrompt, (prompt) => writeCall(prompt, "json_repair", [["原回覆", text.slice(0, 4000)]]));
   const rawFirst = await extract(await writeCall(basePrompt, "writing"));
   const prepared = await prepareThreadsFirstDraft(rawFirst,
-    (post) => threadsQualityReasons(post, brand, sceneSummary, hookId),
+    (post) => [...threadsQualityReasons(post, brand, sceneSummary, hookId), ...(openingArm && openingLineIssue(post.post, openingArm) ? [openingLineIssue(post.post, openingArm)!] : [])],
     async (post, reasons) => {
       const reason = reasons.join("；");
       return extract(await writeCall(buildThreadsRewritePrompt({ basePrompt, draft: post.post, reason }), "rewrite", [["上一版正文", post.post], ["檢查原因", reason]]));
@@ -163,7 +170,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const reviewResult = await reviewWithRewrites({
     post: final,
     maxRewrites: Math.max(0, 2 - rewriteCount),
-    hardCheck: (post) => threadsQualityReasons(post, brand, sceneSummary, hookId),
+    hardCheck: (post) => [...threadsQualityReasons(post, brand, sceneSummary, hookId), ...(openingArm && openingLineIssue(post.post, openingArm) ? [openingLineIssue(post.post, openingArm)!] : [])],
     review: async (post, hardIssues) => {
       try {
         const prompt = buildContentReviewPrompt({
@@ -283,17 +290,23 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
 }
 
 /** 無副作用試稿入口：只呼叫模型，不讀寫 Supabase、排程佇列或 Telegram。 */
-export async function previewThreadsDraft(input: { brand: ThreadsBrand; sceneSummary: string }): Promise<{ post: string; structureType: ThreadsStructureId; hookId: ThreadsHookId; qa: Record<string, any>; reviewHistory: Array<Record<string, any>> }> {
+export async function previewThreadsDraft(input: { brand: ThreadsBrand; sceneSummary: string; openingArm?: OpeningArm; selection?: { structureType: ThreadsStructureId; hookId: ThreadsHookId }; budgetUsd?: number; onUsage?: (usage: ThreadsUsageCall[]) => void }): Promise<{ post: string; structureType: ThreadsStructureId; hookId: ThreadsHookId; qa: Record<string, any>; reviewHistory: Array<Record<string, any>> }> {
   const sceneSummary = buildThreadsSceneSummary(input.sceneSummary);
   if (!sceneSummary) throw new Error("題目場面摘要為空");
   const usageCalls: ThreadsUsageCall[] = [];
-  const call = createMeteredThreadsCall(usageCalls);
+  const call = createMeteredThreadsCall(usageCalls, input.budgetUsd);
+  try {
   const topics = [{ id: "preview", summary: sceneSummary }];
-  const prompt = buildBatchSelectionPrompt(input.brand, [{ number: 1, summary: sceneSummary }]);
-  const decision = parseBatchSelection(parseObject(await call(prompt.user, "selection", { system: prompt.system, brand: input.brand })), topics, new Date().toISOString());
-  if (!decision.chosen) throw new Error(`題目未通過選題三問或型別／鉤子無效：${JSON.stringify(decision.attempts)}`);
-  const written = await writePost(input.brand, sceneSummary, decision.chosen.structureType, decision.chosen.hookId, call);
-  return { ...written, qa: { ...written.qa, model_usage: summarizeThreadsUsage(usageCalls) }, structureType: decision.chosen.structureType, hookId: decision.chosen.hookId };
+  let chosen = input.selection;
+  if (!chosen) {
+    const prompt = buildBatchSelectionPrompt(input.brand, [{ number: 1, summary: sceneSummary }]);
+    const decision = parseBatchSelection(parseObject(await call(prompt.user, "selection", { system: prompt.system, brand: input.brand })), topics, new Date().toISOString());
+    if (!decision.chosen) throw new Error("題目未通過選題三問或型別鉤子檢查");
+    chosen = decision.chosen;
+  }
+  const written = await writePost(input.brand, sceneSummary, chosen.structureType, chosen.hookId, call, input.openingArm);
+  return { ...written, qa: { ...written.qa, model_usage: summarizeThreadsUsage(usageCalls) }, structureType: chosen.structureType, hookId: chosen.hookId };
+  } finally { input.onUsage?.(usageCalls); }
 }
 
 async function updateRun(id: string, fields: Record<string, unknown>, status?: string, extraQuery = "") {
@@ -601,7 +614,8 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   const hookId = THREADS_HOOK_IDS.find((id) => id === hookCandidate);
   if (!structureType || !hookId) throw new Error("原產稿結構或鉤子資料不完整，無法安全重寫");
 
-  const basePrompt = buildThreadsWritingPrompt({ brand: claim.brand, sceneSummary: factSource, structureType, hookId });
+  const openingArm = claim.experiment_json?.variable === "opening_line" && isOpeningArm(claim.experiment_json?.arm) ? claim.experiment_json.arm : undefined;
+  const basePrompt = buildThreadsWritingPrompt({ brand: claim.brand, sceneSummary: factSource, structureType, hookId, ...(openingArm ? { openingArm } : {}) });
   const modelCalls: TextModelCallUsage[] = [];
   const callText = async (prompt: string): Promise<string> => {
     try {
@@ -631,7 +645,7 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   const reviewResult = await reviewWithRewrites({
     post: first,
     maxRewrites: 1,
-    hardCheck: (post) => threadsQualityReasons(post, claim.brand, factSource, hookId),
+    hardCheck: (post) => [...threadsQualityReasons(post, claim.brand, factSource, hookId), ...(openingArm && openingLineIssue(post.post, openingArm) ? [openingLineIssue(post.post, openingArm)!] : [])],
     review: async (post, hardIssues) => {
       try {
         const prompt = buildThreadsFeedbackReviewPrompt(buildContentReviewPrompt({
@@ -816,8 +830,14 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
         continue;
       }
       const sceneSummary = buildThreadsSceneSummary(selected.topic.summary);
-      const written = await writePost(brand, sceneSummary, selected.selection.structureType, selected.selection.hookId, meteredCall);
+      const opening = await resolveThreadsOpening(brand, threadsScheduledAt(postingDate, brand));
+      const written = await writePost(brand, sceneSummary, selected.selection.structureType, selected.selection.hookId, meteredCall, opening?.arm);
       const qa: Record<string, any> = { ...written.qa, hook_id: selected.selection.hookId, selection_all_questions_passed: true, selection_attempt_count: selected.attempts.length };
+      if (opening) qa.opening_experiment = {
+        experiment_id: opening.experimentId, variable: "opening_line", arm: opening.arm,
+        opening_line_text: firstOpeningLine(written.post),
+        experiment_excluded: !!openingLineIssue(written.post, opening.arm),
+      };
       qa.model_usage = summarizeThreadsUsage(usageCalls);
       qa.weekly_first_draft_rejection_counts = weeklyRejectionCounts(history, qa.first_draft_rejection_counts || {});
       qa.warning_hit_rates = await getHistoricalHitRates(brand, qa);
