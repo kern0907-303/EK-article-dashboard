@@ -98,6 +98,7 @@ void (async () => {
   assert.ok(!routeSource.includes("模型没有回传可读取的 JSON"), "不可再把所有錯誤混成舊訊息");
   assert.match(SYSTEM, /能量/, "SYSTEM 應明確告訴模型避開能量紅線");
   assert.match(SYSTEM, /卡住/, "SYSTEM 應明確告訴模型避開卡字紅線");
+  assert.match(SYSTEM, /语气要有温度/, "SYSTEM 应要求文章有温度");
   assert.match(SYSTEM, /正文 1800 到 2300 字（不含标题与图片描述，写不满 1800 字视为未完成）/);
   assert.match(SYSTEM, /正文少于 1800 字视为未完成，请继续写满/);
   const supplementBase: WechatBlock[] = [{ type: "p", text: "原有段落" }, { type: "image", url: "", alt: "图一", prompt: "one" }, { type: "h2", text: "标题" }, { type: "image", url: "", alt: "图二", prompt: "two" }];
