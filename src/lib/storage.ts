@@ -101,6 +101,8 @@ export interface WorkspaceData {
   story_argument_meta?: import("@/data/skills/story-argument").StoryArgumentMeta | null;
   /** 這篇用了哪一型流量結構（2026-11-13 起所有新生成的文章都有），對照檢視會用到 */
   flow_structure_meta?: { id: string; name: string; family: string; prompt_version: string } | null;
+  /** D8 電影呼應選用的查證電影（只存 metadata，不進正文或 Google Sheet） */
+  movie_card_meta?: { id: string; title: string; selected_at?: number } | null;
   /** 各平台社群文案的時間戳記：generated_at = AI 生成/改寫時間，edited_at = 手動編輯儲存時間（毫秒） */
   social_copy_meta?: Record<string, { generated_at?: number; edited_at?: number }>;
   /** FB 長文生成後的去 AI 味審稿紀錄，顯示在文章外，不會混進正文。 */

@@ -6,6 +6,7 @@ import { checkErickRules, erickHardIssues } from "@/data/skills/erick-correction
 // 純函式、不依賴伺服器環境，方便單獨測試。
 
 import { THREADS_PLATFORM_MAX_CHARS } from "@/lib/social-drift";
+import { D8_FICTION_DISCLAIMER } from "@/data/skills/d8-rules";
 
 export type GateLevel = "block" | "warn";
 export interface GateIssue { level: GateLevel; code: string; message: string }
@@ -34,6 +35,13 @@ const TRAILING_BAD = /[，、：；,:;（(「『“]\s*$/;
 
 // 免責聲明類句子：品牌規則「文章裡不放故事情境為示意這類聲明」。含這些字樣的整句會被移除。
 const DISCLAIMER = /(故事)?情境(僅)?為示意|以上(故事|內容|情境)?(皆|均)?為虛構|純屬虛構|僅為示意|虛構情境|情境為虛構/;
+function hasInvalidDisclaimer(text: string): boolean {
+  const body = String(text || "");
+  const lines = body.split(/\r?\n/);
+  let last = lines.length - 1;
+  while (last >= 0 && !lines[last].trim()) last -= 1;
+  return lines.some((line, index) => DISCLAIMER.test(line) && !(index === last && line.trim() === D8_FICTION_DISCLAIMER));
+}
 // 跨篇預告：他明確說過不要出這種系列文。讀者多半只會看到其中一篇，
 // 被預告的那一篇他不會記得，也不一定讀得到，等於把結尾浪費在一個不會兌現的承諾上。
 // 提示詞已經禁止，這裡是機械保險，漏網的整句移除。
@@ -92,10 +100,11 @@ export function citedBookTitles(text: string): string[] {
  * 未經查證的引用。allowed 傳 null 代表這篇沒有拿到任何經過查證的出處，
  * 此時文章裡任何一本書都是違規。
  */
-export function unverifiedCitations(text: string, allowed: { title: string } | null): string[] {
+export function unverifiedCitations(text: string, allowed: { title: string } | null, allowedMovieTitles: readonly string[] = []): string[] {
   const titles = citedBookTitles(text);
-  if (!allowed?.title) return titles;
-  return titles.filter((title) => title !== allowed.title);
+  const allowedTitles = new Set([allowed?.title || "", ...allowedMovieTitles].filter(Boolean));
+  if (!allowedTitles.size) return titles;
+  return titles.filter((title) => !allowedTitles.has(title));
 }
 
 /**
@@ -110,10 +119,11 @@ export function unverifiedCitations(text: string, allowed: { title: string } | n
 export function stripUnapprovedCitations(
   text: string,
   approved: readonly string[],
+  allowedMovieTitles: readonly string[] = [],
 ): { text: string; removed: string[] } {
   const body = String(text || "");
   if (!approved.length || !body) return { text: body, removed: [] };
-  const allowed = new Set(approved.map((title) => title.trim()));
+  const allowed = new Set([...approved, ...allowedMovieTitles].map((title) => title.trim()).filter(Boolean));
   const removed = new Set<string>();
   const kept: string[] = [];
   for (const line of body.split("\n")) {
@@ -232,8 +242,11 @@ export function applyMechanicalFixes(text: string): { text: string; fixes: strin
   const lines = out.split("\n");
   const kept: string[] = [];
   let removed = 0;
-  for (const line of lines) {
-    if (!DISCLAIMER.test(line)) { kept.push(line); continue; }
+  let finalLineIndex = lines.length - 1;
+  while (finalLineIndex >= 0 && !lines[finalLineIndex].trim()) finalLineIndex -= 1;
+  for (const [index, line] of lines.entries()) {
+    const isFinalD8Disclaimer = index === finalLineIndex && line.trim() === D8_FICTION_DISCLAIMER;
+    if (!DISCLAIMER.test(line) || isFinalD8Disclaimer) { kept.push(line); continue; }
     const sentences = line.split(/(?<=[。！？])/);
     const rest = sentences.filter((sentence) => !DISCLAIMER.test(sentence)).join("").trim();
     removed += sentences.length - sentences.filter((sentence) => !DISCLAIMER.test(sentence)).length || 1;
@@ -322,7 +335,7 @@ export function checkFormat(text: string, platform: GatePlatform): GateIssue[] {
   const body = String(text || "");
   const limit = PLATFORM_LIMITS[platform];
   if (DASHES.test(body)) issues.push({ level: "block", code: "dash", message: "含有破折號，品牌文案一律不可使用" });
-  if (DISCLAIMER.test(body)) issues.push({ level: "block", code: "disclaimer", message: "含有免責聲明（例如故事情境為示意），文章裡不放這類聲明" });
+  if (hasInvalidDisclaimer(body)) issues.push({ level: "block", code: "disclaimer", message: "含有不在全文最後一行的免責聲明；D8 只允許最後一行是指定聲明" });
   BOOK_FOREIGN_NAME.lastIndex = 0;
   BOOK_FOREIGN_CLAUSE.lastIndex = 0;
   if (BOOK_FOREIGN_NAME.test(body) || BOOK_FOREIGN_CLAUSE.test(body)) issues.push({ level: "block", code: "book_foreign_name", message: "出現書的英文原名，書名只用中文寫法" });

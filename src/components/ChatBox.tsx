@@ -5,7 +5,8 @@ import { createPortal } from "react-dom";
 import { Send, Trash2, Bot, Sparkles, User, Copy, Settings2 } from "lucide-react";
 import { resolveEffectiveBrandId, subscribeToProjects } from "@/lib/projects-store";
 import { ChatMessage, subscribeToChat, saveChatMessage, saveWorkspace, clearChatHistory, subscribeToWorkspace } from "@/lib/storage";
-import { COPYWRITING_FRAMEWORKS } from "@/data/skills/frameworks";
+import { COPYWRITING_FRAMEWORKS, flowStructureOfFramework } from "@/data/skills/frameworks";
+import { findMovieCardForBrand, movieCardsForBrand, type MovieCard } from "@/data/skills/movie-cards";
 import { getWritingFrameworkOptions, getCitationName, getStoryArgumentSelectionError, isStoryArgumentCitationEligible, resolveStoryArgumentSelection, STORY_ARGUMENT_FRAMEWORK_ID, STORY_ARGUMENT_GENRE_NOTICE, STORY_ARGUMENT_VERSION_OPTIONS, STORY_ARGUMENT_CITATION_OPTIONS, KNOWLEDGE_DOMAIN_LABELS, type StoryArgumentVersion, type StoryArgumentCitationMode, type StoryArgumentSelection } from "@/data/skills/story-argument";
 import type { KnowledgeNoteDirectoryEntry } from "@/lib/knowledge-note-utils";
 import { genreAllowedForBrand, genresForBrand, GENRES, FUNNEL_LABEL, brandKeyFromId, type GenreId, type FunnelLevel, type GenreSettings, type BrandKey } from "@/data/skills/genres";
@@ -184,6 +185,10 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
 
   const [activePlat, setActivePlat] = useState("threads");
   const [activeFramework, setActiveFramework] = useState<string>("default");
+  const [selectedMovie, setSelectedMovie] = useState<MovieCard | null>(null);
+  const [movieRecommendations, setMovieRecommendations] = useState<Array<{ movie: MovieCard; reason: string; recentlyUsed: boolean }>>([]);
+  const [movieRecommendLoading, setMovieRecommendLoading] = useState(false);
+  const [movieRecommendError, setMovieRecommendError] = useState("");
   const [storyArgumentVersion, setStoryArgumentVersion] = useState<StoryArgumentVersion>("empathy");
   const [storyArgumentThesis, setStoryArgumentThesis] = useState("");
   const [storyCitationMode, setStoryCitationMode] = useState<StoryArgumentCitationMode>("auto");
@@ -205,6 +210,45 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
     if (!frameworkLoaded) return;
     try { localStorage.setItem("ek_active_framework", activeFramework); } catch {}
   }, [activeFramework, frameworkLoaded]);
+
+  const isD8 = flowStructureOfFramework(activeFramework) === "D8";
+  const availableMovies = movieCardsForBrand(currentBrandKey);
+  useEffect(() => {
+    if (!isD8) {
+      setSelectedMovie(null);
+      setMovieRecommendations([]);
+      return;
+    }
+    if (selectedMovie && !findMovieCardForBrand(selectedMovie.id, currentBrandKey)) setSelectedMovie(null);
+  }, [isD8, currentBrandKey, availableMovies, selectedMovie]);
+
+  const recommendMoviesForTopic = async () => {
+    if (!isD8 || !inputValue.trim()) {
+      setMovieRecommendError("請先輸入題目，再推薦電影。");
+      return;
+    }
+    setMovieRecommendLoading(true);
+    setMovieRecommendError("");
+    try {
+      const recent = (() => { try { return JSON.parse(localStorage.getItem(`ek_d8_movies_${currentBrandKey}`) || "[]"); } catch { return []; } })();
+      const response = await fetch("/api/movie-recommend", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ brand: currentBrandKey, topic: inputValue.trim(), recentIds: Array.isArray(recent) ? recent : [] }) });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || "電影推薦失敗");
+      setMovieRecommendations(Array.isArray(data.recommendations) ? data.recommendations : []);
+    } catch (error) {
+      setMovieRecommendError(error instanceof Error ? error.message : "電影推薦失敗");
+    } finally { setMovieRecommendLoading(false); }
+  };
+
+  const rememberSelectedMovie = () => {
+    if (!isD8 || !selectedMovie) return;
+    try {
+      const key = `ek_d8_movies_${currentBrandKey}`;
+      const previous = JSON.parse(localStorage.getItem(key) || "[]");
+      const ids = Array.isArray(previous) ? previous.filter((id): id is string => typeof id === "string") : [];
+      localStorage.setItem(key, JSON.stringify([selectedMovie.id, ...ids.filter((id) => id !== selectedMovie.id)].slice(0, 4)));
+    } catch {}
+  };
 
   // 只有故事論點使用知識目錄；API 僅回傳書目欄位，全文不會送到瀏覽器。
   useEffect(() => {
@@ -315,6 +359,7 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
               brandGuidelines: mergedGuidelines,
               platform: activePlat,
               copywritingFramework: activeFramework,
+              ...(isD8 && selectedMovie ? { movieCard: selectedMovie } : {}),
               ...(storyArgument ? { storyArgument } : {}),
               ...(genre ? { genre } : {})
             })
@@ -618,11 +663,13 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
     });
     const storyArgument = resolveStoryArgumentSelection(activeFramework, storyArgumentVersion, storyArgumentThesis, storyCitationMode, selectedKnowledgeNoteId);
     await dispatchExperts(subPrompts, signal, { settings, brandKey }, storyArgument);
+    rememberSelectedMovie();
   };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputValue.trim() || isLoading || isGenerating) return;
+    if (isD8 && !selectedMovie) { setMovieRecommendError("D8 電影呼應請先選一部電影。"); return; }
     if (!validateStoryArgumentSelection()) return;
 
     const userText = inputValue.trim();
@@ -702,6 +749,7 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
       if (result.dispatchData && result.dispatchData.subPrompts) {
         const storyArgument = resolveStoryArgumentSelection(activeFramework, storyArgumentVersion, storyArgumentThesis, storyCitationMode, selectedKnowledgeNoteId);
         await dispatchExperts(result.dispatchData.subPrompts, signal, undefined, storyArgument);
+        rememberSelectedMovie();
       }
     } catch (error: any) {
       if (error.name === 'AbortError') {
@@ -1052,6 +1100,26 @@ export default function ChatBox({ activeBrandId, activeBrandName, aiProvider }: 
               </option>
             ))}
           </select>
+            {isD8 && (
+              <div className="w-full rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void recommendMoviesForTopic()} disabled={movieRecommendLoading || !inputValue.trim()}>
+                    {movieRecommendLoading ? "推薦中…" : "推薦電影"}
+                  </Button>
+                  <select value={selectedMovie?.id || ""} onChange={(event) => setSelectedMovie(findMovieCardForBrand(event.target.value, currentBrandKey))} className="h-7 max-w-[14rem] text-[11px] bg-slate-800/80 text-slate-300 border border-slate-700/80 rounded-lg px-2">
+                    <option value="">請選一部電影（必填）</option>
+                    {availableMovies.map((movie) => <option key={movie.id} value={movie.id}>{movie.title}</option>)}
+                  </select>
+                </div>
+                {movieRecommendations.length > 0 && <div className="grid gap-1 text-[11px] text-slate-300">
+                  {movieRecommendations.map((item) => <button key={item.movie.id} type="button" onClick={() => setSelectedMovie(item.movie)} className={`rounded-md border p-2 text-left ${selectedMovie?.id === item.movie.id ? "border-amber-300 bg-amber-500/15" : "border-slate-700 bg-slate-900/60"}`}>
+                    <span className="font-semibold">{item.movie.title}</span>{item.recentlyUsed && <span className="ml-2 text-amber-300">最近用過</span>}<span className="ml-2 text-slate-400">{item.reason}</span>
+                  </button>)}
+                </div>}
+                {selectedMovie && <div className="text-[11px] text-emerald-300">已選：{selectedMovie.title}</div>}
+                {movieRecommendError && <div className="text-[11px] text-rose-300">{movieRecommendError}</div>}
+              </div>
+            )}
             {activeFramework === STORY_ARGUMENT_FRAMEWORK_ID && !settingsOpen && (
               <span className="text-[11px] text-amber-200/80 truncate" title={storySummary}>
                 {storySummary}

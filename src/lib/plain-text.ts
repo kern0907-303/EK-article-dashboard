@@ -19,6 +19,8 @@ export function stripDividers(input: string): string {
  * 例：「（故事情境為示意）」「（以上情境純屬虛構）」「本文案例為示意」整行或括號都拿掉。
  * 非紀實靠寫法（「想像一個場景」「有一種人」），不靠文章裡的聲明。
  */
+import { D8_FICTION_DISCLAIMER } from "@/data/skills/d8-rules";
+
 const DISCLAIMER_WORDS = "(?:為示意|僅為示意|僅供示意|屬示意|示意用|純屬虛構|屬虛構|為虛構|虛構情境|非真實|非紀實|改編而成|匿名改寫|僅供參考)";
 const DISCLAIMER_TOPIC = "(?:故事|情境|情節|案例|人物|場景|對話|內容|文中|本文|以上|上述)";
 export function stripDisclaimers(input: string): string {
@@ -26,7 +28,13 @@ export function stripDisclaimers(input: string): string {
   const wrapped = new RegExp(`^[ \\t　]*[（(【\\[][^）)】\\]\\n]{0,40}${DISCLAIMER_WORDS}[^）)】\\]\\n]{0,40}[）)】\\]][ \\t　]*$`, "gm");
   const plainLine = new RegExp(`^[ \\t　]*[^。！？，,、（）()\\n]{0,20}${DISCLAIMER_TOPIC}[^。！？，,、（）()\\n]{0,16}${DISCLAIMER_WORDS}[^。！？，,、（）()\\n]{0,10}[。.]?[ \\t　]*$`, "gm");
   const inline = new RegExp(`[（(][^）)\\n]{0,30}${DISCLAIMER_TOPIC}[^）)\\n]{0,20}${DISCLAIMER_WORDS}[^）)\\n]{0,20}[）)]`, "g");
-  return input.replace(wrapped, "").replace(plainLine, "").replace(inline, "").replace(/\n{3,}/g, "\n\n").trim();
+  const lines = input.replace(/\r\n/g, "\n").split("\n");
+  let last = lines.length - 1;
+  while (last >= 0 && !lines[last].trim()) last -= 1;
+  return lines.map((line, index) => {
+    if (index === last && line.trim() === D8_FICTION_DISCLAIMER) return line;
+    return line.replace(wrapped, "").replace(plainLine, "").replace(inline, "");
+  }).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 const DASH_CHARS = "—―─━═–－";

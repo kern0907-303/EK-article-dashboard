@@ -7,11 +7,12 @@ import {
 import { COPYWRITING_FRAMEWORKS, flowFrameworkId, flowStructureOfFramework } from "../src/data/skills/frameworks";
 import { planStyles } from "../src/lib/auto-generate";
 
-// 22 型：Jemmy 8、多米 7、加恩 7，每型都有至少 4 個檢查點，代號不重複
-assert.equal(FLOW_STRUCTURE_IDS.length, 22);
+// 23 型：Jemmy 8、多米 7、加恩 7、艾瑞克 1，每型都有至少 4 個檢查點，代號不重複
+assert.equal(FLOW_STRUCTURE_IDS.length, 23);
 assert.equal(FLOW_STRUCTURE_IDS.filter((id) => FLOW_STRUCTURES[id].family === "jemmy").length, 8);
 assert.equal(FLOW_STRUCTURE_IDS.filter((id) => FLOW_STRUCTURES[id].family === "domy").length, 7);
 assert.equal(FLOW_STRUCTURE_IDS.filter((id) => FLOW_STRUCTURES[id].family === "chiukaun").length, 7);
+assert.equal(FLOW_STRUCTURE_IDS.filter((id) => FLOW_STRUCTURES[id].family === "erick").length, 1);
 const checkpointIds = FLOW_STRUCTURE_IDS.flatMap((id) => FLOW_STRUCTURES[id].checkpoints.map((c) => c.id));
 assert.equal(new Set(checkpointIds).size, checkpointIds.length, "檢查點代號不可重複");
 for (const id of FLOW_STRUCTURE_IDS) {
@@ -27,11 +28,15 @@ for (const id of FLOW_STRUCTURE_IDS) {
   assert.ok(directive.includes("像但不模仿"), id);
   assert.ok(buildFlowCheckPrompt(id, "文章").includes(s.checkpoints[0].id), id);
 }
+assert.equal(FLOW_STRUCTURES.D8.needsMovie, true);
+assert.ok(buildFlowStructureDirective("D8", "nas", { movieCardText: "電影資料卡（已查證）：功夫熊貓" }).includes("功夫熊貓"));
 
 // 名稱與代號互轉、從提示詞讀取、任務記號
 assert.equal(flowStructureFromText("j3"), "J3");
 assert.equal(flowStructureFromText("反常識宣言"), "J3");
 assert.equal(flowStructureFromText("D7 好書導讀"), "D7");
+assert.equal(flowStructureFromText("D8 電影呼應"), "D8");
+assert.equal(flowStructureFromText("電影呼應"), "D8");
 assert.equal(flowStructureFromText("亂打"), null);
 assert.equal(readFlowStructureFromPrompt("品牌：ABL\n【流量結構】C2\n題目"), "C2");
 assert.equal(readFlowStructureFromPrompt("【本篇流量結構】等級階梯"), "J5");
@@ -45,6 +50,7 @@ for (let i = 0; i < 30; i++) {
   const s = FLOW_STRUCTURES[id];
   assert.ok(s.brands.includes("abl"), `${id} 不適用 ABL`);
   assert.ok(!["C1", "C6", "C7"].includes(id), `${id} 應避開最近用過的`);
+  assert.notEqual(id, "D8", "自動輪替不得挑需要電影的 D8");
   assert.ok(!s.firstPersonReal, `${id} 沒有素材不該挑真實經歷型`);
   assert.ok(!s.needsCitation, `${id} 不該自動挑需要書的型`);
 }
@@ -75,7 +81,7 @@ assert.equal(normalizeFlowCheck("J1", null, clean, false).aiAvailable, false);
 
 // 寫作框架下拉：舊大師框架全部移除，預設是自動挑選
 assert.equal(COPYWRITING_FRAMEWORKS.default.flowStructureId, "auto");
-assert.equal(Object.keys(COPYWRITING_FRAMEWORKS).length, 23);
+assert.equal(Object.keys(COPYWRITING_FRAMEWORKS).length, 24);
 assert.equal(flowStructureOfFramework(flowFrameworkId("J3")), "J3");
 assert.equal(flowStructureOfFramework("default"), "auto");
 assert.equal(flowStructureOfFramework(undefined), "auto");

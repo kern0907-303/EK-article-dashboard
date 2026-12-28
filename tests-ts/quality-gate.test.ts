@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { applyMechanicalFixes, enforceCopyRules, checkConsistency, checkFormat, checkGarbled, gateBlockers, gateWarnings, hardToReadTitle, PLATFORM_LIMITS, runQualityGate } from "../src/lib/quality-gate";
 import { prepareThreadsOutput } from "../src/lib/social-drift";
+import { stripDisclaimers } from "../src/lib/plain-text";
 
 const codes = (issues: { code: string }[]) => issues.map((issue) => issue.code);
 const oldOpening = "很多人以為努力就會有結果，但真正卡住的往往不是不夠努力。";
@@ -59,6 +60,9 @@ assert.ok(codes(checkConsistency(master, drift)).includes("topic_drift"));
 
 // 免責聲明與品牌縮寫
 assert.ok(codes(checkFormat("這是一個故事。故事情境為示意。", "facebook")).includes("disclaimer"));
+assert.deepEqual(checkFormat("這是一個故事。\n以上故事純屬虛構，如有雷同，純屬巧合。", "facebook"), []);
+assert.ok(codes(checkFormat("以上故事純屬虛構，如有雷同，純屬巧合。\n這句不該在後面。", "facebook")).includes("disclaimer"));
+assert.ok(stripDisclaimers("這是一個故事。\n以上故事純屬虛構，如有雷同，純屬巧合。").endsWith("以上故事純屬虛構，如有雷同，純屬巧合。"));
 assert.ok(codes(checkFormat("ABL 的方法很簡單。", "facebook")).includes("brand_abbrev"));
 assert.ok(!codes(checkFormat("歡迎使用 #I8企業醫生 這個主題標籤。", "facebook")).includes("brand_abbrev"));
 

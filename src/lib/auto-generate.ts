@@ -21,16 +21,16 @@ import {
 import { buildSubheadDirective, subheadWarning } from "@/data/skills/subhead-rules";
 import { buildFlowStructureDirective, FLOW_STRUCTURES, flowStructureNote, pickFlowStructure, readFlowStructureFromPrompt, readFlowStructureNote } from "@/data/skills/flow-structures";
 import { amplifierFromText, pickAmplifier, readAmplifierFromPrompt, TITLE_AMPLIFIERS, type AmplifierId } from "@/data/skills/title-amplifiers";
-import { applyMechanicalFixes, brandSubjectHits, fictionAsRealClient, gateBlockers, gateWarnings, hardToReadTitle, rewriteBrandSubject, runQualityGate, stripUnapprovedCitations, unverifiedCitations, vagueResearchClaim } from "@/lib/quality-gate";
+import { applyMechanicalFixes, brandSubjectHits, citedBookTitles, fictionAsRealClient, gateBlockers, gateWarnings, hardToReadTitle, rewriteBrandSubject, runQualityGate, stripUnapprovedCitations, unverifiedCitations, vagueResearchClaim } from "@/lib/quality-gate";
 import { loadApprovedCitationTitles } from "@/lib/citation-library";
 import { chooseKnowledgeSource } from "@/lib/derivatives-ai";
-import { buildCitationDirective, type VerifiedCitation } from "@/data/skills/citation-rules";
+import { allowedCitationFromTitles, buildCitationDirective, type VerifiedCitation } from "@/data/skills/citation-rules";
 import { getCitationName } from "@/data/skills/story-argument";
 import { buildRevisePrompt } from "@/data/skills/revise-prompt";
 import { checkNumerologyText, findFactItem, NUMEROLOGY_GENRE_ID, numerologyNote, pickNumerologyStructure, readNumerologyNote } from "@/data/skills/numerology-compare";
 import { flowBrandFrom } from "@/data/skills/flow-structures";
 import { buildExampleRewritePrompt } from "@/data/skills/example-rewrite-prompt";
-import { allowedCitationFromMaster, brandVoiceSentences } from "@/lib/auto-multiplatform";
+import { brandVoiceSentences } from "@/lib/auto-multiplatform";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { cardHeadline } from "@/lib/article-image.mjs";
 import { AUTO_PIPELINE_CARD_SIZE } from "@/lib/card-layout.mjs";
@@ -45,6 +45,8 @@ import { callConfiguredTextModelOnce, callStoryRevisionText, parseStoryRevisionC
 import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
 import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairSummary } from "@/lib/sentence-repair";
 import { buildOfflineStoryDraft, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, replaceStoryParagraph, storyAbstractWordIssues, storyBodyParagraphs, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
+import { appendD8Disclaimer, isExactFinalD8Disclaimer, removeFinalD8Disclaimer } from "@/data/skills/d8-rules";
+import { MOVIE_CARDS, findMovieCard, movieCardDirective, moviePlotRatioWarning, type MovieCard } from "@/data/skills/movie-cards";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -222,7 +224,7 @@ export function planStyles(prompt: string, seed: string, history: StyleHistory, 
   // 品牌專用文體（數字對照只給平衡空間、身體入口只給艾伯林、貫徹只給初八）：別的品牌的題目就算寫了也當作沒指定文體
   const promptGenre = readGenreFromPrompt(prompt);
   const genre = promptGenre && !genreAllowedForBrand(promptGenre, flowBrandFrom(brandId || prompt) as BrandKey) ? null : promptGenre;
-  // 流量結構（2026-11-13）：每篇都照 22 型之一寫。題目指定的優先，否則依品牌與文體輪替。
+  // 流量結構（2026-11-13）：每篇都照目前流量結構庫寫。題目指定的優先，否則依品牌與文體輪替。
   // 結構本身就規定了開場，所以只有題目明確指定開場型時才保留開場型指令，避免兩套開場互相打架。
   const explicitOpening = Boolean(readOpeningStyleFromPrompt(prompt));
   // 數字對照只在 J3、J4、J5、D1、D5、C5、C7 之間輪替，避開最近 3 篇用過的型
@@ -274,6 +276,7 @@ export interface GenerateInput {
   storyMode?: StorySelection & { material?: string; audience?: string; claim?: string; brand_rules?: string };
   /** 純預演可直接指定模型，避免為了讀取模型設定而碰 Supabase。 */
   modelProvider?: string;
+  movieCard?: MovieCard | null;
 }
 
 export function normalizeFacebookLayout(text: string): string {
@@ -300,7 +303,7 @@ export interface GenerateResult {
   reviewFailedRuleIds: string[];
   finalReviewPass: boolean | null;
   finalFailedRuleIds: string[];
-  experimentJson: ReturnType<typeof erickRuleMetadata>;
+  experimentJson: ReturnType<typeof erickRuleMetadata> & Record<string, unknown>;
   finalSeverity: FinalReviewSeverity;
   minorReviewTitles: string[];
   rewriteCount: number;
@@ -440,7 +443,7 @@ export function hasSentenceRepairCandidates(issues: string[]): boolean {
  * Maya 生成 → SEO 優化（社群模式）→ 機械式修正 → 品牌當主詞與禁用詞重寫（最多兩次）→ 文體與品管檢查。
  */
 export async function generateFacebookDraft(input: GenerateInput): Promise<GenerateResult> {
-  const { brandId, prompt, seed, history, experimentDirective, projectGuidelines, onFirstDraft, retry, storyMode } = input;
+  const { brandId, prompt, seed, history, experimentDirective, projectGuidelines, onFirstDraft, retry, storyMode, movieCard } = input;
   const isStoryMode = Boolean(storyMode?.selected);
   // 只給本機明確指定的離線預演使用；正式流水線沒有模型時仍應失敗並進人工處理，不可默默產保底文。
   if (process.env.STORY_PREVIEW_OFFLINE === "1" && process.env.NODE_ENV === "production") {
@@ -451,6 +454,8 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   const projectFacts = buildProjectFactsDirective(projectGuidelines);
   const brandName = brandNameOf(brandId);
   const plan = planStyles(prompt, seed, history, brandId);
+  const isD8 = plan.structure === "D8" || /【本篇流量結構[^】]*D8/u.test(prompt);
+  const selectedMovie = movieCard || (isD8 ? findMovieCard(String(prompt).match(/【電影】\s*([^\n]+)/u)?.[1] || "") : null);
   const blueprintResult = isStoryMode
     ? storyMode?.blueprint
       ? { blueprint: storyMode.blueprint, fallback: false as const }
@@ -482,10 +487,12 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     projectFacts,
     noCitationStoryDirective,
     isStoryMode ? buildStoryCraftPrompt({ brand: brandId.toUpperCase(), technique: storyMode?.technique || "預期反轉：日常期待 → 具體落差 → 新理解", material: storyMode?.material || prompt, claim: storyMode?.claim, audience: storyMode?.audience, brandRules: storyMode?.brand_rules, feedback: storyMode?.feedback, blueprint: storyBlueprint }) : "",
+    isD8 && selectedMovie ? `【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n以上是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "",
   ].filter(Boolean).join("\n\n");
   /** 未查證的引用，外加文章裡出現的英文原名 */
+  // 保留原本的比對入口：unverifiedCitations(text, source.citation)
   const citationProblems = (text: string): string[] => [
-    ...unverifiedCitations(text, source.citation),
+    ...unverifiedCitations(text, source.citation, isD8 && selectedMovie ? [selectedMovie.title] : []),
     ...source.banned.filter((name) => text.includes(name)).map((name) => `不可使用的書名或作者寫法「${name}」`),
   ];
 
@@ -495,7 +502,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         const result = await callErickCOO([], brandName, input.modelProvider || await getPipelineProvider(), "expert", "maya_iris", {
           maya: facebookWritingPrompt,
           iris: irisPrompt,
-        }, undefined, undefined, "facebook");
+        }, undefined, undefined, "facebook", undefined, undefined, undefined, undefined, selectedMovie);
         const text = result.dispatchData?.social_copy;
         if (typeof text !== "string" || !text.trim()) throw new Error("Maya 沒有回傳社群文案");
         const split = splitPostReminders(stripDashes(stripMarkdown(text)), result.dispatchData?.post_reminders);
@@ -540,6 +547,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         brand: brandId.toUpperCase() === "ERICK" ? "Erick" : brandId.toUpperCase(),
         platform: "facebook",
         article: draft,
+        movieCard: isD8 ? selectedMovie : null,
       });
   draft = articleReview.final;
   mechanical = { text: draft, fixes: mechanical.fixes };
@@ -593,7 +601,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         reviseMode: true,
         maya: buildRevisePrompt(draft, problems, source.citation, { allowTitle: Boolean(titleIssue) }),
         iris: "",
-      }, undefined, undefined, "facebook");
+        }, undefined, undefined, "facebook", undefined, undefined, undefined, undefined, selectedMovie);
       const text = result.dispatchData?.social_copy;
       if (typeof text !== "string" || !text.trim()) throw new Error("Maya 沒有回傳社群文案");
       return splitPostReminders(stripDashes(stripMarkdown(stripDiagramBlocks(text))), result.dispatchData?.post_reminders).body;
@@ -614,7 +622,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   // 這是他 2026-11-03 的決定：自動拿掉引用，不要為了一句出處把整篇擋成待人工處理。
   // 母稿清乾淨，官網、IG、Threads 才不會跟著把那本書帶出去。
   const approvedTitles = isStoryMode ? [] : await loadApprovedCitationTitles();
-  const stripped = stripUnapprovedCitations(draft, approvedTitles);
+  const stripped = stripUnapprovedCitations(draft, approvedTitles, isD8 && selectedMovie ? [selectedMovie.title] : []);
   if (stripped.removed.length) {
     draft = stripped.text;
     mechanical = {
@@ -665,7 +673,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         const reviewPrompt = buildFacebookContentReviewPrompt({
           brand: brandId, brandName, source: reviewSource, post: text,
           contrastCount: countComparisonPhrases(text), hardIssues,
-        });
+        }) + (isD8 && selectedMovie ? `\n\n【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "");
         const reviewText = isStoryMode
           ? (await callStoryRevisionText(reviewPrompt)).text
           : await callConfiguredTextModelOnce(reviewPrompt, input.modelProvider || await getPipelineProvider());
@@ -681,7 +689,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       const rewriteReview = mode === "format"
         ? { pass: false, failedRuleIds: review.failedRuleIds, fix: "只修正後列出的確定性檢查問題；不得增添事實或對比句。" }
         : review;
-      const rewritePrompt = buildContentRewritePrompt({ platform: "facebook", basePrompt: facebookWritingPrompt, post, review: rewriteReview, hardIssues });
+      const rewritePrompt = buildContentRewritePrompt({ platform: "facebook", basePrompt: facebookWritingPrompt, post, review: rewriteReview, hardIssues }) + (isD8 && selectedMovie ? `\n\n【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "");
       try {
         return await retry(async () => {
           let revisedText = "";
@@ -769,6 +777,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     reviewResult.finalHardIssues = finalSentenceIssues;
     sentenceRepair = { ...total, beforeComparisonCount, afterComparisonCount, passed, finalHardIssues: finalSentenceIssues };
   }
+  draft = isD8 ? appendD8Disclaimer(draft) : removeFinalD8Disclaimer(draft);
   const finalContrastCount = countComparisonPhrases(draft);
   const finalErick = checkErickRules(draft, brandId).hits;
   const erickNotes = erickMinorTitles(finalErick);
@@ -798,6 +807,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     FLOW_STRUCTURES[plan.structure] ? `本篇流量結構：${plan.structure} ${FLOW_STRUCTURES[plan.structure].name}，可到「對照檢視」看每一步有沒有做到。` : "",
     repeatedOpeningWarning(finalOpening, history.openings),
     bannedOpeningWarning(firstParagraph(draft)),
+    isD8 && selectedMovie ? moviePlotRatioWarning(draft, selectedMovie) : "",
     subheadWarning(draft, "facebook"),
     vagueResearchClaim(draft) ? `出現沒有指名出處的說法「${vagueResearchClaim(draft)}」，確認是不是要改成具體來源或拿掉。` : "",
     source.citation
@@ -872,7 +882,13 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     reviewFailedRuleIds: reviewResult.reviewFailedRuleIds,
     finalReviewPass: reviewResult.finalReviewPass,
     finalFailedRuleIds: reviewResult.finalFailedRuleIds,
-    experimentJson: erickRuleMetadata(firstErick, finalErick),
+    experimentJson: {
+      ...erickRuleMetadata(firstErick, finalErick),
+      flow_structure_meta: FLOW_STRUCTURES[plan.structure]
+        ? { id: plan.structure, name: FLOW_STRUCTURES[plan.structure].name, family: FLOW_STRUCTURES[plan.structure].family, prompt_version: "flow-v2" }
+        : null,
+      ...(isD8 && selectedMovie ? { movie_card_id: selectedMovie.id, movie_card_title: selectedMovie.title } : {}),
+    },
     finalSeverity,
     minorReviewTitles,
     rewriteCount: reviewResult.rewriteCount,
@@ -929,10 +945,16 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
   const before = String(input.draft || "");
   if (!before.trim()) return { draft: before, notes: [], fixes: [], warnNotes: [], blockedReason: "沒有可以重寫的內容", changed: false, titleChanged: false };
   const brandName = brandNameOf(brandId);
-  const keep = allowedCitationFromMaster(before);
+  const preserveD8Disclaimer = isExactFinalD8Disclaimer(before);
+  const sourceDraft = preserveD8Disclaimer ? removeFinalD8Disclaimer(before) : before;
+  // D8 的電影片名會用《》呈現，但不是書籍引用；主稿只放行選定電影，其他《》仍照既有規則檢查。
+  const movieAllowedTitles = preserveD8Disclaimer
+    ? MOVIE_CARDS.filter((card) => before.includes(`《${card.title}》`)).map((card) => card.title)
+    : [];
+  const keep = allowedCitationFromTitles(citedBookTitles(before).filter((title) => !movieAllowedTitles.includes(title)));
   const keepTitle = keep?.title || null;
 
-  let draft = before;
+  let draft = sourceDraft;
   let fixes: string[] = [];
   let problems: string[] = [];
   const notes: string[] = [];
@@ -942,7 +964,7 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
       // 修改模式：跳過 Iris、改用便宜模型。這是照指示換段落，不是重新創作。
       const result = await callErickCOO([], brandName, await getPipelineProvider(), "expert", "maya_iris", {
         reviseMode: true,
-        maya: buildExampleRewritePrompt({ draft: attempt === 0 ? before : draft, keepCitationTitle: keepTitle, note, problems, allowTitle }),
+        maya: buildExampleRewritePrompt({ draft: attempt === 0 ? sourceDraft : draft, keepCitationTitle: keepTitle, note, problems, allowTitle }),
         iris: "",
       }, undefined, undefined, "facebook");
       const text = result.dispatchData?.social_copy;
@@ -954,7 +976,7 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
     fixes = mechanical.fixes;
 
     const offending = brandVoiceSentences(draft, brandId);
-    const badCites = unverifiedCitations(draft, keep);
+    const badCites = unverifiedCitations(draft, keep, movieAllowedTitles);
     const hardHits = blockingIssues(checkGenreText(draft, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId)).map((issue) => issue.message.slice(0, 80));
     problems = [
       ...offending.map((line) => `品牌名稱當主詞：${line}`),
@@ -973,6 +995,7 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
     fixes = [...fixes, ...voiceFix.fixes];
   }
 
+  draft = preserveD8Disclaimer ? appendD8Disclaimer(draft) : removeFinalD8Disclaimer(draft);
   const titleChanged = firstLine(draft) !== firstLine(before);
   if (titleChanged && !allowTitle) {
     notes.push("標題被改掉了，已自動換回上一版標題。要連標題一起換，請勾選「標題也要重寫」。");
@@ -980,7 +1003,7 @@ export async function rewriteExamples(input: RewriteExamplesInput): Promise<Rewr
   }
   const issues = checkGenreText(draft, { genre: "breakdown", funnel: "warm", prompt_version: PROMPT_VERSION }, "facebook", brandId);
   const gateIssues = runQualityGate(draft, { platform: "facebook" }, brandId);
-  const uncited = unverifiedCitations(draft, keep);
+  const uncited = unverifiedCitations(draft, keep, movieAllowedTitles);
   const leftover = draft.match(/【需補[^】]*】/g);
 
   const blockedReason = leftover?.length

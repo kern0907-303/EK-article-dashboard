@@ -14,6 +14,8 @@ import { buildNumerologyJobPrompt, explicitNumerology, pickFactItem, pickNumerol
 import { cancelDuplicateSocialRows } from "@/lib/social-dedupe-server";
 import { readRecipeGroup, RECIPE_GROUP_NEW } from "@/data/skills/recipe-genres";
 import { isStoryModeEnabled, mergeStoryExperiment, type StorySelection } from "@/data/skills/story-craft";
+import { findMovieCard } from "@/data/skills/movie-cards";
+import { recommendMovies } from "@/lib/movie-recommender";
 
 const STORY_ATTENTION_URL = "https://ek-article-dashboard.onrender.com/needs-attention?jobId=";
 
@@ -37,6 +39,20 @@ async function retryOnce<T>(work: () => Promise<T>): Promise<T> {
     try { return await work(); }
     catch (second) { throw new Error(second instanceof Error ? second.message : String(second || first)); }
   }
+}
+
+async function recentD8MovieIds(brandId: string): Promise<string[]> {
+  try {
+    const rows = await pipelineDb<Array<{ experiment_json?: unknown }>>(
+      "auto_pipeline_jobs",
+      `brand_id=eq.${encodeURIComponent(brandId)}&select=experiment_json,created_at&order=created_at.desc&limit=40`,
+    );
+    return rows.map((row) => {
+      const value = row.experiment_json && typeof row.experiment_json === "object" ? row.experiment_json as Record<string, unknown> : {};
+      const meta = value.flow_structure_meta && typeof value.flow_structure_meta === "object" ? value.flow_structure_meta as Record<string, unknown> : {};
+      return String(meta.id || "").toUpperCase() === "D8" ? String(value.movie_card_id || "").toUpperCase() : "";
+    }).filter(Boolean).slice(0, 4);
+  } catch { return []; }
 }
 
 async function addNotice(batchId: string, text: string) {
@@ -149,10 +165,22 @@ export async function POST(req: NextRequest) {
     try {
       // 數字對照不進成效實驗：實驗一次只改一個變數，換了文體與題目就不是同一組對照
       experiment = isNewRecipeJob ? null : await resolveExperimentArm(String(job.brand_id), String(job.scheduled_at || ""));
+      const explicitMovie = findMovieCard(String(prompt.match(/【電影】\s*([^\n]+)/u)?.[1] || ""));
+      const requestedD8 = /(?:【本篇流量結構】|【流量結構】)\s*D8/u.test(prompt) || /電影呼應/u.test(prompt);
+      let autoMovie = explicitMovie || findMovieCard(String(job.experiment_json?.movie_card_id || ""));
+      let movieWarning = "";
+      if (requestedD8 && (!explicitMovie || !explicitMovie.brands.includes(String(job.brand_id).toLowerCase() as "nas" | "abl" | "i8"))) {
+        const recentMovies = await recentD8MovieIds(String(job.brand_id));
+        const recommended = await recommendMovies({ brand: String(job.brand_id), topic: prompt, recentIds: recentMovies, skipRecent: true });
+        autoMovie = recommended.recommendations[0]?.movie || null;
+        if (explicitMovie && !autoMovie) movieWarning = `電影「${explicitMovie.title}」不適用目前品牌，未能找到替代卡`;
+        else if (explicitMovie && autoMovie) movieWarning = `電影「${explicitMovie.title}」不適用目前品牌，已改用推薦「${autoMovie.title}」`;
+      }
       const generated = await generateFacebookDraft({
         brandId: String(job.brand_id), prompt, seed: String(job.id), history, retry: retryOnce,
         ...(projectGuidelines ? { projectGuidelines } : {}),
         ...(experiment ? { experimentDirective: experiment.directive } : {}),
+        ...(autoMovie ? { movieCard: autoMovie } : {}),
         ...(storyMode ? { storyMode } : {}),
         onFirstDraft: (first) => updateJob(job.id, { status: "optimizing", current_step: "自動健檢與 SEO 優化", draft_content: first }, "generating"),
       });
@@ -170,7 +198,7 @@ export async function POST(req: NextRequest) {
       if (negatedHits.length) {
         console.info("[auto-pipeline] guardrail negation pass", JSON.stringify(negatedHits.map(({ word, sentence, category }) => ({ word, sentence, category }))));
       }
-      const warnings = [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...generated.styleNotes, ...numerologyNotes, ...postReminders, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`), ...(articleReviewNote ? [articleReviewNote] : []), ...(articleReview?.failure_reason ? [`去 AI 味審稿失敗：${articleReview.failure_reason}`] : [])];
+      const warnings = [rulesVersionNote(), amplifierNote(generated.amplifier), structureNote(generated.structure), ...(movieWarning ? [movieWarning] : []), ...generated.styleNotes, ...numerologyNotes, ...postReminders, ...generated.warnNotes, ...generated.fixes.map((fix) => `自動修正：${fix}`), ...(articleReviewNote ? [articleReviewNote] : []), ...(articleReview?.failure_reason ? [`去 AI 味審稿失敗：${articleReview.failure_reason}`] : [])];
       const blockedReason = generated.blockedReason;
       const reviewFields = articleReview ? {
         original_text: articleReview.original_text,

@@ -203,7 +203,7 @@ export default function StructureCheckPage() {
         )}
 
         <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/50 p-4">
-          <h2 className="text-base font-bold text-slate-100">源頭寫法總覽（22 型）</h2>
+          <h2 className="text-base font-bold text-slate-100">源頭寫法總覽（{FLOW_STRUCTURE_LIST.length} 型）</h2>
           <div className="flex flex-wrap gap-2">
             {FAMILIES.map((family) => (
               <button

@@ -3,6 +3,8 @@ import "server-only";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { completeText } from "@/lib/social-image-server";
+import type { MovieCard } from "@/data/skills/movie-cards";
+import { movieCardDirective } from "@/data/skills/movie-cards";
 
 export type ArticleReviewStatus = "成功" | "失敗" | "無效";
 
@@ -27,6 +29,7 @@ export interface ReviewArticleInput {
   brand: string;
   platform: string;
   article: string;
+  movieCard?: MovieCard | null;
 }
 
 type ReviewModel = (system: string, user: string) => Promise<string>;
@@ -209,8 +212,11 @@ export async function reviewArticle(
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("去 AI 味審稿逾時")), remaining);
       });
+      const system = input.movieCard
+        ? `${readArticleReviewPrompt()}\n\n【選定電影資料卡】\n${movieCardDirective(input.movieCard)}\n以上是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。`
+        : readArticleReviewPrompt();
       const raw = await Promise.race([
-        model(readArticleReviewPrompt(), user + (attempt ? "\n\n請只輸出合法 JSON 物件。" : "")),
+        model(system, user + (attempt ? "\n\n請只輸出合法 JSON 物件。" : "")),
         timeout,
       ]);
       return sanitizeArticleReview(input, parseReviewJson(raw));

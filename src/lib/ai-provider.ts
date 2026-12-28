@@ -16,6 +16,7 @@ import { ERICK_BRAND_CONTEXT } from "../data/brands/erick";
 import { ERICK_PERSONA_SKILL } from "../data/brands/persona";
 import { COPYWRITING_FRAMEWORKS, flowStructureOfFramework } from "../data/skills/frameworks";
 import { buildFlowCheckPrompt, buildFlowStructureDirective, FLOW_DIRECTIVE_MARK, FLOW_STRUCTURE_VERSION, FLOW_STRUCTURES, flowStructureFromText, normalizeFlowCheck, pickFlowStructure, readFlowStructureFromPrompt, type FlowCheckResult } from "../data/skills/flow-structures";
+import { movieCardDirective } from "../data/skills/movie-cards";
 import { buildStoryArgumentPrompt, getCitationName, isStoryArgumentCitationEligible, normalizeStoryArgumentCopy, resolveStoryArgumentThesis, shouldIncludeMayaDiagram, STORY_ARGUMENT_PROMPT_VERSION, type StoryArgumentReselectRequest, type StoryArgumentSelection } from "../data/skills/story-argument";
 import { applyValidatedKnowledgeCitation, selectRelevantKnowledgeContent, type KnowledgeNoteRecord } from "@/lib/knowledge-note-utils";
 import { getKnowledgeNoteById, getKnowledgeNoteDirectory, getKnowledgeNoteSelectionDirectory } from "@/lib/knowledge-notes-server";
@@ -696,7 +697,8 @@ export async function callErickCOO(
   copywritingFramework?: string,
   genre?: { settings: GenreSettings; brandKey: BrandKey },
   storyArgument?: StoryArgumentSelection,
-  storyReselection?: StoryArgumentReselectRequest
+  storyReselection?: StoryArgumentReselectRequest,
+  movieCard?: import("../data/skills/movie-cards").MovieCard | null
 ): Promise<AIServiceResponse> {
   const config = getAIConfig();
   const provider = resolveProvider(config, overrideProvider);
@@ -1359,7 +1361,7 @@ ${brandContext}`;
      * 一篇文章最多重寫三次，省下來的是三次 Maya 加三次 Iris。
      */
     const reviseMode = typeof subPromptsInput === "object" && subPromptsInput !== null && subPromptsInput.reviseMode === true;
-    // 流量結構（2026-11-13）：所有新生成的文章都照 22 型流量結構寫。
+    // 流量結構（2026-11-13）：所有新生成的文章都照目前流量結構庫寫。
     // 手動生成看寫作框架下拉選單（預設自動挑選）；自動流水線在提示詞裡已帶好結構指令，就不重複加；
     // 修改模式是照指示改句子，故事論點有自己的四段流程，這兩種都不加。
     const assignedMayaText = typeof subPromptsInput === "string"
@@ -1372,6 +1374,9 @@ ${brandContext}`;
     if (assignedMayaText.includes(FLOW_DIRECTIVE_MARK)) {
       const markLine = assignedMayaText.slice(assignedMayaText.indexOf(FLOW_DIRECTIVE_MARK)).split("\n")[0];
       flowStructureId = flowStructureFromText(markLine.replace(FLOW_DIRECTIVE_MARK, ""));
+      if (flowStructureId === "D8" && movieCard && !assignedMayaText.includes("【選定電影資料卡】")) {
+        finalMayaPrompt += `\n\n【選定電影資料卡】\n${movieCardDirective(movieCard)}\n以上是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。`;
+      }
     } else if (!reviseMode && !storyArgument) {
       const choice = flowStructureOfFramework(copywritingFramework);
       if (choice) {
@@ -1390,7 +1395,7 @@ ${brandContext}`;
               seed: `${brandName}-${Date.now()}`,
               hasMaterial: /(?<!(沒有|未|不|無|缺))(逐字稿|口述|原話|我的經歷|親身經歷)/.test(`${assignedMayaText}\n${userText}`),
             });
-        if (flowStructureId) finalMayaPrompt += `\n\n${buildFlowStructureDirective(flowStructureId, brandName)}`;
+        if (flowStructureId) finalMayaPrompt += `\n\n${buildFlowStructureDirective(flowStructureId, brandName, { movieCardText: flowStructureId === "D8" && movieCard ? movieCardDirective(movieCard) : undefined })}`;
       }
     }
     const mayaPreferred: "openai" | "anthropic" = reviseMode ? "openai" : "anthropic";
@@ -1536,6 +1541,9 @@ ${brandContext}`;
               family: FLOW_STRUCTURES[flowStructureId].family,
               prompt_version: FLOW_STRUCTURE_VERSION,
             }
+          : null,
+        movie_card_meta: flowStructureId === "D8" && movieCard
+          ? { id: movieCard.id, title: movieCard.title, selected_at: Date.now() }
           : null,
         story_argument_meta: storyArgument
           ? {

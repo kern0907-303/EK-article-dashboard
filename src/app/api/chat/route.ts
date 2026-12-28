@@ -5,10 +5,12 @@ import { getStoryArgumentSelectionError, type StoryArgumentSelection } from "@/d
 import { hasUsableSocialCopy } from "@/lib/expert-routing";
 import { ThreadsAdaptationLimitError, ThreadsRequiredPassagesError } from "@/lib/social-drift";
 import { reviewArticle } from "@/lib/article-review";
+import { appendD8Disclaimer, removeFinalD8Disclaimer } from "@/data/skills/d8-rules";
+import { flowStructureOfFramework } from "@/data/skills/frameworks";
 
 export async function POST(req: NextRequest) {
   try {
-    const { history, brandName, aiProvider, stage, expertType, subPrompts, brandGuidelines, prevData, platform, copywritingFramework, genre, storyArgument, storyReselection, brandKey, confirmBrandMismatch } = await req.json();
+    const { history, brandName, aiProvider, stage, expertType, subPrompts, brandGuidelines, prevData, platform, copywritingFramework, genre, storyArgument, storyReselection, brandKey, confirmBrandMismatch, movieCard } = await req.json();
 
     if (stage === "expert" && expertType === "leon" && !hasUsableSocialCopy(prevData?.social_copy)) {
       return NextResponse.json({ error: "請先生成社群文案，再生成網頁架構。" }, { status: 400 });
@@ -50,15 +52,18 @@ export async function POST(req: NextRequest) {
     }
 
     // 呼叫模組化 AI 服務（Erick 營運長）
-    const result = await callErickCOO(history || [], brandName, aiProvider, stage, expertType, subPrompts, brandGuidelines, prevData, platform, copywritingFramework, genre, storyArgument, storyReselection);
+    const result = await callErickCOO(history || [], brandName, aiProvider, stage, expertType, subPrompts, brandGuidelines, prevData, platform, copywritingFramework, genre, storyArgument, storyReselection, movieCard || null);
     let dispatchData = result.dispatchData || null;
     // 只接 FB 長文。Threads、IG 改寫與官網流程維持原樣。
     if (stage === "expert" && expertType === "maya_iris" && platform === "facebook" && typeof dispatchData?.social_copy === "string" && dispatchData.social_copy.trim()) {
       const brand = isGuardBrandKey(brandKey)
         ? (brandKey.toUpperCase() === "ERICK" ? "Erick" : brandKey.toUpperCase())
         : String(brandName || "Erick");
-      const review = await reviewArticle({ brand, platform: "facebook", article: dispatchData.social_copy });
-      dispatchData = { ...dispatchData, social_copy: review.final, article_review: review };
+      const review = await reviewArticle({ brand, platform: "facebook", article: dispatchData.social_copy, movieCard: flowStructureOfFramework(copywritingFramework) === "D8" ? movieCard || null : null });
+      const reviewedCopy = flowStructureOfFramework(copywritingFramework) === "D8" && movieCard
+        ? appendD8Disclaimer(review.final)
+        : removeFinalD8Disclaimer(review.final);
+      dispatchData = { ...dispatchData, social_copy: reviewedCopy, article_review: review };
     }
 
     return NextResponse.json({

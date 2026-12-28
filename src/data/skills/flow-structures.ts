@@ -1,7 +1,7 @@
 // 流量結構庫：艾瑞克 2026-11-13 定案的寫作架構。
 //
 // 來源：拆解三位台灣創作者的粉專（Jemmy Ko 約 410 篇、多米 Domyweb 222 篇、周加恩 220 篇），
-// 歸納出 22 種文章結構，再改寫成平衡空間、艾伯林量子調頻、初八企業顧問與艾瑞克個人可用的版本。
+// 歸納出 22 種文章結構，再加上艾瑞克的電影呼應型，成為 23 型四品牌可用的版本。
 // 原則是「類似但不模仿」：只借結構、節奏與推論方式，不抄任何人的原句、案例或標題。
 //
 // 這份檔案是唯一來源：手動生成（ChatBox → Maya）、自動流水線（planStyles）、
@@ -9,9 +9,9 @@
 // 改了結構或規則要調高 FLOW_STRUCTURE_VERSION。
 // 純資料與純函式，前後端都可以用。
 
-export const FLOW_STRUCTURE_VERSION = "flow-v1";
+export const FLOW_STRUCTURE_VERSION = "flow-v2";
 
-export type FlowFamily = "jemmy" | "domy" | "chiukaun";
+export type FlowFamily = "jemmy" | "domy" | "chiukaun" | "erick";
 export type FlowBrand = "nas" | "abl" | "i8" | "erick";
 /** 與 genres.ts 的 GenreId 相同，這裡不 import 以免循環相依 */
 export type FlowGenre = "case" | "breakdown" | "response" | "invite" | "fan" | "numerology" | "bodyEntry" | "followThrough";
@@ -20,12 +20,14 @@ export const FAMILY_LABEL: Record<FlowFamily, string> = {
   jemmy: "Jemmy 系（快、爆、人物故事）",
   domy: "多米系（把觀念講透）",
   chiukaun: "加恩系（共感、自我揭露、信念與身心）",
+  erick: "艾瑞克系（自己拆解的結構）",
 };
-export const FAMILY_SHORT: Record<FlowFamily, string> = { jemmy: "Jemmy 系", domy: "多米系", chiukaun: "加恩系" };
+export const FAMILY_SHORT: Record<FlowFamily, string> = { jemmy: "Jemmy 系", domy: "多米系", chiukaun: "加恩系", erick: "艾瑞克系" };
 export const FAMILY_SOURCE: Record<FlowFamily, string> = {
   jemmy: "Jemmy Ko 粉專，約 410 篇長文",
   domy: "多米 Domyweb 粉專，222 篇（2020 到 2026）",
   chiukaun: "周加恩粉專，220 篇",
+  erick: "艾瑞克 2026-12-28 提供的電影呼應推廣文",
 };
 
 export interface FlowCheckpoint {
@@ -56,6 +58,8 @@ export interface FlowStructure {
   firstPersonReal?: boolean;
   /** 一定要有查證過的書，自動流水線不挑 */
   needsCitation?: boolean;
+  /** 需要由呼叫端先選定查證電影卡；自動輪替永遠排除。 */
+  needsMovie?: boolean;
   limits?: string;
 }
 
@@ -383,6 +387,23 @@ export const FLOW_STRUCTURES: Record<string, FlowStructure> = {
       cp("C7-4", "極短的最後一行", "最後一行只有幾個字"),
     ],
   },
+  D8: {
+    id: "D8", family: "erick", name: "電影呼應",
+    use: "借一部大家看過的電影，讓讀者先看懂一種能力，再帶出課程或服務。",
+    brands: ["nas", "abl", "i8", "erick"], genres: ["invite", "breakdown"], length: [900, 1500], needsMovie: true,
+    sourceMove: "從電影最有動作的一幕開場，兩三句內說出片名；寫角色想要什麼、哪裡一直做不到；寫關鍵那一幕，要有一個物件、一句短短的對白、一個沒想到的反應；用一句話說出這個角色看懂了什麼，這句就是全篇論點；接到我們的主題，角色和元素各有一個對應；換成一個人的日常走一遍；電影再出現一次，說清楚哪些事還是要自己做；先給免費的一步，再給課程；結尾讓同一個物件回來，問讀者自己的一件事。",
+    erickTwist: "對應的是能力，光是氣氛像不算。課程那段遮住，只看電影，讀者也要得到同一句話。日常例子先寫發生的事，再說原因。虛構人物直接出場，故事中間不說「虛構」「打個比方」「假設有個人」。",
+    limits: "只用指定電影的資料卡，不自己補劇情、對白、年份。不寫成電影方推薦。不用折扣、不保證準、不寫身心效果。題目沒給免費的一步或課程資訊時，不自己編連結和價格。",
+    checkpoints: [
+      cp("D8-1", "電影一幕開場", "開頭兩三句內有動作，也看得出是哪部電影"),
+      cp("D8-2", "關鍵那一幕", "有一個物件、一句短對白或一個沒想到的反應；沒看過電影也看得懂"),
+      cp("D8-3", "看懂了什麼", "第一次提到課程主題之前，有一句話說出這個角色看懂了什麼"),
+      cp("D8-4", "兩個對應", "角色對應一個、元素對應一個，都接得回我們的主題"),
+      cp("D8-5", "電影以外的日常", "有一個人的日常例子，先寫事情，再說原因"),
+      cp("D8-6", "說清楚界線", "電影再次出現，並說明看懂之後哪些事還是要自己做"),
+      cp("D8-7", "物件回來", "結尾出現關鍵那一幕的同一個物件，並問讀者自己的一件事；劇情篇幅不超過全文一半"),
+    ],
+  },
 };
 
 export const FLOW_STRUCTURE_IDS = Object.keys(FLOW_STRUCTURES);
@@ -473,7 +494,7 @@ export function readFlowStructureFromPrompt(prompt: string): string | null {
 export const FLOW_DIRECTIVE_MARK = "【本篇流量結構：";
 
 /** 送給 Maya 的結構指令 */
-export function buildFlowStructureDirective(id: string, brandValue = "", opts: { keepOpening?: boolean; noCitationStory?: boolean } = {}): string {
+export function buildFlowStructureDirective(id: string, brandValue = "", opts: { keepOpening?: boolean; noCitationStory?: boolean; movieCardText?: string } = {}): string {
   const s = FLOW_STRUCTURES[id];
   if (!s) return "";
   const brand = flowBrandFrom(brandValue);
@@ -495,7 +516,10 @@ export function buildFlowStructureDirective(id: string, brandValue = "", opts: {
     ...FLOW_ANTI_IMITATION.map((line) => `- ${line}`),
     `- 源頭招牌句：${signatures}。`,
     `【品牌語氣】${BRAND_TONE[brand]}`,
-    "【紅線】不編數字、成效、見證；虛構人物可以用，但不說成真實客戶；文章裡不寫「故事情境為示意」這類聲明；不預告下一篇；不用破折號與 Markdown。",
+    id === "D8"
+      ? "【紅線】不編數字、成效、見證；虛構人物直接出場，不說成真實客戶；不預告下一篇；不用破折號與 Markdown。電影情節只能用選定的查證資料卡；對白用自己的話短短轉述，不寫成電影方推薦，不補卡片以外的情節。最後由程式在全文最後加上指定聲明。"
+      : "【紅線】不編數字、成效、見證；虛構人物可以用，但不說成真實客戶；文章裡不寫「故事情境為示意」這類聲明；不預告下一篇；不用破折號與 Markdown。",
+    opts.movieCardText ? `【選定電影資料卡】\n${opts.movieCardText}` : "",
     opts.noCitationStory ? "【題目含不引用的故事限制】結構要求故事或案例時，題目未提供素材就省略故事步驟，改用題目列出的資料或讀者自己的處境；不要另加外部故事、案例或比喻。只有題目明確要求舉例時，例子只能明確標示為「假設」情境。不得把虛構情境、一般比喻或假設寫成真實事件，不得寫成「許多企業／老闆都如此」等未提供依據的統計或經驗斷言；不得新增題目沒有的年份、人名、公司或機構名、數字、統計與歷史事件。此限制優先於骨架中的故事步驟。" : "",
   ].filter(Boolean).join("\n");
 }
@@ -521,7 +545,7 @@ export function pickFlowStructure(input: PickFlowInput): string {
   const brand = flowBrandFrom(input.brand);
   const recent = (input.recent || []).filter((id): id is string => Boolean(id && FLOW_STRUCTURES[id]));
   const allowed = FLOW_STRUCTURE_LIST.filter((s) =>
-    s.brands.includes(brand) && !s.needsCitation && (input.hasMaterial || !s.firstPersonReal));
+    s.brands.includes(brand) && !s.needsCitation && !s.needsMovie && (input.hasMaterial || !s.firstPersonReal));
   const byGenre = input.genre ? allowed.filter((s) => s.genres.includes(input.genre as FlowGenre)) : allowed;
   let pool = byGenre.length ? byGenre : allowed;
   // 2026-11-14：只避開前三篇時，同一型（J1）在一批裡出現七次。
@@ -579,7 +603,8 @@ export function checkFlowRules(text: string, id?: string | null): FlowRuleIssue[
   // 紅線
   if (/[—―─━–]/.test(body)) issues.push({ level: "block", area: "紅線", message: "出現破折號，四個品牌一律不用。" });
   if (/\*\*|^#{1,6}\s/m.test(body)) issues.push({ level: "block", area: "紅線", message: "出現 Markdown 符號（** 或 ##），Facebook 不支援。" });
-  if (/(為示意|僅為示意|僅供示意|純屬虛構|為虛構)/.test(body)) issues.push({ level: "block", area: "紅線", message: "文章裡有「示意」「虛構」這類聲明，請拿到文章外面。" });
+  const finalLine = [...body.split(/\r?\n/)].reverse().find((line) => line.trim())?.trim() || "";
+  if (/(為示意|僅為示意|僅供示意|純屬虛構|為虛構)/.test(body) && finalLine !== "以上故事純屬虛構，如有雷同，純屬巧合。") issues.push({ level: "block", area: "紅線", message: "文章裡有「示意」「虛構」這類聲明，請拿到文章外面；D8 只允許指定聲明在最後一行。" });
   if (/(下一篇|下篇|下次再來聊|下回分解|另一篇文章的主題)/.test(body)) issues.push({ level: "warn", area: "紅線", message: "結尾像在預告下一篇，除非你指定要做系列，否則拿掉。" });
   if (/【需補|待補|待確認】/.test(body)) issues.push({ level: "block", area: "紅線", message: "文章裡留著【需補】這類標記。" });
 
@@ -687,6 +712,6 @@ export function normalizeFlowCheck(id: string, raw: unknown, text: string, aiAva
 export function buildFlowStructureCatalog(): string {
   return [
     `【流量結構庫 ${FLOW_STRUCTURE_VERSION}】共 ${FLOW_STRUCTURE_IDS.length} 型。批次提示詞可以用「【流量結構】代號」指定，例如「【流量結構】J3」。不指定就由系統依品牌與文體輪替。`,
-    ...FLOW_STRUCTURE_LIST.map((s) => `${s.id} ${s.name}（${FAMILY_SHORT[s.family]}）：${s.use} 適用：${s.brands.join("、")}${s.firstPersonReal ? "，需要艾瑞克的真實素材" : ""}${s.needsCitation ? "，需要查證過的書" : ""}`),
+    ...FLOW_STRUCTURE_LIST.map((s) => `${s.id} ${s.name}（${FAMILY_SHORT[s.family]}）：${s.use} 適用：${s.brands.join("、")}${s.firstPersonReal ? "，需要艾瑞克的真實素材" : ""}${s.needsCitation ? "，需要查證過的書" : ""}${s.needsMovie ? "，只有題目指定時才用；可以加【電影】片名，沒寫就由系統推薦" : ""}`),
   ].join("\n");
 }

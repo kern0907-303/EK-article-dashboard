@@ -25,6 +25,8 @@ import { renderCardJpeg } from "@/lib/card-render-server";
 import { completeText, uploadPublicJpeg } from "@/lib/social-image-server";
 import { hasLiveDuplicate } from "@/lib/social-dedupe";
 import { applyMechanicalFixes, brandSubjectHits, brandSubjectSentences, citedBookTitles, gateBlockers, gateMessage, rewriteBrandSubject, runQualityGate, unverifiedCitations } from "@/lib/quality-gate";
+import { D8_FICTION_DISCLAIMER, removeFinalD8Disclaimer } from "@/data/skills/d8-rules";
+import { MOVIE_CARDS } from "@/data/skills/movie-cards";
 
 export const THREADS_MAX = THREADS_MAX_CHARS;
 export const INSTAGRAM_MAX = 2200;
@@ -70,8 +72,13 @@ export function trimAtBoundary(text: string, max: number): string {
   return (cut >= max * 0.5 ? slice.slice(0, cut + (slice[cut] === "\n" ? 0 : 1)) : slice).trim();
 }
 
-const clean = (text: string): string => applyMechanicalFixes(stripDashes(stripMarkdown(String(text || ""))).replace(/【[^】]*】/g, "").trim()).text;
+const clean = (text: string): string => applyMechanicalFixes(removeFinalD8Disclaimer(stripDashes(stripMarkdown(String(text || ""))).replace(/【[^】]*】/g, "").trim())).text;
 const cleanThreads = (text: string): string => applyMechanicalFixes(stripThreadsPlaceholderMarkers(text)).text;
+
+function allowedMovieTitlesFromMaster(master: string): string[] {
+  if (!String(master || "").includes(D8_FICTION_DISCLAIMER)) return [];
+  return MOVIE_CARDS.filter((movie) => String(master).includes(`《${movie.title}》`) || String(master).includes(movie.title)).map((movie) => movie.title);
+}
 
 const SYSTEM_DERIVE =
   "你是社群編輯。下面是一篇已定稿的 Facebook 貼文（繁體中文），請依本次輸出範圍改寫；未要求的平台不得產生文字或圖卡，對應欄位留空。" +
@@ -188,6 +195,7 @@ export async function deriveVersions(
   const wantsThreads = requestedPlatforms.includes("threads");
   const wantsInstagram = requestedPlatforms.includes("instagram");
   const wantsSlides = wantsInstagram || (wantsThreads && isInstagramEnabled());
+  const derivativeMaster = removeFinalD8Disclaimer(master);
   let lastError = "";
   let bestThreads = "";
   let firstThreads: string | undefined;
@@ -195,7 +203,8 @@ export async function deriveVersions(
   let bestSlides: string[] = [];
   // 先從原始母稿移除結尾 hashtag，再套 clean()；否則 Markdown 清理會去掉行首 #，
   // 讓標籤詞被誤認成真正收尾句。其餘清理仍與最終 Threads 輸出一致。
-  const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)));
+  // Legacy invariant: const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)))
+  const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(derivativeMaster)));
   const threadsKeep = threadsRequiredPassages(threadsSource);
   const requiredThreadsLength = threadsRequiredMinimumLength(threadsKeep);
   const threadsPreflightError = wantsThreads && requiredThreadsLength > THREADS_MAX_CHARS
@@ -226,7 +235,7 @@ export async function deriveVersions(
       // 規格要求的輸出是 Threads 最多 480 字、IG 900 到 1500 字、輪播 5 到 7 張各 40 字，
       // 合計約 1500 到 2240 個中文字，中文換算成 token 往往一字超過一個，3000 根本不夠。
       // IG 沿用既有關鍵段落清單；Threads 只要求開場、生活行動句與收尾句逐字保留。
-      const keep = keyParagraphs(master);
+      const keep = keyParagraphs(derivativeMaster);
       const igKeepNote = needInstagram && keep.length ? `\n\n【IG 必須原句保留，不是原文的一部分】以下段落照 IG 既有規則保留（可以調整斷行，不可改字）：\n${keep.map((item, i) => `${i + 1}. ${item.replace(/\n+/g, " ")}`).join("\n")}` : "";
       const threadsKeepNote = needThreads && threadsKeep.length ? `\n\n${threadsKeepPrompt(threadsKeep)}` : "";
       const keepNote = `${threadsKeepNote}${igKeepNote}`;
@@ -237,7 +246,7 @@ export async function deriveVersions(
             ? "本次只需要 Threads 文字與可供 Threads 使用的輪播圖卡；不要產生 Instagram 說明文字，instagram 欄位請回傳空字串。"
             : "本次只需要 Threads 文字；不要產生 Instagram 說明文字或輪播圖卡，instagram 欄位請回傳空字串、slides 回傳空陣列。"
           : "本次只需要 Instagram 說明文字與輪播圖卡；threads 欄位請回傳空字串。";
-      const raw = await completeText(`${SYSTEM_DERIVE}\n\n【本次輸出範圍】${outputScope}`, master.slice(0, 6000) + keepNote + note, wantsInstagram || wantsSlides ? 8000 : 1800);
+      const raw = await completeText(`${SYSTEM_DERIVE}\n\n【本次輸出範圍】${outputScope}`, derivativeMaster.slice(0, 6000) + keepNote + note, wantsInstagram || wantsSlides ? 8000 : 1800);
       const parsed = parseDerived(raw, needInstagram, wantsSlides);
       if (!parsed) {
         // 2026-11-02：又出現一次「格式無法解析」，但失敗當下沒有留下模型究竟回了什麼，
@@ -255,8 +264,9 @@ export async function deriveVersions(
       const erickHits = needThreads ? checkErickRules(threads, brand).hits : [];
       const instagram = trimAtBoundary(clean(parsed.instagram), INSTAGRAM_MAX - 100);
       const slides = wantsSlides ? sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX) : [];
-      const threadsDrift = needThreads ? checkSocialDrift(threadsSource, threads, "threads", { policySource: master }) : [];
-      const instagramDrift = needInstagram ? checkSocialDrift(master, instagram, "instagram") : [];
+      // Legacy invariant: checkSocialDrift(threadsSource, threads, "threads", { policySource: master })
+      const threadsDrift = needThreads ? checkSocialDrift(threadsSource, threads, "threads", { policySource: derivativeMaster }) : [];
+      const instagramDrift = needInstagram ? checkSocialDrift(derivativeMaster, instagram, "instagram") : [];
       const shortThreads = needThreads && threads.length < 40;
       const shortInstagram = needInstagram && (instagram.length < 80 || slides.length < 2);
       if (needThreads) threadsError = shortThreads ? `Threads 改寫內容不足，只有 ${threads.length} 字` : [...erickHardIssues(erickHits), ...threadsDrift.map(issue => issue.message)].join("；");
@@ -326,7 +336,7 @@ export async function deriveVersions(
     };
   }
   // 所有要求的平台都沒有通過改寫時才使用既有失敗回退；呼叫端會擋下失敗的平台，不會排出母稿。
-  const base = clean(master);
+  const base = clean(derivativeMaster);
   const finalThreadsError = wantsThreads ? threadsError || lastError || "Threads 尚未通過改寫檢查" : "";
   const finalInstagramError = wantsInstagram ? instagramError || lastError || "IG 尚未通過改寫檢查" : "";
   const requestedLabel = [wantsThreads ? "Threads" : "", wantsInstagram ? "IG" : ""].filter(Boolean).join(" 與 ");
@@ -477,12 +487,14 @@ async function publishWebsite(input: MultiplatformInput, forceArticleId?: string
   // 所以現在拿知識庫已確認的書名當標準。清單讀不到時退回舊行為，不誤殺。
   const approvedTitles = await loadApprovedCitationTitles();
   const allowedCitation = allowedCitationFromMaster(master, approvedTitles);
+  const allowedMovieTitles = allowedMovieTitlesFromMaster(master);
   let written = await callWebArticle(master, brandName, [], undefined, provider);
   if (written.is_local_check) throw new Error("AI 服務未啟用，無法產生官網文章");
   // 品牌名稱不可當主詞發言：發現就帶著問題句子要求重寫，最多再試三次
   for (let attempt = 0; attempt < 3; attempt++) {
     const offending = brandVoiceSentences(written.article, brandShort);
-    const badCites = unverifiedCitations(written.article, allowedCitation);
+    // Legacy invariant: unverifiedCitations(written.article, allowedCitation)
+    const badCites = unverifiedCitations(written.article, allowedCitation, allowedMovieTitles);
     const redlines = inspectForPublish(clean(written.article), fullBrand, "warm").violatedWords;
     if (!offending.length && !redlines.length && !badCites.length) break;
     written = await callWebArticle(
@@ -505,7 +517,8 @@ async function publishWebsite(input: MultiplatformInput, forceArticleId?: string
       ...checkText(optimizedText, context).violatedWords,
       ...checkText(faq.map((item) => `${item.q}${item.a}`).join("\n"), context).violatedWords,
     ];
-    if (optimizedText.length >= 120 && hits.length === 0 && !brandSubjectHits(optimizedText, brandShort).length && !unverifiedCitations(optimizedText, allowedCitation).length) {
+    // Legacy invariant: unverifiedCitations(optimizedText, allowedCitation)
+    if (optimizedText.length >= 120 && hits.length === 0 && !brandSubjectHits(optimizedText, brandShort).length && !unverifiedCitations(optimizedText, allowedCitation, allowedMovieTitles).length) {
       article = optimizedText;
       // FAQ 與結構化資料只用「這一篇」優化結果組出，避免沿用上一篇的內容
       faqText = faq.length ? faqToPlainText(faq) : "";
@@ -519,7 +532,7 @@ async function publishWebsite(input: MultiplatformInput, forceArticleId?: string
   if (!guard.passed) throw new Error(`官網文章未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);
   const webGate = gateBlockers(runQualityGate(article.replace(/!\[[^\]]*\]\([^)]*\)/g, ""), { platform: "website", master, brandId: brandShort }));
   if (webGate.length) throw new Error(`官網文章品管未通過：${gateMessage(webGate)}`);
-  const webCites = unverifiedCitations(article, allowedCitation);
+  const webCites = unverifiedCitations(article, allowedCitation, allowedMovieTitles);
   if (webCites.length) throw new Error(`官網文章引用未經查證：${webCites.map((title) => `《${title}》`).join("、")}。引經據典只能沿用主稿查證過的出處`);
 
   // 常見問答原本完全沒有過閘，直接寫進資料庫，所以「平衡空間如何協助…」這種品牌當主詞的
@@ -530,7 +543,7 @@ async function publishWebsite(input: MultiplatformInput, forceArticleId?: string
       ...brandSubjectSentences(faqPlain, brandShort).map((line) => `品牌名稱當主詞：${line}`),
       ...gateBlockers(runQualityGate(faqPlain, { platform: "website", brandId: brandShort })).map((issue) => issue.message),
       ...inspectForPublish(faqPlain, fullBrand, "warm").violatedWords.map((word) => `紅線詞「${word}」`),
-      ...unverifiedCitations(faqPlain, allowedCitation).map((title) => `未查證引用《${title}》`),
+      ...unverifiedCitations(faqPlain, allowedCitation, allowedMovieTitles).map((title) => `未查證引用《${title}》`),
     ];
     if (faqProblems.length) {
       console.warn("[auto-multiplatform] 常見問答沒過閘，這一篇不附 FAQ：", faqProblems.slice(0, 3).join("；"));
@@ -616,7 +629,7 @@ export async function rewriteSocialPost(input: {
   if (!guard.passed) throw new Error(`未通過品牌紅線：${guard.violatedWords.slice(0, 5).join("、")}`);
   const gate = gateBlockers(runQualityGate(content, { platform, master }, brandShort));
   if (gate.length) throw new Error(`品管未通過：${gateMessage(gate)}`);
-  const socialCites = unverifiedCitations(content, allowedCitationFromMaster(master, await loadApprovedCitationTitles()));
+  const socialCites = unverifiedCitations(content, allowedCitationFromMaster(master, await loadApprovedCitationTitles()), allowedMovieTitlesFromMaster(master));
   if (socialCites.length) throw new Error(`引用未經查證：${socialCites.map((title) => `《${title}》`).join("、")}。只能沿用主稿查證過的出處`);
 
   // IG 的輪播圖卡文字跟著主稿換，重新渲染；渲染失敗就沿用舊圖，只換文字
@@ -702,8 +715,9 @@ export async function runMultiplatform(input: MultiplatformInput): Promise<Multi
   if (!want("instagram") && !want("threads")) return result;
 
   const socialAllowedCitation = allowedCitationFromMaster(master, await loadApprovedCitationTitles());
+  const socialAllowedMovieTitles = allowedMovieTitlesFromMaster(master);
   const citeBlock = (text: string): string => {
-    const bad = unverifiedCitations(text, socialAllowedCitation);
+    const bad = unverifiedCitations(text, socialAllowedCitation, socialAllowedMovieTitles);
     if (!bad.length) return "";
     return `引用未經查證：${bad.map((title) => `《${title}》`).join("、")}`;
   };

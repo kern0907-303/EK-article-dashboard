@@ -1,6 +1,6 @@
 // 寫作框架下拉選單。
 // 2026-11-13 起全部換成「流量結構庫」（見 flow-structures.ts）：
-// 預設由系統依品牌與文體自動挑一型，也可以指定 22 型中的任何一型。
+// 預設由系統依品牌與文體自動挑一型，也可以指定 23 型中的任何一型。
 // 舊的大師框架（Russell Brunson、Dan Kennedy、Sugarman、Ogilvy）已移除；
 // 「故事論點」仍由 story-argument.ts 另外加進選單。
 
@@ -39,7 +39,7 @@ export const COPYWRITING_FRAMEWORKS: Record<string, CopywritingFramework> = {
     id: "default",
     name: "流量結構：自動挑選",
     author: "Erick",
-    description: "依品牌與文體，從 22 型流量結構裡自動挑一型，避開最近用過的。",
+    description: "依品牌與文體，從 23 型流量結構裡自動挑一型，避開最近用過的；電影呼應只有題目指定時才用。",
     promptContext: "",
     flowStructureId: "auto",
   },

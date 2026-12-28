@@ -6,6 +6,7 @@ import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { clearStalePlatform, existingDerivatives, markDerivativesStale } from "@/data/skills/derivative-sync";
 import { rewriteSocialPost, rewriteWebsiteArticle } from "@/lib/auto-multiplatform";
+import { findMovieCard } from "@/data/skills/movie-cards";
 import {
   amplifierNote, structureNote, brandNameOf, firstLine, generateFacebookDraft, isCurrentRules, makeCardUrl,
   recentStyleHistory, RULES_VERSION, RULES_VERSION_PREFIX, rulesVersionNote,
@@ -172,6 +173,7 @@ export async function POST(req: NextRequest) {
           const generated = await generateFacebookDraft({
             brandId: String(row.brand_id), prompt: String(row.prompt), seed: `${row.id}-reopt`, history, retry: retryOnce,
             projectGuidelines: await getProjectGuidelines(row.project_id || ""),
+            movieCard: findMovieCard(String(fresh[0].experiment_json?.movie_card_id || "")),
           });
           if (generated.blockedReason) { skipped.push({ jobId: row.id, reason: `新稿沒通過品管，保留舊稿：${generated.blockedReason}` }); continue; }
 
