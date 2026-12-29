@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   buildFlowCheckPrompt, buildFlowStructureCatalog, buildFlowStructureDirective, checkFlowRules, FLOW_DIRECTIVE_MARK,
   FLOW_STRUCTURE_IDS, FLOW_STRUCTURES, flowStructureFromText, flowStructureNote, normalizeFlowCheck,
   pickFlowStructure, readFlowStructureFromPrompt, readFlowStructureNote,
 } from "../src/data/skills/flow-structures";
 import { COPYWRITING_FRAMEWORKS, flowFrameworkId, flowStructureOfFramework } from "../src/data/skills/frameworks";
-import { planStyles } from "../src/lib/auto-generate";
+import { buildGenerateReviewSource, planStyles } from "../src/lib/auto-generate";
+import { findMovieCard, movieCardDirective } from "../src/data/skills/movie-cards";
 
 // 23 型：Jemmy 8、多米 7、加恩 7、艾瑞克 1，每型都有至少 4 個檢查點，代號不重複
 assert.equal(FLOW_STRUCTURE_IDS.length, 23);
@@ -30,6 +32,8 @@ for (const id of FLOW_STRUCTURE_IDS) {
 }
 assert.equal(FLOW_STRUCTURES.D8.needsMovie, true);
 assert.ok(buildFlowStructureDirective("D8", "nas", { movieCardText: "電影資料卡（已查證）：功夫熊貓" }).includes("功夫熊貓"));
+const d8Movie = findMovieCard("KFP")!;
+assert.ok(buildGenerateReviewSource("【流量結構】D8", true, d8Movie).includes(movieCardDirective(d8Movie)), "D8 事實查核依據要包含完整電影卡");
 
 // 名稱與代號互轉、從提示詞讀取、任務記號
 assert.equal(flowStructureFromText("j3"), "J3");
@@ -69,6 +73,8 @@ assert.ok(issues.some((i) => i.level === "block" && i.message.includes("示意")
 const clean = "【你不是不夠努力】\n她叫小晴，三十八歲，換過四份工作。\n\n➤ ❝ 先停下來，看懂自己的節奏 ❞\n\n後來她才懂。";
 assert.ok(!checkFlowRules(clean, "J1").some((i) => i.level === "block"));
 assert.ok(checkFlowRules(clean, "J1").some((i) => i.area === "像但不模仿" && i.level === "ok"));
+const disclaimerWithMiddle = "標題\n\n（故事情境為示意）\n\n以上故事純屬虛構，如有雷同，純屬巧合。";
+assert.ok(checkFlowRules(disclaimerWithMiddle, "D8").some((i) => i.level === "block"), "最後有指定聲明時，中間示意聲明仍要擋");
 
 // AI 回傳清理：引用的句子必須真的在文章裡，漏掉的步驟補成沒做到
 const normalized = normalizeFlowCheck("J1", { checkpoints: [{ id: "J1-1", hit: "yes", evidence: "她叫小晴，三十八歲，換過四份工作。" }, { id: "J1-2", hit: "partial", evidence: "憑空捏造的句子" }] }, clean, true);
@@ -100,6 +106,8 @@ const rotated = planStyles("一個題目", "seed-flow", { titles: [], openings: 
 assert.notEqual(rotated.structure, plan.structure, "上一篇用過的結構這篇要換");
 
 assert.ok(buildFlowStructureCatalog().includes("J1 人物一句開場"));
+const tickSource = readFileSync("src/app/api/auto-pipeline/tick/route.ts", "utf8");
+assert.ok(tickSource.includes("資料庫沒有這部電影"), "未知電影要在自動流水線警告並說明已改推薦");
 console.log("flow-structures ok");
 
 // 流水線頁：FB 已送出（全部或部分成功）的文章不再顯示

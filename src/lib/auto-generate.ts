@@ -19,7 +19,7 @@ import {
   pickOpeningStyle, readOpeningStyleFromPrompt, repeatedOpeningWarning, type OpeningStyleId,
 } from "@/data/skills/opening-styles";
 import { buildSubheadDirective, subheadWarning } from "@/data/skills/subhead-rules";
-import { buildFlowStructureDirective, FLOW_STRUCTURES, flowStructureNote, pickFlowStructure, readFlowStructureFromPrompt, readFlowStructureNote } from "@/data/skills/flow-structures";
+import { buildFlowCheckPrompt, buildFlowStructureDirective, FLOW_STRUCTURES, flowStructureNote, normalizeFlowCheck, pickFlowStructure, readFlowStructureFromPrompt, readFlowStructureNote } from "@/data/skills/flow-structures";
 import { amplifierFromText, pickAmplifier, readAmplifierFromPrompt, TITLE_AMPLIFIERS, type AmplifierId } from "@/data/skills/title-amplifiers";
 import { applyMechanicalFixes, brandSubjectHits, citedBookTitles, fictionAsRealClient, gateBlockers, gateWarnings, hardToReadTitle, rewriteBrandSubject, runQualityGate, stripUnapprovedCitations, unverifiedCitations, vagueResearchClaim } from "@/lib/quality-gate";
 import { loadApprovedCitationTitles } from "@/lib/citation-library";
@@ -46,7 +46,7 @@ import { reviewArticle, type ArticleReviewResult } from "@/lib/article-review";
 import { repairNamedSentences, sentenceRepairTargets, type SentenceRepairSummary } from "@/lib/sentence-repair";
 import { buildOfflineStoryDraft, buildStoryBlueprintAuditPrompt, buildStoryBlueprintPrompt, buildStoryCraftPrompt, filterStoryFictionFacts, isStoryPreviewOfflineAllowed, missingStoryBlueprintSteps, normalizeStoryBlueprintAudit, replaceStoryParagraph, storyAbstractWordIssues, storyBodyParagraphs, storyHardIssues, type StoryBlueprint, type StorySelection } from "@/data/skills/story-craft";
 import { appendD8Disclaimer, isExactFinalD8Disclaimer, removeFinalD8Disclaimer } from "@/data/skills/d8-rules";
-import { MOVIE_CARDS, findMovieCard, movieCardDirective, moviePlotRatioWarning, type MovieCard } from "@/data/skills/movie-cards";
+import { checkD8ProgramRules, MOVIE_CARDS, findMovieCard, movieCardDirective, moviePlotRatioWarning, type D8ProgramCheck, type MovieCard } from "@/data/skills/movie-cards";
 
 /**
  * 規則版本。改了標題型、開場型、小標規則或說話的人規則時要調高。
@@ -277,6 +277,14 @@ export interface GenerateInput {
   /** 純預演可直接指定模型，避免為了讀取模型設定而碰 Supabase。 */
   modelProvider?: string;
   movieCard?: MovieCard | null;
+  /** 只供預演指定第二輪模型；線上預設仍是 OpenAI 優先的修正路徑。 */
+  storyRevisionProvider?: "openai" | "anthropic" | "gemini";
+}
+
+/** D8 的電影卡是事實查核依據，不只是給模型看的附加提示。 */
+export function buildGenerateReviewSource(prompt: string, isD8: boolean, movieCard?: MovieCard | null): string {
+  if (!isD8 || !movieCard) return prompt;
+  return `${prompt}\n\n【D8 事實查核依據｜選定電影資料卡】\n${movieCardDirective(movieCard)}`;
 }
 
 export function normalizeFacebookLayout(text: string): string {
@@ -315,7 +323,17 @@ export interface GenerateResult {
   reviewHistory: Array<{ post: string; review: { pass: boolean; failedRuleIds: string[]; skippedRuleIds?: string[]; fix: string }; hardIssues: string[] }>;
   articleReview?: ArticleReviewResult;
   storyBlueprint?: StoryBlueprint;
+  d8FlowCheck?: D8FlowAudit;
   cancelled?: true;
+}
+
+export interface D8FlowAudit {
+  program: D8ProgramCheck;
+  checkpointIssues: string[];
+  movieFactIssues: string[];
+  issues: string[];
+  score: number;
+  provider: string;
 }
 
 function parseJsonObject(value: unknown): Record<string, unknown> | null {
@@ -327,6 +345,59 @@ function parseJsonObject(value: unknown): Record<string, unknown> | null {
     const parsed = JSON.parse(text.slice(first, last + 1));
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
   } catch { return null; }
+}
+
+async function auditD8Flow(text: string, movie: MovieCard, provider?: string): Promise<D8FlowAudit> {
+  const program = checkD8ProgramRules(text, movie);
+  const checkpointIssues: string[] = [];
+  const movieFactIssues: string[] = [];
+  let score = 0;
+  let usedProvider = "unavailable";
+  try {
+    const prompt = [
+      buildFlowCheckPrompt("D8", text),
+      "【D8 電影資料卡】",
+      movieCardDirective(movie),
+      "除既有欄位外，必須再回傳 movie_facts：陣列中逐一列出正文每個電影情節句，格式為 {sentence, in_card}；sentence 必須是正文原句，in_card 只有在電影卡明確支持時才可為 true。卡片找不到的句子要列 false，不能自行補資料。",
+      '輸出 JSON 時保留既有欄位，並加上 "movie_facts":[{"sentence":"","in_card":true}]。',
+    ].join("\n\n");
+    const raw = await callConfiguredTextModelOnce(prompt, provider || "openai");
+    usedProvider = provider || "openai";
+    const parsed = parseJsonObject(raw);
+    const normalized = normalizeFlowCheck("D8", parsed, text, true);
+    score = normalized.score;
+    for (const checkpoint of normalized.checkpoints) {
+      if (checkpoint.hit !== "yes") checkpointIssues.push(`D8 ${checkpoint.id} 未完成：${checkpoint.note || "找不到符合規則的原句"}${checkpoint.evidence ? ` 原句：「${checkpoint.evidence}」` : ""}`);
+    }
+    const facts = parsed && Array.isArray(parsed.movie_facts) ? parsed.movie_facts : null;
+    if (!facts) {
+      movieFactIssues.push("D8 電影情節查核沒有回傳逐句結果");
+    } else {
+      for (const item of facts) {
+        const row = item && typeof item === "object" ? item as Record<string, unknown> : {};
+        const sentence = String(row.sentence || "").trim();
+        if (sentence && row.in_card !== true && text.includes(sentence)) movieFactIssues.push(`D8 電影卡找不到這句情節：${sentence}`);
+      }
+    }
+  } catch (error) {
+    movieFactIssues.push(`D8 電影情節查核失敗：${error instanceof Error ? error.message.slice(0, 160) : "未知錯誤"}`);
+  }
+  const issues = [...program.issues, ...checkpointIssues, ...movieFactIssues];
+  return { program, checkpointIssues, movieFactIssues, issues: [...new Set(issues)], score, provider: usedProvider };
+}
+
+function buildD8FlowRepairPrompt(text: string, movie: MovieCard, audit: D8FlowAudit): string {
+  return [
+    "【D8_FLOW_REPAIR_JSON_V1】只修正 D8 電影呼應文章，不要重寫成其他結構。",
+    "缺少或錯誤項目：",
+    ...audit.issues.map((issue) => `- ${issue}`),
+    "只使用下面選定電影資料卡裡有的情節；可以保留一位虛構日常人物，有名字和一件具體的事，但不能寫成真實客戶，也不能加入統計、成效、年份、公司或店名。",
+    movieCardDirective(movie),
+    "D8 正文去除空白後必須 900 到 1500 字。前三句要出現片名或主角名；關鍵物件要在前半段出現並在最後三段回扣；要有電影以外、有名字的日常人物。",
+    "不要使用「不是……是……」「不是因為……是因為……」「不是 A，是 B」，不要使用「我看過很多人」「我常看到的情況是」或其他群體泛稱。",
+    "保留可以查證的電影情節與原本主題，刪掉卡片找不到的電影情節。只回傳 JSON：{\"social_copy\":\"完整 Facebook 正文\"}。",
+    "上一版正文：\n" + text,
+  ].join("\n\n");
 }
 
 function normalizeStoryBlueprint(value: unknown, fallbackTechnique: string): StoryBlueprint | null {
@@ -378,7 +449,7 @@ async function checkStorySentenceSemantics(input: {
   original: string; replacement: string; previous: string; next: string;
 }): Promise<{ ok: boolean; reason?: string }> {
   const prompt = [
-    "你是故事稿的語意校對員，只判斷逐句替換是否保留原意且中文通順。",
+    "你是文章逐句修正的語意校對員，只判斷逐句替換是否保留原意且中文通順。",
     "原句與改句若把肯定改成否定、把原因對象改掉、遺漏必要語氣，或讀起來不通，meaning_preserved 必須是 false。",
     "只回傳 JSON：{\"meaning_preserved\":true或false,\"fluent\":true或false,\"reason\":\"不超過40字\"}。",
     `上一句：${input.previous || "（無）"}`,
@@ -443,7 +514,7 @@ export function hasSentenceRepairCandidates(issues: string[]): boolean {
  * Maya 生成 → SEO 優化（社群模式）→ 機械式修正 → 品牌當主詞與禁用詞重寫（最多兩次）→ 文體與品管檢查。
  */
 export async function generateFacebookDraft(input: GenerateInput): Promise<GenerateResult> {
-  const { brandId, prompt, seed, history, experimentDirective, projectGuidelines, onFirstDraft, retry, storyMode, movieCard } = input;
+  const { brandId, prompt, seed, history, experimentDirective, projectGuidelines, onFirstDraft, retry, storyMode, movieCard, storyRevisionProvider } = input;
   const isStoryMode = Boolean(storyMode?.selected);
   // 只給本機明確指定的離線預演使用；正式流水線沒有模型時仍應失敗並進人工處理，不可默默產保底文。
   if (process.env.STORY_PREVIEW_OFFLINE === "1" && process.env.NODE_ENV === "production") {
@@ -539,6 +610,29 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   let mechanical = applyMechanicalFixes(draft);
   draft = mechanical.text;
 
+  // D8 在內容審稿前先檢查自己的七個步驟、字數、物件回扣與電影卡界線；最多帶著缺項重寫兩次。
+  let d8FlowAudit: D8FlowAudit | undefined;
+  let d8FlowAuditIssues: string[] = [];
+  if (isD8 && selectedMovie && !offlineStory) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      d8FlowAudit = await auditD8Flow(draft, selectedMovie, modelProvider);
+      d8FlowAuditIssues = d8FlowAudit.issues;
+      if (!d8FlowAuditIssues.length || attempt >= 2) break;
+      try {
+        const revised = await callStoryRevisionText(buildD8FlowRepairPrompt(draft, selectedMovie, d8FlowAudit), 4000, storyRevisionProvider);
+        if (!rewriteProviders.includes(revised.provider)) rewriteProviders.push(revised.provider);
+        const revisedText = parseStoryRevisionContent(revised.text);
+        if (!revisedText.trim() || revisedText.trim() === draft.trim()) break;
+        draft = normalizeFacebookLayout(splitPostReminders(stripDashes(stripMarkdown(stripDiagramBlocks(revisedText))), []).body);
+        mechanical = applyMechanicalFixes(draft);
+        draft = mechanical.text;
+      } catch (error) {
+        d8FlowAuditIssues = [...d8FlowAuditIssues, `D8 缺項重寫失敗：${error instanceof Error ? error.message.slice(0, 160) : "未知錯誤"}`];
+        break;
+      }
+    }
+  }
+
   // 去 AI 味審稿放在社群長文生成與既有禁用詞／品牌紅線檢查之間。
   // 審稿模型失敗時 reviewArticle 會回原文，後面的既有品管照常執行，不能卡住流水線。
   const articleReview = offlineStory
@@ -631,7 +725,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     };
   }
 
-  const reviewSource = prompt;
+  const reviewSource = buildGenerateReviewSource(prompt, isD8, selectedMovie);
   const hardCheck = (text: string): string[] => {
     const comparisonSentences = findComparisonPhraseSentences(text);
     const comparisonCount = comparisonSentences.length;
@@ -651,6 +745,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       ...(text.match(/【需補[^】]*】/g) ? ["正文仍含未補的標記，需補上依據或刪除。"] : []),
       ...storyHardIssues(text, isStoryMode),
       ...blueprintAuditIssues,
+      ...d8FlowAuditIssues,
     ].filter((issue, index, all) => all.indexOf(issue) === index);
   };
   const reviewResult = offlineStory ? {
@@ -673,9 +768,9 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         const reviewPrompt = buildFacebookContentReviewPrompt({
           brand: brandId, brandName, source: reviewSource, post: text,
           contrastCount: countComparisonPhrases(text), hardIssues,
-        }) + (isD8 && selectedMovie ? `\n\n【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "");
+        }) + (isD8 && selectedMovie ? `\n\n【D8 審稿限制】允許一位虛構的日常人物，有名字、有一件具體的事；不能寫成真實客戶，不得加入成效或統計數字。不要寫「我看過很多人」「我常看到的情況是」或其他群體泛稱。\n【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "");
         const reviewText = isStoryMode
-          ? (await callStoryRevisionText(reviewPrompt)).text
+          ? (await callStoryRevisionText(reviewPrompt, 1200, storyRevisionProvider)).text
           : await callConfiguredTextModelOnce(reviewPrompt, input.modelProvider || await getPipelineProvider());
         return validateA3Evidence(validateFactReviewEvidence(parseContentReview(reviewText, "facebook"), text, reviewSource), reviewSource, "facebook");
       } catch (error) {
@@ -689,13 +784,13 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
       const rewriteReview = mode === "format"
         ? { pass: false, failedRuleIds: review.failedRuleIds, fix: "只修正後列出的確定性檢查問題；不得增添事實或對比句。" }
         : review;
-      const rewritePrompt = buildContentRewritePrompt({ platform: "facebook", basePrompt: facebookWritingPrompt, post, review: rewriteReview, hardIssues }) + (isD8 && selectedMovie ? `\n\n【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "");
+      const rewritePrompt = buildContentRewritePrompt({ platform: "facebook", basePrompt: facebookWritingPrompt, post, review: rewriteReview, hardIssues, d8MovieCardText: isD8 && selectedMovie ? movieCardDirective(selectedMovie) : undefined }) + (isD8 && selectedMovie ? `\n\n【選定電影資料卡】\n${movieCardDirective(selectedMovie)}\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。` : "");
       try {
         return await retry(async () => {
           let revisedText = "";
           let revisedReminders: unknown;
           if (isStoryMode) {
-            const revised = await callStoryRevisionText(rewritePrompt, 4000);
+            const revised = await callStoryRevisionText(rewritePrompt, 4000, storyRevisionProvider);
             if (!rewriteProviders.includes(revised.provider)) rewriteProviders.push(revised.provider);
             revisedText = parseStoryRevisionContent(revised.text);
           } else {
@@ -745,7 +840,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         brandName,
         ...(isStoryMode ? {
           model: async (input) => {
-            const response = await callStoryRevisionText(input.prompt);
+            const response = await callStoryRevisionText(input.prompt, 1200, storyRevisionProvider);
             if (!repairProviders.includes(response.provider)) repairProviders.push(response.provider);
             const parsed = parseJsonObject(response.text);
             return {
@@ -754,7 +849,8 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
             };
           },
         } : {}),
-        ...(isStoryMode ? { semanticCheck: checkStorySentenceSemantics } : {}),
+        ...((isStoryMode || isD8) ? { semanticCheck: checkStorySentenceSemantics } : {}),
+        ...(isD8 ? { d8: true } : {}),
       });
       draft = result.text;
       total = {
@@ -776,6 +872,11 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     passed = finalSentenceIssues.length === 0;
     reviewResult.finalHardIssues = finalSentenceIssues;
     sentenceRepair = { ...total, beforeComparisonCount, afterComparisonCount, passed, finalHardIssues: finalSentenceIssues };
+  }
+  if (isD8 && selectedMovie && !offlineStory) {
+    d8FlowAudit = await auditD8Flow(draft, selectedMovie, modelProvider);
+    d8FlowAuditIssues = d8FlowAudit.issues;
+    reviewResult.finalHardIssues = [...new Set([...reviewResult.finalHardIssues, ...d8FlowAuditIssues])];
   }
   draft = isD8 ? appendD8Disclaimer(draft) : removeFinalD8Disclaimer(draft);
   const finalContrastCount = countComparisonPhrases(draft);
@@ -837,6 +938,9 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
   if (sentenceRepair?.notes.length) styleNotes.push(...sentenceRepair.notes.map((note) => `逐句修正備註：${note}`));
   if (storyMinorIssues.length) styleNotes.push(...storyMinorIssues);
   if (blueprintAuditIssues.length) styleNotes.push(...blueprintAuditIssues);
+  if (d8FlowAudit) {
+    styleNotes.push(`D8 七項檢查：${d8FlowAudit.issues.length ? `未通過 ${d8FlowAudit.issues.join("；")}` : "通過"}｜模型 ${d8FlowAudit.provider}｜分數 ${d8FlowAudit.score}`);
+  }
   styleNotes.push(...reviewAuditNotes);
 
   const leftover = draft.match(/【需補[^】]*】/g);
@@ -888,6 +992,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
         ? { id: plan.structure, name: FLOW_STRUCTURES[plan.structure].name, family: FLOW_STRUCTURES[plan.structure].family, prompt_version: "flow-v2" }
         : null,
       ...(isD8 && selectedMovie ? { movie_card_id: selectedMovie.id, movie_card_title: selectedMovie.title } : {}),
+      ...(isD8 && d8FlowAudit ? { d8_flow_check: d8FlowAudit } : {}),
     },
     finalSeverity,
     minorReviewTitles,
@@ -900,6 +1005,7 @@ export async function generateFacebookDraft(input: GenerateInput): Promise<Gener
     reviewHistory: reviewResult.reviewHistory,
     articleReview,
     storyBlueprint,
+    d8FlowCheck: d8FlowAudit,
   };
 }
 

@@ -16,9 +16,30 @@ export interface MovieCard {
   cannotWrite: string;
   basedOnTrueStory: boolean;
   roleNamesVerified: boolean;
+  roleNames: string[];
+  roleSourceUrls: string[];
 }
 
-const card = (value: Omit<MovieCard, "roleNamesVerified">): MovieCard => ({ ...value, roleNamesVerified: true });
+/** 角色名只採用繁中片名頁可核對的稱呼；提示找不到來源時改用身分，不自行造名。 */
+export const MOVIE_ROLE_NAMES: Record<string, string[]> = {
+  KFP: ["阿波", "師父"], SOUL: ["喬", "22"], GHD: ["菲爾"], GWH: ["威爾", "尚恩"], LIO: ["辛巴", "刀疤"], MOA: ["莫娜"], BIL: ["比利"], DWP: ["安德莉亞", "米蘭達"],
+  IO1: ["樂樂", "憂憂", "萊莉"], IO2: ["萊莉", "阿焦"], FRZ: ["艾莎", "安娜"], NEM: ["馬林", "尼莫"], UP: ["卡爾", "羅素"], TRU: ["楚門"], MON: ["毛怪", "大眼仔", "阿布"], SPI: ["千尋", "白龍"],
+  MNB: ["比利・比恩", "彼得・布蘭德", "海特柏格"], FOU: ["雷・克洛克", "麥當勞兄弟"], CHF: ["卡爾"], INT: ["班", "茱兒"], RAT: ["小米", "小林", "柯柏"], FVF: ["謝爾比", "肯・邁爾斯"], APO: ["洛弗爾"], HID: ["凱薩琳", "桃樂絲", "葛倫"],
+};
+
+/** 角色名來源清單；使用繁中電影條目作為台灣讀者可讀的核對入口。 */
+export const MOVIE_ROLE_SOURCE_URLS: Record<string, string[]> = {
+  KFP: ["https://zh.wikipedia.org/zh-tw/功夫熊貓"], SOUL: ["https://zh.wikipedia.org/zh-tw/靈魂急轉彎"], GHD: ["https://zh.wikipedia.org/zh-tw/今天暫時停止"], GWH: ["https://zh.wikipedia.org/zh-tw/心靈捕手"], LIO: ["https://zh.wikipedia.org/zh-tw/獅子王"], MOA: ["https://zh.wikipedia.org/zh-tw/海洋奇緣"], BIL: ["https://zh.wikipedia.org/zh-tw/舞動人生"], DWP: ["https://zh.wikipedia.org/zh-tw/穿著Prada的惡魔"],
+  IO1: ["https://zh.wikipedia.org/zh-tw/腦筋急轉彎"], IO2: ["https://zh.wikipedia.org/zh-tw/腦筋急轉彎2"], FRZ: ["https://zh.wikipedia.org/zh-tw/冰雪奇緣"], NEM: ["https://zh.wikipedia.org/zh-tw/海底總動員"], UP: ["https://zh.wikipedia.org/zh-tw/天外奇蹟"], TRU: ["https://zh.wikipedia.org/zh-tw/楚門的世界"], MON: ["https://zh.wikipedia.org/zh-tw/怪獸電力公司"], SPI: ["https://zh.wikipedia.org/zh-tw/神隱少女"],
+  MNB: ["https://zh.wikipedia.org/zh-tw/魔球"], FOU: ["https://zh.wikipedia.org/zh-tw/速食遊戲"], CHF: ["https://zh.wikipedia.org/zh-tw/五星主廚快餐車"], INT: ["https://zh.wikipedia.org/zh-tw/高年級實習生"], RAT: ["https://zh.wikipedia.org/zh-tw/料理鼠王"], FVF: ["https://zh.wikipedia.org/zh-tw/賽道狂人"], APO: ["https://zh.wikipedia.org/zh-tw/阿波羅13號"], HID: ["https://zh.wikipedia.org/zh-tw/關鍵少數"],
+};
+
+const card = (value: Omit<MovieCard, "roleNamesVerified" | "roleNames" | "roleSourceUrls">): MovieCard => ({
+  ...value,
+  roleNamesVerified: Boolean(MOVIE_ROLE_NAMES[value.id]?.length && MOVIE_ROLE_SOURCE_URLS[value.id]?.length),
+  roleNames: MOVIE_ROLE_NAMES[value.id] || [],
+  roleSourceUrls: MOVIE_ROLE_SOURCE_URLS[value.id] || [],
+});
 
 export const MOVIE_CARDS: readonly MovieCard[] = [
   card({ id: "KFP", title: "功夫熊貓", englishTitle: "Kung Fu Panda", year: "2008", brands: ["nas"], suitableTopics: "天賦、教養、換一種方法、學不會", plot: "熊貓阿波在麵店長大，想學功夫。師父一開始想把阿波趕走，阿波怎麼練都練不成。後來師父看到阿波在廚房找東西吃，阿波說自己難過就會吃。師父提到金猴把杏仁餅乾藏在最上層，接著發現阿波已經爬到約三公尺高，還劈了一字腿。師父改帶阿波到山上，用食物來練。最後兩人搶一顆包子，阿波搶到了，卻還給師父，說自己不餓。", object: "包子", characterAction: "師父看到阿波的另一面，換了教法", correspondence: "外面的樣子對陽曆生日，心裡在意的對陰曆生日；包子對適合自己的方法", boundary: "看懂了，事情還是要自己去做", cannotWrite: "師父替阿波打敗殘豹；殘豹那一戰的細節", basedOnTrueStory: false }),
@@ -92,7 +113,43 @@ export function movieCardDirective(movie: MovieCard): string {
     `對應：${movie.correspondence}`,
     `界線：${movie.boundary}`,
     `不能寫：${movie.cannotWrite}`,
+    movie.roleNamesVerified && movie.roleNames.length ? `角色稱呼（已核對）：${movie.roleNames.join("、")}` : "角色稱呼請用身分，不補未核對的人名。",
     movie.basedOnTrueStory ? "這是真人真事改編作品，正文寫「電影裡」，不要寫成史實。" : "",
     "這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。對白用自己的話短短轉述。",
   ].filter(Boolean).join("\n");
+}
+
+export interface D8ProgramCheck {
+  bodyLength: number;
+  firstThreeContainMovie: boolean;
+  objectInFirstHalf: boolean;
+  objectInLastThree: boolean;
+  dailyNamedPerson: boolean;
+  issues: string[];
+}
+
+/** D8 的可判定條件先用程式擋；電影情節是否真的在卡片內另由模型逐句核對。 */
+export function checkD8ProgramRules(text: string, movie: MovieCard): D8ProgramCheck {
+  const lines = String(text || "").split(/\r?\n/u);
+  const finalIndex = lines.reduce((last, line, index) => line.trim() ? index : last, -1);
+  const bodyLines = lines.filter((line, index) => index !== finalIndex || line.trim() !== "以上故事純屬虛構，如有雷同，純屬巧合。");
+  const paragraphs = bodyLines.map((line) => line.trim()).filter(Boolean).filter((line) => !/^#?\S*(?:\s+#\S+)+$/u.test(line));
+  const title = paragraphs.shift() || "";
+  const body = paragraphs.join("\n");
+  const bodyLength = body.replace(/\s+/gu, "").length;
+  const sentences = body.split(/(?<=[。！？!?])/u).map((item) => item.trim()).filter(Boolean).slice(0, 3).join("");
+  const firstThreeContainMovie = [movie.title, ...movie.roleNames].some((name) => name && sentences.includes(name));
+  const half = Math.max(1, Math.ceil(paragraphs.length / 2));
+  const objectInFirstHalf = paragraphs.slice(0, half).join("").includes(movie.object);
+  const objectInLastThree = paragraphs.slice(-3).join("").includes(movie.object);
+  const movieNames = new Set(movie.roleNames);
+  const named = [...body.matchAll(/(?:小|阿)[\p{Script=Han}]{1,2}/gu)].map((match) => match[0]).find((name) => !movieNames.has(name));
+  const dailyNamedPerson = Boolean(named);
+  const issues: string[] = [];
+  if (bodyLength < 900 || bodyLength > 1500) issues.push(`D8 正文去除空白後應為 900 到 1500 字，目前 ${bodyLength} 字`);
+  if (!firstThreeContainMovie) issues.push("D8 前三句沒有出現選定片名或主角名");
+  if (!objectInFirstHalf) issues.push(`D8 關鍵物件「${movie.object}」沒有在正文前半段出現`);
+  if (!objectInLastThree) issues.push(`D8 關鍵物件「${movie.object}」沒有在最後三段回扣`);
+  if (!dailyNamedPerson) issues.push("D8 缺少一位電影以外、有名字的日常人物");
+  return { bodyLength, firstThreeContainMovie, objectInFirstHalf, objectInLastThree, dailyNamedPerson, issues };
 }

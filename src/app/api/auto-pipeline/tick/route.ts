@@ -165,7 +165,8 @@ export async function POST(req: NextRequest) {
     try {
       // 數字對照不進成效實驗：實驗一次只改一個變數，換了文體與題目就不是同一組對照
       experiment = isNewRecipeJob ? null : await resolveExperimentArm(String(job.brand_id), String(job.scheduled_at || ""));
-      const explicitMovie = findMovieCard(String(prompt.match(/【電影】\s*([^\n]+)/u)?.[1] || ""));
+      const explicitMovieName = String(prompt.match(/【電影】\s*([^\n]+)/u)?.[1] || "").trim();
+      const explicitMovie = findMovieCard(explicitMovieName);
       const requestedD8 = /(?:【本篇流量結構】|【流量結構】)\s*D8/u.test(prompt) || /電影呼應/u.test(prompt);
       let autoMovie = explicitMovie || findMovieCard(String(job.experiment_json?.movie_card_id || ""));
       let movieWarning = "";
@@ -173,7 +174,11 @@ export async function POST(req: NextRequest) {
         const recentMovies = await recentD8MovieIds(String(job.brand_id));
         const recommended = await recommendMovies({ brand: String(job.brand_id), topic: prompt, recentIds: recentMovies, skipRecent: true });
         autoMovie = recommended.recommendations[0]?.movie || null;
-        if (explicitMovie && !autoMovie) movieWarning = `電影「${explicitMovie.title}」不適用目前品牌，未能找到替代卡`;
+        if (!explicitMovieName) {
+          // 沒有片名時是正常的自動推薦，不另外報警。
+        } else if (!explicitMovie && autoMovie) movieWarning = `資料庫沒有這部電影「${explicitMovieName}」，已改用推薦「${autoMovie.title}」`;
+        else if (!explicitMovie && !autoMovie) movieWarning = `資料庫沒有這部電影「${explicitMovieName}」，也找不到適用的替代卡`;
+        else if (explicitMovie && !autoMovie) movieWarning = `電影「${explicitMovie.title}」不適用目前品牌，未能找到替代卡`;
         else if (explicitMovie && autoMovie) movieWarning = `電影「${explicitMovie.title}」不適用目前品牌，已改用推薦「${autoMovie.title}」`;
       }
       const generated = await generateFacebookDraft({

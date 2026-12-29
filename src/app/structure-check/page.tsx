@@ -23,7 +23,7 @@ const RULE_STYLE: Record<FlowRuleIssue["level"], string> = {
   ok: "text-emerald-300",
 };
 const RULE_ICON: Record<FlowRuleIssue["level"], string> = { block: "✗", warn: "△", ok: "✓" };
-const FAMILIES: FlowFamily[] = ["jemmy", "domy", "chiukaun"];
+const FAMILIES: FlowFamily[] = ["jemmy", "domy", "chiukaun", "erick"];
 
 /** 首屏標題逐字浮現 */
 function AnimatedTitle({ text }: { text: string }) {

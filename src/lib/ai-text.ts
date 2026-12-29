@@ -223,9 +223,11 @@ export function parseStoryRevisionContent(value: unknown): string {
   return text.trim();
 }
 
-export async function callStoryRevisionText(prompt: string, maxTokens = 1200): Promise<{ text: string; provider: "openai" | "gemini" }> {
+export async function callStoryRevisionText(prompt: string, maxTokens = 1200, preferredProvider?: "openai" | "anthropic" | "gemini"): Promise<{ text: string; provider: "openai" | "anthropic" | "gemini" }> {
   const config = getAIConfig();
-  const providers: Array<"openai" | "gemini"> = ["openai", "gemini"];
+  const providers: Array<"openai" | "anthropic" | "gemini"> = preferredProvider
+    ? [preferredProvider, ...(["openai", "gemini"] as const).filter((item) => item !== preferredProvider)]
+    : ["openai", "gemini"];
   const failures: string[] = [];
   for (const provider of providers) {
     const hasKey = provider === "openai" ? Boolean(config.apiKey) : Boolean(config.geminiApiKey);

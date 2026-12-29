@@ -30,7 +30,7 @@ function orderedCandidates(brand: string, topic: string, recentIds: readonly str
   const recent = new Set(recentIds.map((id) => String(id).trim().toUpperCase()).filter(Boolean));
   const cards = [...movieCardsForBrand(brand)];
   const ranked = cards.map((movie, index) => ({ movie, index, score: keywordScore(movie, topic), recent: recent.has(movie.id) }))
-    .sort((a, b) => b.score - a.score || Number(a.recent) - Number(b.recent) || a.index - b.index);
+    .sort((a, b) => Number(a.recent) - Number(b.recent) || b.score - a.score || a.index - b.index);
   return (skipRecent ? ranked.filter((item) => !item.recent) : ranked).map((item) => item.movie);
 }
 
@@ -100,6 +100,7 @@ export async function recommendMovies(input: {
     }
     const calls = response.calls || [];
     const estimatedCostUsd = calls.reduce((sum, call) => sum + (call.estimatedCostUsd || 0), 0);
+    result.sort((a, b) => Number(a.recentlyUsed) - Number(b.recentlyUsed));
     return { recommendations: result.slice(0, MOVIE_RECOMMEND_LIMIT), provider: calls.at(-1)?.provider || "openai", calls, estimatedCostUsd, estimatedCostTwd: estimatedCostUsd * USD_TO_TWD, fallback: false };
   } catch (error) {
     const calls = error instanceof MeteredTextModelError ? error.calls : [];

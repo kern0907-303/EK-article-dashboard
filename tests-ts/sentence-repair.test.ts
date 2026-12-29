@@ -140,6 +140,15 @@ const semanticFail = await repairNamedSentences("原句不是舊說法，而是�
 assert.equal(semanticFail.text, "原句不是舊說法，而是新說法。", "語意兩次不過不能帶著壞句子交出");
 assert.equal(semanticFail.semanticFailures.length, 1);
 
+let d8Prompt = "";
+await repairNamedSentences("自然標題\n\n原句不是舊說法，而是新說法。", [
+  { original: "原句不是舊說法，而是新說法。", category: "comparison" },
+], {
+  d8: true,
+  model: async (input) => { d8Prompt = input.prompt; return { replacement: input.target.original, provider: "openai" as const }; },
+});
+assert.ok(!d8Prompt.includes("根源在 B"), "D8 逐句修正提示不可帶固定『根源在 B』範例");
+
 const ablMeaningChanged = await repairNamedSentences("自然標題\n\n收入不是偶然，還有一個原因。", [
   { original: "收入不是偶然，還有一個原因。", category: "comparison" },
 ], {

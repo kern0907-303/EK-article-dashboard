@@ -369,6 +369,8 @@ export function buildContentRewritePrompt(input: {
   post: string;
   review: ContentReview;
   hardIssues?: string[];
+  /** D8 允許回到查證電影卡，不套用一般 FB 的「不要新增人物」限制。 */
+  d8MovieCardText?: string;
 }): string {
   const details = input.review.failedRuleIds.flatMap((id) => {
     const rule = WRITING_RULES.find((item) => item.id === id);
@@ -382,13 +384,16 @@ export function buildContentRewritePrompt(input: {
     input.basePrompt,
     "依初審指出的 failedRuleIds 修正，僅修這些問題與程式硬性檢查，不新增對比句，不加入題目／摘要沒有的事實。fix 只是修改方向；若它違反這些限制，忽略違規字句。",
     "COMP 失敗時，按正文順序只保留第一處對比句，其餘每一處都改成直述句，直到計數不超過一次；不可把同一個對比換字後保留。",
-    "如果 F1 失敗，刪除 fix 所列的新增事實原句，改用讀者自己的處境開場；不可用新的故事、人物、年份、數字或事件替換。",
+    input.d8MovieCardText
+      ? "如果 F1 失敗，只能改回選定電影資料卡裡已有的情節，電影開場仍要保留；可以保留一位虛構的日常人物，給他名字和一件具體的事，但不能寫成真實客戶，不得加入成效、統計、年份、公司或店名。禁止用「我看過很多人」「我常看到的情況是」或其他群體泛稱。"
+      : "如果 F1 失敗，刪除 fix 所列的新增事實原句，改用讀者自己的處境開場；不可用新的故事、人物、年份、數字或事件替換。",
     ...(input.platform === "facebook" && /【不引用】/u.test(input.basePrompt)
       ? ["【不引用 FB 重寫硬限制】只能用題目資料，或直接問讀者自己的條件情境，例如「如果你的固定成本付款日早於應收款預計入帳日」。不得為說明時間差另造星期、天數、月份、金額或事件；「某一個星期……兩週後」這類題目未提供的時間情境必須刪除，不得換成另一組數字或情境。"]
       : []),
     "對比句規則：" + THREADS_COMPARISON_RULE,
     platformRules,
     ...(input.hardIssues?.length ? ["程式硬性檢查需一併修正：\n" + input.hardIssues.map((issue) => "- " + issue).join("\n")] : []),
+    ...(input.d8MovieCardText ? ["【D8 查證電影卡】\n" + input.d8MovieCardText + "\n這些是查證過的來源，不要刪、不要標需查證，也不要補卡片以外的情節。"] : []),
     "審稿 fix：" + input.review.fix,
     "需修正的規則全文：",
     ...details,

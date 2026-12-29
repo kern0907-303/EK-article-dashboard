@@ -604,7 +604,8 @@ export function checkFlowRules(text: string, id?: string | null): FlowRuleIssue[
   if (/[—―─━–]/.test(body)) issues.push({ level: "block", area: "紅線", message: "出現破折號，四個品牌一律不用。" });
   if (/\*\*|^#{1,6}\s/m.test(body)) issues.push({ level: "block", area: "紅線", message: "出現 Markdown 符號（** 或 ##），Facebook 不支援。" });
   const finalLine = [...body.split(/\r?\n/)].reverse().find((line) => line.trim())?.trim() || "";
-  if (/(為示意|僅為示意|僅供示意|純屬虛構|為虛構)/.test(body) && finalLine !== "以上故事純屬虛構，如有雷同，純屬巧合。") issues.push({ level: "block", area: "紅線", message: "文章裡有「示意」「虛構」這類聲明，請拿到文章外面；D8 只允許指定聲明在最後一行。" });
+  const disclaimerLines = body.split(/\r?\n/).filter((line) => /(為示意|僅為示意|僅供示意|純屬虛構|為虛構)/.test(line));
+  if (disclaimerLines.some((line) => line.trim() !== "以上故事純屬虛構，如有雷同，純屬巧合。") || (disclaimerLines.length > 0 && finalLine !== "以上故事純屬虛構，如有雷同，純屬巧合。")) issues.push({ level: "block", area: "紅線", message: "文章裡有「示意」「虛構」這類聲明，請拿到文章外面；D8 只允許指定聲明在最後一行。" });
   if (/(下一篇|下篇|下次再來聊|下回分解|另一篇文章的主題)/.test(body)) issues.push({ level: "warn", area: "紅線", message: "結尾像在預告下一篇，除非你指定要做系列，否則拿掉。" });
   if (/【需補|待補|待確認】/.test(body)) issues.push({ level: "block", area: "紅線", message: "文章裡留著【需補】這類標記。" });
 

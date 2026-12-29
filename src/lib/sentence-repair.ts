@@ -19,11 +19,13 @@ export interface SentenceRepairModelInput {
   prompt: string;
   previousVersion?: string;
   retryReason?: string;
+  /** D8 不提供固定改寫範例，避免模型照抄「根源在 B」。 */
+  d8?: boolean;
 }
 
 export interface SentenceRepairModelResult {
   replacement: string;
-  provider?: "openai" | "gemini";
+  provider?: "openai" | "anthropic" | "gemini";
 }
 
 export interface SentenceSemanticCheckInput {
@@ -42,7 +44,7 @@ export interface SentenceRepairSummary {
   opener: number;
   abstract: number;
   skipped: number;
-  providers: Array<"openai" | "gemini">;
+  providers: Array<"openai" | "anthropic" | "gemini">;
   notes: string[];
   semanticFailures: string[];
   finalHardIssues?: string[];
@@ -101,7 +103,9 @@ function buildPrompt(input: SentenceRepairModelInput): string {
     "你只做逐句修正，不要重寫全文。只能改指定的原句，其他文字一個字都不要動。",
     "【SENTENCE_REPAIR_JSON_V1】只回傳一個 JSON 物件：{\"replacement\":\"改好的同一句\"}，不要 Markdown、說明或多個版本。",
     "把先否定再肯定的對比改成直述句，不要用另一種對比句替代，不要刪掉整段，也不要補新事實。",
-    "輸出前自查：改好的句子不可含「不是」「並不是」「不在」「沒有」「不需要」「不代表」「不一定」「不只」「與其」「而是」「只是」「在於」「更是」「不如」「表面上」「看起來」「以為」「其實」等對比轉折詞；若原句是「不是 A，而是 B」，可改成「根源在 B」或「真正要處理的是 B」這種直述句。",
+    input.d8
+      ? "輸出前自查：改好的句子不可含「不是」「並不是」「不在」「沒有」「不需要」「不代表」「不一定」「不只」「與其」「而是」「只是」「在於」「更是」「不如」「表面上」「看起來」「以為」「其實」等對比轉折詞；請用符合上下文的直接肯定句，不要套用固定範例或改變原意。"
+      : "輸出前自查：改好的句子不可含「不是」「並不是」「不在」「沒有」「不需要」「不代表」「不一定」「不只」「與其」「而是」「只是」「在於」「更是」「不如」「表面上」「看起來」「以為」「其實」等對比轉折詞；若原句是「不是 A，而是 B」，可改成「根源在 B」或「真正要處理的是 B」這種直述句。",
     "維持原句意思與語氣；不要用形容讀者狀態的卡字。",
     titleRule,
     openerRule,
@@ -179,7 +183,7 @@ export function sentenceRepairTargets(text: string, brand: string): SentenceRepa
 export async function repairNamedSentences(
   text: string,
   targets: SentenceRepairTarget[],
-  options: { model?: SentenceRepairModel; brandName?: string; semanticCheck?: (input: SentenceSemanticCheckInput) => Promise<{ ok: boolean; reason?: string }> } = {},
+  options: { model?: SentenceRepairModel; brandName?: string; semanticCheck?: (input: SentenceSemanticCheckInput) => Promise<{ ok: boolean; reason?: string }>; d8?: boolean } = {},
 ): Promise<SentenceRepairSummary> {
   let output = String(text || "");
   let repairs = 0;
@@ -188,7 +192,7 @@ export async function repairNamedSentences(
   let opener = 0;
   let abstract = 0;
   let skipped = 0;
-  const providers: Array<"openai" | "gemini"> = [];
+  const providers: Array<"openai" | "anthropic" | "gemini"> = [];
   const notes: string[] = [];
   const semanticFailures: string[] = [];
   const model = options.model || defaultModel;
@@ -208,7 +212,7 @@ export async function repairNamedSentences(
     }
     const end = first + target.original.length;
     const context = sentenceAround(output, first, end);
-    const baseInput: SentenceRepairModelInput = { target, brandName: options.brandName, ...context, prompt: "" };
+    const baseInput: SentenceRepairModelInput = { target, brandName: options.brandName, ...context, prompt: "", d8: options.d8 };
     let accepted: { replacement: string; result: SentenceRepairModelResult } | null = null;
     let retryReason = "";
     let previousVersion = "";

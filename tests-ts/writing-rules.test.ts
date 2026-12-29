@@ -166,6 +166,11 @@ const fbRewritePrompt = buildContentRewritePrompt({
 assert.ok(fbRewritePrompt.includes("F1：") && fbRewritePrompt.includes("COMP："));
 assert.ok(fbRewritePrompt.includes("不新增對比句") && fbRewritePrompt.includes("不加入題目／摘要沒有的事實"));
 assert.ok(fbRewritePrompt.includes("按正文順序只保留第一處對比句") && fbRewritePrompt.includes("直到計數不超過一次"));
+const d8RewritePrompt = buildContentRewritePrompt({
+  platform: "facebook", basePrompt: "【流量結構】D8", post: "《功夫熊貓》裡阿波找到包子。", review: { pass: false, failedRuleIds: ["F1"], fix: "刪除未被卡片支持的句子。" }, d8MovieCardText: "電影資料卡（已查證）：功夫熊貓；劇情：阿波最後把包子還給師父。",
+});
+assert.ok(d8RewritePrompt.includes("只能改回選定電影資料卡裡已有的情節") && d8RewritePrompt.includes("虛構的日常人物"));
+assert.ok(d8RewritePrompt.includes("不要刪、不要標需查證") && d8RewritePrompt.includes("功夫熊貓"));
 const noCitationFbRewritePrompt = buildContentRewritePrompt({
   platform: "facebook", basePrompt: "【不引用】只使用應收款、庫存與固定成本。", post: "某一個星期，固定成本先支付，兩週後應收款才進來。",
   review: { pass: false, failedRuleIds: ["F1"], fix: "刪掉時間情境，改用讀者處境。" },
@@ -317,7 +322,7 @@ assert.ok(autoGenerateSource.includes('buildWritingRulesPrompt("facebook")'), "F
 assert.ok(autoGenerateSource.includes("buildFacebookContentReviewPrompt"), "FB 主稿接上內容審稿");
 assert.ok(autoGenerateSource.includes("noCitationStory: /【不引用】/u.test(prompt)"), "不引用例外加在 flow structure 生成指令");
 assert.ok(autoGenerateSource.includes("【最高優先｜題目含不引用】") && autoGenerateSource.includes("不寫故事、案例或比喻"), "不引用限制必須放在 FB 完整提示詞末尾並優先於通用文體指令");
-assert.ok(autoGenerateSource.includes("const reviewSource = prompt;"), "FB 的 F1 只能以題目 prompt 作為事實依據");
+assert.ok(autoGenerateSource.includes("buildGenerateReviewSource(prompt, isD8, selectedMovie)"), "D8 的 F1 事實依據要包含電影卡，一般 FB 仍只用題目");
 assert.ok(autoGenerateSource.includes("maxRewrites: 2"), "FB reviewWithRewrites 最多重寫兩次");
 assert.ok(autoGenerateSource.includes("標題不可以用先否定再肯定的句型"), "標題對比句要被硬檢查點名");
 assert.ok(autoGenerateSource.includes("實際計數：${comparisonCount} 次，上限 1。請只保留一句"), "對比句硬檢查要列出原句與上限");

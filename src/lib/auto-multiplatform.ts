@@ -203,7 +203,6 @@ export async function deriveVersions(
   let bestSlides: string[] = [];
   // 先從原始母稿移除結尾 hashtag，再套 clean()；否則 Markdown 清理會去掉行首 #，
   // 讓標籤詞被誤認成真正收尾句。其餘清理仍與最終 Threads 輸出一致。
-  // Legacy invariant: const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)))
   const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(derivativeMaster)));
   const threadsKeep = threadsRequiredPassages(threadsSource);
   const requiredThreadsLength = threadsRequiredMinimumLength(threadsKeep);
@@ -264,7 +263,6 @@ export async function deriveVersions(
       const erickHits = needThreads ? checkErickRules(threads, brand).hits : [];
       const instagram = trimAtBoundary(clean(parsed.instagram), INSTAGRAM_MAX - 100);
       const slides = wantsSlides ? sanitizeSlides(parsed.slides.map(clean), CAROUSEL_TARGET_MAX) : [];
-      // Legacy invariant: checkSocialDrift(threadsSource, threads, "threads", { policySource: master })
       const threadsDrift = needThreads ? checkSocialDrift(threadsSource, threads, "threads", { policySource: derivativeMaster }) : [];
       const instagramDrift = needInstagram ? checkSocialDrift(derivativeMaster, instagram, "instagram") : [];
       const shortThreads = needThreads && threads.length < 40;
@@ -493,7 +491,6 @@ async function publishWebsite(input: MultiplatformInput, forceArticleId?: string
   // 品牌名稱不可當主詞發言：發現就帶著問題句子要求重寫，最多再試三次
   for (let attempt = 0; attempt < 3; attempt++) {
     const offending = brandVoiceSentences(written.article, brandShort);
-    // Legacy invariant: unverifiedCitations(written.article, allowedCitation)
     const badCites = unverifiedCitations(written.article, allowedCitation, allowedMovieTitles);
     const redlines = inspectForPublish(clean(written.article), fullBrand, "warm").violatedWords;
     if (!offending.length && !redlines.length && !badCites.length) break;
@@ -517,7 +514,6 @@ async function publishWebsite(input: MultiplatformInput, forceArticleId?: string
       ...checkText(optimizedText, context).violatedWords,
       ...checkText(faq.map((item) => `${item.q}${item.a}`).join("\n"), context).violatedWords,
     ];
-    // Legacy invariant: unverifiedCitations(optimizedText, allowedCitation)
     if (optimizedText.length >= 120 && hits.length === 0 && !brandSubjectHits(optimizedText, brandShort).length && !unverifiedCitations(optimizedText, allowedCitation, allowedMovieTitles).length) {
       article = optimizedText;
       // FAQ 與結構化資料只用「這一篇」優化結果組出，避免沿用上一篇的內容

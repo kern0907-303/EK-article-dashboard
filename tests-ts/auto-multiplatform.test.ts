@@ -142,12 +142,12 @@ async function main() {
   assert.ok(multiSource.includes('(platform !== "instagram" || isInstagramEnabled())'), "IG 關閉時流水線不會要求 IG 平台");
   assert.ok(multiSource.includes('if (want("instagram") || (want("threads") && isInstagramEnabled()))'), "IG 關閉且只發 Threads 時不產生或渲染輪播圖卡");
   assert.ok(redoSource.includes('.filter((platform) => platform !== "instagram" || isInstagramEnabled())'), "IG 關閉後自動補稿不會重新產生 IG");
-  assert.ok(multiSource.includes("const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(master)))"), "尾端 hashtag 必須在 Markdown 清理前移除，避免標籤詞被當成收尾句");
-  assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: master })'), "CTA、禁用字與 hashtag 比對要保留原始母稿基準");
+  assert.ok(multiSource.includes("const threadsSource = prepareThreadsSource(clean(stripTrailingHashtags(derivativeMaster)))"), "尾端 hashtag 必須在 Markdown 清理前移除，避免標籤詞被當成收尾句");
+  assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: derivativeMaster })'), "CTA、禁用字與 hashtag 比對要保留母稿基準");
   assert.ok(multiSource.includes("const threadsFull = cleanThreads(parsed.threads)"), "Threads 輸出清理須保留未處理工作標記供既有品管阻擋");
   assert.ok(multiSource.includes("fitKeepingKeys(threadsFull, THREADS_MAX_CHARS, threadsKeep)"), "超長 Threads 只能移除中段非必留段落，不能硬切尾端");
   assert.ok(multiSource.includes("const instagramAlreadyAccepted = want(\"instagram\")"), "只重試 Threads 時採用重試輪播，已通過的 IG 輪播則保留");
-  assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: master })'), "Threads 必留句使用清理後母稿，CTA、禁用字與 hashtag 使用原始母稿");
+  assert.ok(multiSource.includes('checkSocialDrift(threadsSource, threads, "threads", { policySource: derivativeMaster })'), "Threads 必留句使用清理後母稿，CTA、禁用字與 hashtag 使用母稿");
   assert.ok(!multiSource.includes('if (slides.length >= 2) bestSlides = slides'), "失敗重試不可覆寫先前成功平台對應的輪播圖卡");
   assert.ok(multiSource.includes("if (needThreads && !threadsError && !bestSlides.length && slides.length >= 2)"), "Threads 通過且尚無圖卡時才可採用該次輪播");
   assert.ok(multiSource.includes("threadsRequiredMinimumLength(threadsKeep)"), "必留內容超限要在呼叫模型前檢查");
