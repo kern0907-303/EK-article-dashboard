@@ -49,13 +49,15 @@ function cleanMovieEchoForPublish(text: string): string {
   return appendD8Disclaimer(plain);
 }
 
-async function auditOnce(text: string, movie: MovieCard, callCount: () => number, calls: MovieEchoUsage[], steps: MovieEchoStepResult[], onUsage: (usage: MovieEchoUsage) => void): Promise<MovieEchoAuditResult> {
+type InvokeMovieEchoModel = (prompt: string, purpose: MovieEchoUsage["purpose"], maxTokens: number) => Promise<{ text: string; usage: MovieEchoUsage }>;
+
+async function auditOnce(text: string, movie: MovieCard, callCount: () => number, calls: MovieEchoUsage[], steps: MovieEchoStepResult[], invoke: InvokeMovieEchoModel): Promise<MovieEchoAuditResult> {
   const prompt = buildMovieEchoAuditPrompt(text, movie);
   let lastError = "模型檢查沒有回傳完整 JSON";
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     if (callCount() >= 8) break;
     try {
-      const response = await callMovieEchoModel(prompt, "audit", 3000, onUsage);
+      const response = await invoke(prompt, "audit", 3000);
       const parsed = parseMovieEchoAudit(response.text, text, movie);
       if (parsed.complete) {
         steps.push({ step: "audit", attempt, chars: bodyChars(text), problems: parsed.problems, provider: response.usage.provider });
@@ -78,39 +80,44 @@ export async function generateMovieEcho(input: {
 }): Promise<MovieEchoResult> {
   const calls: MovieEchoUsage[] = [];
   const steps: MovieEchoStepResult[] = [];
-  let callCount = 0;
-  const usage = (value: MovieEchoUsage) => { callCount += 1; calls.push(value); input.onUsage?.(value); };
+  let attemptedCalls = 0;
+  const invoke: InvokeMovieEchoModel = async (prompt, purpose, maxTokens) => {
+    if (attemptedCalls >= 8) throw new Error("電影呼應模型呼叫已達上限");
+    attemptedCalls += 1;
+    return callMovieEchoModel(prompt, purpose, maxTokens, (value) => { calls.push(value); input.onUsage?.(value); });
+  };
   const versions: Array<{ text: string; problems: MovieEchoProblem[] }> = [];
   let current = "";
   let finalAudit: MovieEchoAuditResult = { complete: false, problems: [], dailyPerson: "", error: "尚未檢查" };
   let lastProgram: MovieEchoProgramResult = checkMovieEchoProgramRules("", input.movie, input.topic);
 
-  const draft = await callMovieEchoModel(buildMovieEchoWritingPrompt(input), "draft", 4000, usage);
+  const draft = await invoke(buildMovieEchoWritingPrompt(input), "draft", 4000);
   steps.push({ step: "draft", attempt: 0, chars: bodyChars(draft.text), problems: [], provider: draft.usage.provider });
   current = draft.text.trim();
 
   for (let round = 0; round <= 2; round += 1) {
     lastProgram = checkMovieEchoProgramRules(current, input.movie, input.topic);
-    finalAudit = await auditOnce(current, input.movie, () => callCount, calls, steps, usage);
+    finalAudit = await auditOnce(current, input.movie, () => attemptedCalls, calls, steps, invoke);
     if (!finalAudit.complete) {
       versions.push({ text: current, problems: lastProgram.problems });
       break;
     }
     const problems = mergeMovieEchoProblems(lastProgram, finalAudit);
     versions.push({ text: current, problems });
-    if (!problems.length || round === 2 || callCount >= 8) break;
-    const rewrite = await callMovieEchoModel(buildMovieEchoWritingPrompt({ ...input, previous: current, problems }), "rewrite", 4000, usage);
+    if (!problems.length || round === 2 || attemptedCalls >= 8) break;
+    const rewrite = await invoke(buildMovieEchoWritingPrompt({ ...input, previous: current, problems }), "rewrite", 4000);
     steps.push({ step: "rewrite", attempt: round + 1, chars: bodyChars(rewrite.text), problems: [], provider: rewrite.usage.provider });
     current = rewrite.text.trim();
   }
 
   if (!versions.length) versions.push({ text: current, problems: lastProgram.problems });
   const best = pickBestMovieEchoVersion(versions);
-  const selectedProgram = checkMovieEchoProgramRules(best.text, input.movie, input.topic);
   const selectedAudit = finalAudit.complete ? finalAudit : { complete: false, problems: [], dailyPerson: "", error: finalAudit.error };
-  const finalProblems = selectedAudit.complete ? mergeMovieEchoProblems(selectedProgram, selectedAudit) : selectedProgram.problems;
   const withDisclaimer = cleanMovieEchoForPublish(best.text);
   const enforced = enforceCopyRules(withDisclaimer, "facebook");
+  const selectedProgram = checkMovieEchoProgramRules(enforced.text, input.movie, input.topic);
+  const auditAfterClean = { ...selectedAudit, problems: selectedAudit.problems.filter((item) => !item.sentence || enforced.text.includes(item.sentence)) };
+  const finalProblems = auditAfterClean.complete ? mergeMovieEchoProblems(selectedProgram, auditAfterClean) : selectedProgram.problems;
   const gate = runQualityGate(enforced.text, { platform: "facebook", brandId: input.brand.toUpperCase() });
   const gateProblems = gate.filter((item) => item.level === "block" && item.code !== "disclaimer").map((item) => ({ item: item.code, sentence: item.message, fix: "依發布前關卡修正。", source: "program" as const }));
   const problems = [...finalProblems, ...gateProblems].filter((item, index, all) => all.findIndex((other) => other.item === item.item && other.sentence === item.sentence) === index);
@@ -118,7 +125,7 @@ export async function generateMovieEcho(input: {
   return {
     text: enforced.text,
     title: titleOf(enforced.text), movieId: input.movie.id, brand: input.brand,
-    status, program: selectedProgram, audit: selectedAudit, problems,
+    status, program: selectedProgram, audit: auditAfterClean, problems,
     steps, calls, rewriteProviders: calls.filter((call) => call.purpose === "rewrite").map((call) => call.provider),
     disclaimer: D8_FICTION_DISCLAIMER,
   };
