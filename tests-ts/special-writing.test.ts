@@ -95,6 +95,8 @@ assert.ok(pageSource.includes("action: \"recheck\""));
 assert.ok(pageSource.includes("連線中斷，稿子已經存好，請按重新檢查"));
 assert.ok(pageSource.includes("workspaceBrandId") && pageSource.includes('DAILY_NAMES_KEY'));
 assert.ok(pageSource.includes('result.status === "檢查沒有完成"'));
+assert.ok(pageSource.includes('isDirty && result.status === "可以用"'));
+assert.ok(pageSource.includes('[editable, result, brand, topic, isDirty]'));
 const routeSource = readFileSync("src/app/api/special-writing/movie-echo/route.ts", "utf8");
 assert.ok(routeSource.includes("success: result.success"));
 assert.ok(!routeSource.includes("{ success: true, ...(await createMovieEchoDraft"));

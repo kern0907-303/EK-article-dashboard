@@ -158,13 +158,13 @@ export default function SpecialWritingPage() {
   useEffect(() => {
     if (!result || !editable) return;
     const timer = window.setTimeout(() => {
-      const savedResult = result.status === "可以用"
+      const savedResult = isDirty && result.status === "可以用"
         ? { ...result, status: "檢查沒有完成", audit: { ...(result.audit || { complete: false }), complete: false, error: "手動修改後尚未重新檢查" } }
         : result;
       localStorage.setItem(DRAFT_KEY, JSON.stringify({ result: { ...savedResult, text: editable }, text: editable, brandId: brandIdForKey(result.brand || brand), topic: result.topic || topic, selectedMovieId: result.movieId }));
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [editable, result, brand, topic]);
+  }, [editable, result, brand, topic, isDirty]);
 
   const copyAll = async () => {
     await navigator.clipboard.writeText(editable);
