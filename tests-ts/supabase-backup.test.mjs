@@ -285,8 +285,9 @@ test("run.sh 透過 PostgREST 真實執行，兩次皆清除 lock", async () => 
 
 test("launchd Node 入口保留 lock 並在結束時清除", async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "supabase-backup-launchd-"));
-  await fs.mkdir(path.join(temp, "2026-12-25"), { recursive: true });
-  await fs.writeFile(path.join(temp, "2026-12-25", "manifest.json"), JSON.stringify({ status: "success" }));
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" }).format(new Date());
+  await fs.mkdir(path.join(temp, today), { recursive: true });
+  await fs.writeFile(path.join(temp, today, "manifest.json"), JSON.stringify({ status: "success" }));
   const result = await runLaunchdBackup({ backupRoot: temp, envFile: path.join(temp, "missing.env") });
   assert.equal(result.skipped, true);
   await assert.rejects(() => fs.access(path.join(temp, ".lock")));
