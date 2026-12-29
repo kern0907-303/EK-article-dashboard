@@ -5,6 +5,7 @@ import { MOVIE_CARD_BY_ID } from "../src/features/special-writing/movie-echo/mov
 import { MOVIE_ECHO_DEMO_TEXT } from "../src/features/special-writing/movie-echo/demo";
 import { buildMovieEchoAuditPrompt, buildMovieEchoRepairPrompt, buildMovieEchoWritingPrompt } from "../src/features/special-writing/movie-echo/prompt";
 import { applyMovieEchoFixes, checkMovieEchoProgramRules, comparisonSentences, parseMovieEchoAudit, parseMovieEchoDraft, parseMovieEchoFixes } from "../src/features/special-writing/movie-echo/check";
+import { cleanMovieEchoDraft, retainUnresolvedAuditProblems } from "../src/features/special-writing/movie-echo/service";
 import { fallbackMovieRecommendations, parseMovieRecommendationResponse } from "../src/features/special-writing/movie-echo/movie-recommender";
 import { SPECIAL_WRITING_REGISTRY } from "../src/features/special-writing/registry";
 
@@ -27,6 +28,12 @@ assert.ok(applied.skipped.some((item) => item.reason === "原句出現不只一�
 const uniqueApplied = applyMovieEchoFixes({ ...sourceDraft, body: "第一句保留。\n\n被點名的句子。" }, [{ original: "被點名的句子。", replacement: "改好的句子。" }]);
 assert.equal(uniqueApplied.draft.body, "第一句保留。\n\n改好的句子。");
 assert.deepEqual(uniqueApplied.changed, [{ original: "被點名的句子。", replacement: "改好的句子。" }]);
+const dollarFix = applyMovieEchoFixes({ ...sourceDraft, body: "價格 $1。" }, [{ original: "價格 $1。", replacement: "價格 $2。" }]);
+assert.equal(dollarFix.draft.body, "價格 $2。", "$ 不得被 String.replace 當成替換語法");
+const unresolved = retainUnresolvedAuditProblems({ complete: true, problems: [{ item: "卡片外情節", sentence: "仍在正文。", fix: "改掉", mustFix: true }, { item: "已經消失", sentence: "不在了。", fix: "改掉", mustFix: true }], dailyPerson: "", movieFacts: [] }, "標題\n\n仍在正文。");
+assert.equal(unresolved.length, 1);
+const cleaned = cleanMovieEchoDraft({ title: "標題", body: "第一段——第二段。\n---\n以上故事純屬虛構，如有雷同，純屬巧合。", hashtags: ["測試", "電影", "故事"] });
+assert.equal(cleaned.body, "第一段，第二段。", "初稿清理要移除破折號、分隔線與模型聲明");
 
 // B：模型選擇、上限與快取 token 都納入費用估算；電影呼應不讀 ANTHROPIC_MODEL。
 const modelSource = readFileSync("src/features/special-writing/movie-echo/model.ts", "utf8");
@@ -80,11 +87,17 @@ assert.equal(malformedAudit.complete, false);
 // D1-D4：頁面以三個請求串接，不用假計時器；草稿保存品牌／題目／電影，手動修改有 debounce。
 const pageSource = readFileSync("src/app/special-writing/page.tsx", "utf8");
 assert.ok(!pageSource.includes("setInterval"));
-assert.ok(pageSource.includes('request("draft")') && pageSource.includes('request("audit"') && pageSource.includes('request("repair"'));
+assert.ok(pageSource.includes('request("draft"') && pageSource.includes('request("audit"') && pageSource.includes('request("repair"'));
 assert.ok(pageSource.includes("DRAFT_KEY") && pageSource.includes("brandId") && pageSource.includes("selectedMovieId"));
 assert.ok(pageSource.includes("window.setTimeout") && pageSource.includes(", 500"));
 assert.ok(pageSource.includes("result?.brand || brand"));
 assert.ok(pageSource.includes("action: \"recheck\""));
+assert.ok(pageSource.includes("連線中斷，稿子已經存好，請按重新檢查"));
+assert.ok(pageSource.includes("workspaceBrandId") && pageSource.includes('DAILY_NAMES_KEY'));
+assert.ok(pageSource.includes('result.status === "檢查沒有完成"'));
+const routeSource = readFileSync("src/app/api/special-writing/movie-echo/route.ts", "utf8");
+assert.ok(routeSource.includes("success: result.success"));
+assert.ok(!routeSource.includes("{ success: true, ...(await createMovieEchoDraft"));
 
 // 22 型不能被電影呼應檔案接管，且提示與模型設定不應讀 ANTHROPIC_MODEL。
 for (const file of ["src/features/special-writing/registry.ts", "src/features/special-writing/movie-echo/check.ts", "src/features/special-writing/movie-echo/prompt.ts", "src/features/special-writing/movie-echo/service.ts"]) {

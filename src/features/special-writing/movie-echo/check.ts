@@ -101,7 +101,8 @@ function cardEvidenceText(movie: MovieCard): string {
 }
 
 export function comparisonSentences(body: string): string[] {
-  return sentenceList(body).filter((sentence) => COMPARISONS.test(sentence));
+  const hits = sentenceList(body).filter((sentence) => COMPARISONS.test(sentence));
+  return hits.length > 2 ? hits : [];
 }
 
 function uniqueProblems(items: MovieEchoProblem[]): MovieEchoProblem[] {
@@ -127,7 +128,7 @@ export function checkMovieEchoProgramRules(draft: MovieEchoDraft, movie: MovieCa
   const guardBrand = String(movie.brands[0] || "").toUpperCase() as "NAS" | "ABL" | "I8";
   const guard = checkText(draft.body, guardBrand);
   for (const hit of guard.blockingHits) problems.push(problem(`品牌紅線：${hit.word}`, hit.sentence, "改成品牌允許的說法。", "program", true));
-  for (const hit of brandSubjectHits(draft.body, String(movie.brands[0] || "").toUpperCase())) problems.push(problem("品牌名稱當主詞", hit.snippet, "改成描述服務或讀者行動。", "program", true));
+  for (const hit of brandSubjectHits(draft.body, String(movie.brands[0] || "").toUpperCase())) problems.push(problem("品牌名稱當主詞", hit.snippet, "把品牌名拿掉，改用「我」來說，例如：我陪老闆聊事情，也常常從這裡聊起。", "program", true));
   for (const hit of fictionAsRealClient(draft.body)) problems.push(problem("虛構人物被寫成真實客戶", hit, "改成虛構情境，不要寫成真實見證。", "program", true));
   for (const hit of checkErickRules(draft.body, String(movie.brands[0] || "").toLowerCase()).hits) {
     problems.push(problem(`Erick 規則 ${hit.id}`, hit.sentence, "改成符合品牌規則的生活化說法。", "program", hit.level === "major"));
@@ -172,7 +173,7 @@ export function parseMovieEchoAudit(raw: string, draft: MovieEchoDraft, movie: M
     const sentence = String(row.sentence || "").trim();
     const cardEvidence = String(row.card_evidence || "").trim();
     if (!sentence) return [];
-    if (!draft.body.includes(sentence)) problems.push(problem("模型列出的電影句子不在正文", sentence, "重新核對正文。", "model", true));
+    if (!draft.body.includes(sentence)) problems.push(problem("模型列出的電影句子不在正文", sentence, "重新核對正文。", "model", false));
     if (!cardEvidence || !cardText.includes(cardEvidence)) problems.push(problem("電影情節超出資料卡", sentence, "刪除卡片沒有支持的地點、物品、事件或對白。", "model", true));
     return [{ sentence, cardEvidence }];
   });
@@ -192,7 +193,7 @@ export function applyMovieEchoFixes(draft: MovieEchoDraft, fixes: MovieEchoFix[]
       skipped.push({ original: fix.original, reason: occurrences === 0 ? "正文找不到原句" : "原句出現不只一次" });
       continue;
     }
-    body = body.replace(fix.original, fix.replacement);
+    body = body.replace(fix.original, () => fix.replacement);
     changed.push(fix);
   }
   return { draft: { ...draft, body }, changed, skipped };

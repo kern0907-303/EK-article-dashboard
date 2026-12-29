@@ -19,9 +19,9 @@ export interface MovieEchoUsage {
 
 export interface MovieEchoModelResult { text: string; usage: MovieEchoUsage }
 
-const MODEL_RATES: Record<string, { input: number; output: number }> = {
-  "claude-opus-5-6": { input: 4, output: 20 },
-  "claude-sonnet-4-6": { input: 3, output: 15 },
+const MODEL_RATES: Record<string, { input: number; output: number; cacheRead: number }> = {
+  "claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2 },
+  "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3 },
 };
 
 function safeError(error: unknown): string {
@@ -43,7 +43,7 @@ export function estimateMovieEchoCost(model: string, usage: { inputTokens?: numb
   const output = Number(usage.outputTokens) || 0;
   const cacheWrite = Number(usage.cacheCreationInputTokens) || 0;
   const cacheRead = Number(usage.cacheReadInputTokens) || 0;
-  return Number(((input * rates.input + output * rates.output + cacheWrite * rates.input + cacheRead * rates.input) / 1_000_000).toFixed(8));
+  return Number(((input * rates.input + output * rates.output + cacheWrite * rates.input * 1.25 + cacheRead * rates.cacheRead) / 1_000_000).toFixed(8));
 }
 
 export async function callMovieEchoModel(prompt: string, purpose: MovieEchoPurpose, maxTokens: number, onUsage?: (usage: MovieEchoUsage) => void): Promise<MovieEchoModelResult> {
