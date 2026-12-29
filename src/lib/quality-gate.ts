@@ -34,6 +34,14 @@ const TRAILING_BAD = /[，、：；,:;（(「『“]\s*$/;
 
 // 免責聲明類句子：品牌規則「文章裡不放故事情境為示意這類聲明」。含這些字樣的整句會被移除。
 const DISCLAIMER = /(故事)?情境(僅)?為示意|以上(故事|內容|情境)?(皆|均)?為虛構|純屬虛構|僅為示意|虛構情境|情境為虛構/;
+const FINAL_STORY_DISCLAIMER = "以上故事純屬虛構，如有雷同，純屬巧合。";
+
+function hasDisallowedDisclaimer(text: string): boolean {
+  const lines = String(text || "").split(/\r?\n/u);
+  let lastNonEmpty = lines.length - 1;
+  while (lastNonEmpty >= 0 && !lines[lastNonEmpty].trim()) lastNonEmpty -= 1;
+  return lines.some((line, index) => DISCLAIMER.test(line) && !(index === lastNonEmpty && line.trim() === FINAL_STORY_DISCLAIMER));
+}
 // 跨篇預告：他明確說過不要出這種系列文。讀者多半只會看到其中一篇，
 // 被預告的那一篇他不會記得，也不一定讀得到，等於把結尾浪費在一個不會兌現的承諾上。
 // 提示詞已經禁止，這裡是機械保險，漏網的整句移除。
@@ -236,7 +244,7 @@ export function applyMechanicalFixes(text: string): { text: string; fixes: strin
   const kept: string[] = [];
   let removed = 0;
   for (const [index, line] of lines.entries()) {
-    if (index === lastNonEmpty && line.trim() === finalDisclaimer) { kept.push(line); continue; }
+    if (line.trim() === finalDisclaimer) { kept.push(line); continue; }
     if (!DISCLAIMER.test(line)) { kept.push(line); continue; }
     const sentences = line.split(/(?<=[。！？])/);
     const rest = sentences.filter((sentence) => !DISCLAIMER.test(sentence)).join("").trim();
@@ -326,7 +334,7 @@ export function checkFormat(text: string, platform: GatePlatform): GateIssue[] {
   const body = String(text || "");
   const limit = PLATFORM_LIMITS[platform];
   if (DASHES.test(body)) issues.push({ level: "block", code: "dash", message: "含有破折號，品牌文案一律不可使用" });
-  if (DISCLAIMER.test(body)) issues.push({ level: "block", code: "disclaimer", message: "含有免責聲明（例如故事情境為示意），文章裡不放這類聲明" });
+  if (hasDisallowedDisclaimer(body)) issues.push({ level: "block", code: "disclaimer", message: "免責聲明只能是全文最後一行的固定故事聲明" });
   BOOK_FOREIGN_NAME.lastIndex = 0;
   BOOK_FOREIGN_CLAUSE.lastIndex = 0;
   if (BOOK_FOREIGN_NAME.test(body) || BOOK_FOREIGN_CLAUSE.test(body)) issues.push({ level: "block", code: "book_foreign_name", message: "出現書的英文原名，書名只用中文寫法" });

@@ -68,7 +68,9 @@ export interface AIServiceResponse {
 
 function getTimeoutSignal(ms: number): AbortSignal {
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), ms);
+  const timer = setTimeout(() => controller.abort(), ms);
+  // 不讓已完成的短請求因未到期的 abort timer 阻塞測試／CLI 子程序退出。
+  timer.unref?.();
   return controller.signal;
 }
 

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { fallbackMovieRecommendations } from "@/features/special-writing/movie-echo/movie-recommender";
+import { recommendMovies } from "@/features/special-writing/movie-echo/movie-recommender";
 
 export const dynamic = "force-dynamic";
 
@@ -18,7 +18,8 @@ export async function POST(request: NextRequest) {
     const topic = String(body.topic || "").trim().slice(0, 500);
     if (!brand || !topic) return NextResponse.json({ success: false, error: "請提供品牌與題目" }, { status: 400 });
     const recentIds = Array.isArray(body.recentIds) ? body.recentIds.map((id) => String(id)).filter(Boolean).slice(0, 20) : [];
-    return NextResponse.json({ success: true, recommendations: fallbackMovieRecommendations({ brand, topic, recentIds }), provider: "keyword", fallback: true });
+    const result = await recommendMovies({ brand, topic, recentIds });
+    return NextResponse.json({ success: true, ...result });
   } catch {
     return NextResponse.json({ success: false, error: "電影推薦失敗，請改用手動選擇" }, { status: 500 });
   }
