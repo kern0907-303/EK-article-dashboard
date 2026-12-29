@@ -80,7 +80,7 @@ function replaceDashes(text: string): { text: string; changed: boolean } {
 }
 
 function removeSocialMarkdown(text: string): { text: string; changed: boolean } {
-  const next = text.replace(/\*\*/gu, "").replace(/^\s*#{1,6}\s*/gmu, "");
+  const next = text.replace(/\*\*/gu, "").replace(/^\s*#{1,6}(?=\s)\s*/gmu, "");
   return { text: next, changed: next !== text };
 }
 

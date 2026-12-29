@@ -76,6 +76,10 @@ assert.ok(workspace.includes("review_changes: reviewChanges"), "改回原文要�
 assert.ok(pipelinePage.includes("withoutReview"), "帶稿到主工作區要清除上一篇審稿紀錄");
 assert.ok(reviewLib.includes("completeText"), "審稿要走現有文字模型共用函式");
 assert.ok(modelFallback.includes("anthropicKey") && modelFallback.includes("openaiKey"), "Claude 失敗時要保留 GPT 回退");
+assert.equal(sanitizeArticleReview(
+  { brand: "NAS", platform: "facebook", article: "#生命數字 #自我探索" },
+  { final: "#生命數字 #自我探索", changes: [], needs_confirm: [] },
+).final, "#生命數字 #自我探索");
 
 console.log("article review tests passed");
 };
