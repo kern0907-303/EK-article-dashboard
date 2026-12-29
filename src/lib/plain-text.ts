@@ -109,7 +109,7 @@ export function stripControlChars(input: string): string {
 export function stripMarkdown(input: string): string {
   if (!input) return input;
   const cleaned = stripControlChars(stripDividers(input))
-    .replace(/^\s{0,3}#{1,6}\s*/gm, "")        // # 標題
+    .replace(/^\s{0,3}#{1,6}(?=\s)\s*/gm, "")        // # 後有空白才是標題
     .replace(/\*\*\*([\s\S]+?)\*\*\*/g, "$1")      // ***粗斜體***
     .replace(/\*\*([\s\S]+?)\*\*/g, "$1")          // **粗體**
     .replace(/__([\s\S]+?)__/g, "$1")              // __粗體__
