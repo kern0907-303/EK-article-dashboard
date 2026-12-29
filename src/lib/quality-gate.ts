@@ -230,9 +230,13 @@ export function applyMechanicalFixes(text: string): { text: string; fixes: strin
   const fixes: string[] = [];
   let out = String(text || "");
   const lines = out.split("\n");
+  const finalDisclaimer = "以上故事純屬虛構，如有雷同，純屬巧合。";
+  let lastNonEmpty = lines.length - 1;
+  while (lastNonEmpty >= 0 && !lines[lastNonEmpty].trim()) lastNonEmpty -= 1;
   const kept: string[] = [];
   let removed = 0;
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    if (index === lastNonEmpty && line.trim() === finalDisclaimer) { kept.push(line); continue; }
     if (!DISCLAIMER.test(line)) { kept.push(line); continue; }
     const sentences = line.split(/(?<=[。！？])/);
     const rest = sentences.filter((sentence) => !DISCLAIMER.test(sentence)).join("").trim();
