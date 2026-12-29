@@ -11,5 +11,6 @@ t("句中的括號聲明只拿掉括號", stripDisclaimers("她走進辦公室�
 t("stripDashes 也會拿掉", !stripDashes("正文\n（故事情境為示意）").includes("示意"));
 t("一般內文不受影響", stripDisclaimers("她看了一眼手機，沒有回覆。這不是示範，是她每天的樣子。") === "她看了一眼手機，沒有回覆。這不是示範，是她每天的樣子。");
 t("正常括號不受影響", stripDisclaimers("他說（停了一下）我知道了。") === "他說（停了一下）我知道了。");
+t("行首主題標籤沒有空白時保留 #", stripMarkdown("生命數字 #自我探索\n# 標題") === "生命數字 #自我探索\n標題");
 console.log(`\n結果: ${pass} 通過 / ${fail} 失敗`);
 process.exit(fail ? 1 : 0);
