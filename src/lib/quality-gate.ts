@@ -19,7 +19,6 @@ const SIMPLIFIED_SET = new Set(SIMPLIFIED_ONLY.split(""));
 
 const MOJIBAKE_SET = "\u0080-\u00BF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013\u2014\u2018-\u201E\u2020-\u2022\u2026\u2030\u2039\u203A\u20AC\u2122";
 const MOJIBAKE = new RegExp(`[ÃÂäåæçèéïâ][${MOJIBAKE_SET}]{2}|Ã[${MOJIBAKE_SET}¡-ÿ]`);
-// eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const AI_PREFIX = /^\s*(以下是|以下為|好的[，,。]\s*(以下|我|這)|當然[，,。]\s*(以下|我|這)|(很)?抱歉[，,]\s*我(無法|不能)(提供|協助|生成|撰寫|完成)|我無法(提供|協助|生成|撰寫|完成)|作為.{0,8}(AI|助理|模型)|Here is|Here's|Sure[,!]|Certainly[,!])/i;
 const AI_ANYWHERE = /(as an ai language model|作為一個?(AI|人工智慧)|我是(AI|人工智慧)|以上是(改寫|重寫|整理)|希望(這|以上)(篇|份|個)?(內容|版本)(對你|能幫))/i;
@@ -244,7 +243,7 @@ export function applyMechanicalFixes(text: string): { text: string; fixes: strin
   const kept: string[] = [];
   let removed = 0;
   for (const [index, line] of lines.entries()) {
-    if (line.trim() === finalDisclaimer) { kept.push(line); continue; }
+    if (index === lastNonEmpty && line.trim() === finalDisclaimer) { kept.push(line); continue; }
     if (!DISCLAIMER.test(line)) { kept.push(line); continue; }
     const sentences = line.split(/(?<=[。！？])/);
     const rest = sentences.filter((sentence) => !DISCLAIMER.test(sentence)).join("").trim();

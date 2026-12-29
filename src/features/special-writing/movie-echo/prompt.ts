@@ -4,9 +4,10 @@ import { NAS_BRAND_CONTEXT } from "@/data/brands/nas";
 import { movieCardDirective, type MovieCard } from "./movie-cards";
 import { MOVIE_ECHO_DEMO_TEXT } from "./demo";
 
-export const MOVIE_ECHO_MODEL = "claude-sonnet-4-6";
-export const MOVIE_ECHO_MIN_CHARS = 900;
-export const MOVIE_ECHO_MAX_CHARS = 1500;
+export const MOVIE_ECHO_MODEL = "claude-opus-5-6";
+export const MOVIE_ECHO_AUDIT_MODEL = "claude-sonnet-4-6";
+export const MOVIE_ECHO_MIN_CHARS = 1000;
+export const MOVIE_ECHO_MAX_CHARS = 1400;
 
 const BRAND_CONTEXT: Record<string, string> = { nas: NAS_BRAND_CONTEXT, abl: ABL_BRAND_CONTEXT, i8: I8_BRAND_CONTEXT };
 
@@ -17,16 +18,14 @@ export function brandContextForMovieEcho(brand: string): string {
 function sharedRules(): string {
   return [
     "你是繁體中文 Facebook 長文編輯。只回傳 JSON：{\"title\":\"\",\"body\":\"\",\"hashtags\":[\"\"]}，不要加 Markdown 圍欄。title 10 到 25 字、是一個畫面，不用【】；body 是正文；hashtags 只放 3 到 5 個中文主題標籤。",
-    "正文 900 到 1500 字（不含標題、標籤和最後一行聲明）。像當面講故事給朋友聽，一段一到三句，每句 30 字以內；念起來會打結的句子就拆開。",
-    "說理段落全文加起來不超過四分之一；能用一個動作講的，不要用一段道理講。角色看懂了什麼只用一句話。日常人物只寫一件事和一個小改變，不寫成問題全部解決或見證。",
-    "不要寫「關鍵因素」「承接」「重新定義」「起點」「落地」這類抽象詞。電影最多佔全文一半。",
-    "不要用『卡』形容讀者，不要把虛構情境寫成真實客戶。不要寫題目沒有給的測驗名稱、課程名稱、網址、價格、堂數、日期或數字。",
-    "品牌全名最多出現一次，不當主詞，前後不留空格。標籤只用 3 到 5 個中文詞，不放英文帳號名。",
-    "平衡空間若提生日數字，要寫清楚是哪個數字，解釋只能用品牌資料裡有的；不確定就只寫這個人平常怎麼做。",
-    "明確對比句最多兩句；不要連續使用先否定再肯定的句法。",
-    "電影資料卡是唯一劇情來源：不可補卡片沒有的新事件、新物品、新對白；可以把卡片動作寫得更有畫面。",
-    "首段放在電影正在發生的動作，接著讓物件、角色看懂的事與讀者主題相扣，再寫一位電影以外、有名字的人做的日常事情。",
-    "電影要再次出現，說清楚哪些事仍要讀者自己做；最後回到同一個物件，問讀者一件具體的生活問題。",
+    "電影資料卡是唯一劇情來源。品牌紅線、題目沒有給的價格、日期、堂數、網址、測驗名稱與課程名稱都不要寫。",
+    "你在替艾瑞克寫一篇 Facebook 長文。讀者滑手機時看到，會因為故事停下來，讀到最後想起自己的一件事。",
+    "像坐在對面講給朋友聽。先讓人看見畫面，再讓人明白。角色在做什麼、怕什麼、哪一刻變了，寫出來；不要把劇情一條一條交代完。整部電影只挑一到兩幕來寫，其他一句帶過。",
+    "短句為主，長短交錯。同一個動作放在同一段，不要每句都換行。每一句都要第一眼就懂，要停下來想的句子就換成直接的說法。",
+    "順序大致是：電影裡最有動作的一幕，讓人知道是哪部片；那個關鍵物件；角色看懂了什麼，一句話講完；一位有名字的平常人，做了一件很小的事，有了一點很小的改變；回到電影，說清楚哪些事還是要自己去做；一個下一步；最後物件再出現，問讀者一件具體的事。段落之間要自然接過去，不要讓人看出在換段。",
+    "道理少講。能用一個動作說完的，就不要再解釋一次。不要用「不是什麼，是什麼」來下結論，全文最多一次。",
+    "品牌名最多出現一次，用一句平常話帶到，像朋友順口提起。身體和情緒的變化不要寫，也不要寫「她說她後來好多了」。",
+    "正文大約 1000 到 1400 字。",
   ].join("\n");
 }
 
@@ -35,27 +34,37 @@ export function buildMovieEchoWritingPrompt(input: {
   topic: string;
   movie: MovieCard;
   previous?: string;
-  problems?: Array<{ item: string; sentence: string; fix: string }>;
+  problems?: Array<{ item: string; sentence: string; fix: string; mustFix?: boolean }>;
 }): string {
-  const rewrite = Boolean(input.previous);
-  const demo = input.movie.id === "KFP" ? "（選到功夫熊貓時，不提供示範稿。）" : `示範稿只學節奏與段落順序，不可沿用其中人名、句子、課程資訊：\n${MOVIE_ECHO_DEMO_TEXT}`;
+  const demo = input.movie.id === "KFP" ? "（選到功夫熊貓時，不提供示範稿。）" : `示範稿照舊放在後面，只學節奏與段落順序，不可沿用其中人名、句子、課程資訊：\n${MOVIE_ECHO_DEMO_TEXT}`;
   return [
     sharedRules(),
     `品牌語氣與紅線：\n${brandContextForMovieEcho(input.brand)}`,
     `題目：${input.topic}`,
     movieCardDirective(input.movie),
-    "固定骨架：電影最有動作的一幕開場（兩三句內看出片名）→關鍵物件→角色看懂了什麼→接到主題→一位有名字的人先做具體日常再寫原因→電影再出現且說清楚仍要自己做→一個下一步→物件回來並問具體問題。",
+    "改寫前後的例子：\n太平：後來娜娜找到辛巴，說家鄉已經荒掉了。辛巴還是搖頭，不肯回去。\n有畫面：娜娜說，家鄉已經荒掉了，回去吧。辛巴搖頭。怎麼會不想家。只是當年離開的時候，刀疤說過，永遠別回來。\n\n難懂：比利看懂的，是舊的指標在保護誰、又在擋住什麼。\n第一眼就懂：比利發現，大家看了很多年的那個數字，選不出會贏球的人。",
     demo,
-    rewrite ? `上一版 JSON：\n${input.previous}\n\n實際檢查問題（只修列出的問題，其他段落盡量保留）：\n${JSON.stringify(input.problems || [])}` : "現在寫出一篇完整文章，請回傳符合格式的 JSON。",
+    input.previous ? `上一版 JSON：\n${input.previous}\n\n只修必要問題，其他段落不要重寫：\n${JSON.stringify(input.problems || [])}` : "現在寫出一篇完整文章，請回傳符合格式的 JSON。",
   ].join("\n\n");
 }
 
 export function buildMovieEchoAuditPrompt(text: string, movie: MovieCard): string {
   return [
-    "檢查下面的電影呼應文章，只輸出 JSON，不要加說明：",
-    '{"problems":[{"item":"缺少哪一項","sentence":"正文原句；整段缺少時可為空","fix":"具體修改方向"}],"daily_person":"正文中電影以外、有名字的日常人物","movie_facts":[{"sentence":"正文中的電影情節原句","card_evidence":"電影卡支持這句的原文，找不到就空字串"}]}',
-    "請檢查：開頭是否有動作且看得出電影；在提到課程或服務前是否寫出角色看懂了什麼；是否有電影以外的人名且先有具體行動再說原因；電影是否再次出現且說明仍要自己做；結尾是否回到物件並問具體問題。movie_facts 要列出正文每一句電影情節，card_evidence 必須逐句引用資料卡支持內容；卡片找不到的新增地點、物品、事件或對白要列為問題。只列沒有做到的項目。",
-    `選定電影資料卡：\n${movieCardDirective(movie)}`,
+    "只檢查一件事：正文有沒有寫出電影資料卡沒有的情節。只輸出 JSON，不要加說明。",
+    '{"movie_facts":[{"sentence":"正文原句","card_evidence":"電影卡支持這句的原文，找不到就空字串"}]}',
+    "動作、表情、心情的描寫不算卡片以外的情節。可以：「辛巴搖頭，不敢看娜娜。」（卡片有「辛巴還是不肯回去」）。不可以：「萊莉跑進爸媽的房間。」（卡片只說萊莉回家）。換地點、多一件事、多一個物品、多一句對白、前後順序跟卡片相反，都要列出。",
+    `電影資料卡：\n${movieCardDirective(movie)}`,
     `正文：\n${text}`,
+  ].join("\n\n");
+}
+
+export function buildMovieEchoRepairPrompt(text: string, problems: Array<{ item: string; sentence: string; fix: string }>, movie: MovieCard): string {
+  return [
+    "只修下面列出的必要問題。其他段落一個字都不要動。只輸出 JSON，不要加說明。",
+    '{"fixes":[{"original":"正文原句","replacement":"只改這一句"}]}',
+    "replacement 不可新增資料卡沒有的地點、人物、物品、事件或對白；動作、表情、心情可以保留。original 必須逐字來自正文。找不到或正文出現不只一次的句子不要改。",
+    `電影資料卡：\n${movieCardDirective(movie)}`,
+    `正文：\n${text}`,
+    `必要問題：\n${JSON.stringify(problems)}`,
   ].join("\n\n");
 }

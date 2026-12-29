@@ -6,10 +6,12 @@ import { D8_FICTION_DISCLAIMER } from "./d8-rules";
 import type { MovieCard } from "./movie-cards";
 
 export interface MovieEchoDraft { title: string; body: string; hashtags: readonly string[] }
-export interface MovieEchoProblem { item: string; sentence: string; fix: string; source?: "program" | "model" }
+export interface MovieEchoProblem { item: string; sentence: string; fix: string; source?: "program" | "model"; mustFix?: boolean }
 export interface MovieEchoProgramResult {
   bodyLength: number;
   problems: MovieEchoProblem[];
+  mustFixProblems: MovieEchoProblem[];
+  referenceProblems: MovieEchoProblem[];
   hardHits: string[];
   severity: "pass" | "minor" | "major";
   firstThreeContainMovie: boolean;
@@ -34,8 +36,16 @@ const COMPARISONS = /(?:不是[^。！？\n]{0,80}[，,]\s*(?:而是|是)|不只
 const FORBIDDEN_PROMISES = /療效|治癒|保證|保證改善|絕對有效|打折|優惠|折扣/gu;
 const MONEY_DATE_URL = /(?:https?:\/\/[^\s，。！？、；;）)】」』]+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s，。！？、；;）)】」』]+)?|(?:NT\$|＄|\$)\s*[\d,]+|\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}月\d{1,2}日|\d+(?:\.\d+)?(?:堂|分鐘|秒|元|%|％))/giu;
 
-function problem(item: string, sentence: string, fix: string, source: "program" | "model" = "program"): MovieEchoProblem {
-  return { item, sentence, fix, source };
+function problem(item: string, sentence: string, fix: string, source: "program" | "model" = "program", mustFix = false): MovieEchoProblem {
+  return { item, sentence, fix, source, mustFix };
+}
+
+export function mustFixProblems(items: readonly MovieEchoProblem[]): MovieEchoProblem[] {
+  return items.filter((item) => item.mustFix === true);
+}
+
+export function referenceProblems(items: readonly MovieEchoProblem[]): MovieEchoProblem[] {
+  return items.filter((item) => item.mustFix !== true);
 }
 
 function extractJson(raw: string): unknown | null {
@@ -94,6 +104,10 @@ export function comparisonSentences(body: string): string[] {
   return sentenceList(body).filter((sentence) => COMPARISONS.test(sentence));
 }
 
+function uniqueProblems(items: MovieEchoProblem[]): MovieEchoProblem[] {
+  return items.filter((item, index, all) => all.findIndex((other) => other.item === item.item && other.sentence === item.sentence) === index);
+}
+
 export function checkMovieEchoProgramRules(draft: MovieEchoDraft, movie: MovieCard, topic = ""): MovieEchoProgramResult {
   const paragraphs = draft.body.split(/\n\s*\n/u).map((item) => item.trim()).filter(Boolean);
   const sentences = sentenceList(draft.body);
@@ -105,36 +119,40 @@ export function checkMovieEchoProgramRules(draft: MovieEchoDraft, movie: MovieCa
   const objectInLastThree = markers.some((marker) => paragraphs.slice(-3).join("").includes(marker));
   const problems: MovieEchoProblem[] = [];
   const bodyLength = draft.body.replace(/\s+/gu, "").length;
-  if (bodyLength < MOVIE_ECHO_MIN_CHARS || bodyLength > MOVIE_ECHO_MAX_CHARS) problems.push(problem(`正文應為 ${MOVIE_ECHO_MIN_CHARS} 到 ${MOVIE_ECHO_MAX_CHARS} 字，目前 ${bodyLength} 字`, "", "補足或刪除段落，維持故事骨架。"));
-  if (firstThreeContainMovie === false) problems.push(problem("前三句沒有片名或主角名", firstThree, `在開頭動作中寫出「${movie.title}」或資料卡角色名。`));
-  if (!objectInFirstHalf) problems.push(problem(`前半段沒有關鍵物件「${movie.object}」`, "", "讓物件在前半段登場。"));
-  if (!objectInLastThree) problems.push(problem(`最後三段沒有回到關鍵物件「${movie.object}」`, "", "結尾回到同一個物件並提出具體問題。"));
-  if (draft.hashtags.length < 3 || draft.hashtags.length > 5) problems.push(problem("主題標籤應為 3 到 5 個中文詞", draft.hashtags.join(" "), "只保留 3 到 5 個中文主題標籤。"));
+  if (bodyLength < MOVIE_ECHO_MIN_CHARS || bodyLength > MOVIE_ECHO_MAX_CHARS) problems.push(problem(`正文應為 ${MOVIE_ECHO_MIN_CHARS} 到 ${MOVIE_ECHO_MAX_CHARS} 字，目前 ${bodyLength} 字`, "", "先保留畫面，再自行補足或刪減。"));
+  if (!firstThreeContainMovie) problems.push(problem("前三句沒有片名或主角名", firstThree, `建議在開頭帶出「${movie.title}」或資料卡角色名。`));
+  if (!objectInFirstHalf) problems.push(problem(`前半段沒有關鍵物件「${movie.object}」`, "", "建議讓物件在前半段登場。"));
+  if (!objectInLastThree) problems.push(problem(`最後三段沒有回到關鍵物件「${movie.object}」`, "", "建議結尾回到同一個物件。"));
 
   const guardBrand = String(movie.brands[0] || "").toUpperCase() as "NAS" | "ABL" | "I8";
   const guard = checkText(draft.body, guardBrand);
-  for (const hit of guard.blockingHits) problems.push(problem(`品牌紅線：${hit.word}`, hit.sentence, "改成品牌允許的說法。"));
-  for (const hit of brandSubjectHits(draft.body, String(movie.brands[0] || "").toUpperCase())) problems.push(problem("品牌名稱當主詞", hit.snippet, "改成描述服務或讀者行動。"));
-  for (const hit of fictionAsRealClient(draft.body)) problems.push(problem("虛構人物被寫成真實客戶", hit, "改成虛構情境，不要寫成真實見證。"));
-  for (const hit of checkErickRules(draft.body, String(movie.brands[0] || "").toLowerCase()).hits.filter((item) => item.level === "major")) problems.push(problem(`Erick 規則 ${hit.id}`, hit.sentence, "改成符合品牌規則的生活化說法。"));
-  const comparisons = comparisonSentences(draft.body);
-  if (comparisons.length > 2) for (const sentence of comparisons) problems.push(problem("明確對比句超過兩句", sentence, "直接寫肯定句，全文最多保留兩句。"));
-  if (/[—–─―]|--/u.test(draft.body)) problems.push(problem("正文含破折號", draft.body.match(/[—–─―]|--/u)?.[0] || "", "改用逗號或句號。"));
-  if (/^\s*#{1,6}\s|\*\*[^*]+\*\*|`{3}/mu.test(draft.body)) problems.push(problem("正文含 Markdown", draft.body.match(/^\s*#{1,6}\s.*$|\*\*[^*]+\*\*|`{3}/mu)?.[0] || "", "改成純文字。"));
+  for (const hit of guard.blockingHits) problems.push(problem(`品牌紅線：${hit.word}`, hit.sentence, "改成品牌允許的說法。", "program", true));
+  for (const hit of brandSubjectHits(draft.body, String(movie.brands[0] || "").toUpperCase())) problems.push(problem("品牌名稱當主詞", hit.snippet, "改成描述服務或讀者行動。", "program", true));
+  for (const hit of fictionAsRealClient(draft.body)) problems.push(problem("虛構人物被寫成真實客戶", hit, "改成虛構情境，不要寫成真實見證。", "program", true));
+  for (const hit of checkErickRules(draft.body, String(movie.brands[0] || "").toLowerCase()).hits) {
+    problems.push(problem(`Erick 規則 ${hit.id}`, hit.sentence, "改成符合品牌規則的生活化說法。", "program", hit.level === "major"));
+  }
+  for (const sentence of comparisonSentences(draft.body)) problems.push(problem("對比句超過兩句時才需要處理", sentence, "可改成直接肯定句，這是參考項目。"));
+  if (/[—–─―]|--/u.test(draft.body)) problems.push(problem("正文含破折號", draft.body.match(/[—–─―]|--/u)?.[0] || "", "改用逗號或句號。", "program", true));
+  if (/^\s*#{1,6}\s|\*\*[^*]+\*\*|`{3}/mu.test(draft.body)) problems.push(problem("正文含 Markdown", draft.body.match(/^\s*#{1,6}\s.*$|\*\*[^*]+\*\*|`{3}/mu)?.[0] || "", "改成純文字。", "program", true));
   const promise = draft.body.match(FORBIDDEN_PROMISES);
-  if (promise) problems.push(problem("含療效、保證或促銷承諾", promise[0], "刪除承諾，停在可觀察的行動。"));
+  if (promise) problems.push(problem("含療效、保證或促銷承諾", promise[0], "刪除承諾，停在可觀察的行動。", "program", true));
   const normalizeToken = (value: string) => value.toLocaleLowerCase().replace(/[，。！？、；;）)】」』]+$/gu, "");
   const topicTokens = new Set((topic.match(MONEY_DATE_URL) || []).map(normalizeToken));
-  for (const token of draft.body.match(MONEY_DATE_URL) || []) if (!topicTokens.has(normalizeToken(token))) problems.push(problem("出現題目沒有提供的價格、日期、堂數或網址", token, "刪除未提供的具體資訊。"));
+  for (const token of draft.body.match(MONEY_DATE_URL) || []) if (!topicTokens.has(normalizeToken(token))) problems.push(problem("出現題目沒有提供的價格、日期、堂數或網址", token, "這是提醒項目，請自行確認是否保留。"));
 
   const gate: GateIssue[] = runQualityGate(movieEchoDraftToText(draft, false), { platform: "facebook", brandId: guardBrand });
-  for (const gateIssue of gate.filter((item) => item.level === "block")) problems.push(problem(gateIssue.code, gateIssue.message, "依發布前關卡修正。"));
-  const unique = problems.filter((item, index, all) => all.findIndex((other) => other.item === item.item && other.sentence === item.sentence) === index);
+  for (const gateIssue of gate.filter((item) => item.level === "block")) problems.push(problem(gateIssue.code, gateIssue.message, "依發布前關卡修正。", "program", true));
+  const unique = uniqueProblems(problems);
+  const mustFix = mustFixProblems(unique);
+  const references = referenceProblems(unique);
   return {
     bodyLength,
     problems: unique,
-    hardHits: unique.map((item) => item.item),
-    severity: unique.length ? (unique.some((item) => /正文|紅線|虛構|缺少|前三句|關鍵物件|對比|破折號|Markdown|療效|題目沒有/u.test(item.item)) ? "major" : "minor") : "pass",
+    mustFixProblems: mustFix,
+    referenceProblems: references,
+    hardHits: mustFix.map((item) => item.item),
+    severity: mustFix.length ? "major" : references.length ? "minor" : "pass",
     firstThreeContainMovie,
     objectInFirstHalf,
     objectInLastThree,
@@ -144,18 +162,9 @@ export function checkMovieEchoProgramRules(draft: MovieEchoDraft, movie: MovieCa
 export function parseMovieEchoAudit(raw: string, draft: MovieEchoDraft, movie: MovieCard): MovieEchoAuditResult {
   const parsed = extractJson(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { complete: false, problems: [], dailyPerson: "", movieFacts: [], error: "模型回覆不是完整 JSON" };
-  const value = parsed as { problems?: unknown; daily_person?: unknown; movie_facts?: unknown };
-  if (!Array.isArray(value.problems) || typeof value.daily_person !== "string" || !Array.isArray(value.movie_facts)) return { complete: false, problems: [], dailyPerson: "", movieFacts: [], error: "JSON 缺少檢查欄位" };
-  const dailyPerson = value.daily_person.trim();
-  if (!dailyPerson || !draft.body.includes(dailyPerson)) return { complete: false, problems: [], dailyPerson: "", movieFacts: [], error: "daily_person 不在正文" };
-  if (movie.roleNames.includes(dailyPerson)) return { complete: false, problems: [], dailyPerson: "", movieFacts: [], error: "daily_person 是電影角色" };
-  const problems = value.problems.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const row = item as Record<string, unknown>;
-    const sentence = typeof row.sentence === "string" ? row.sentence : "";
-    if (sentence && !draft.body.includes(sentence)) return [problem(String(row.item || "模型指出的句子不在正文"), sentence, String(row.fix || "請重新核對正文。"), "model")];
-    return [problem(String(row.item || "未說明的檢查項目"), sentence, String(row.fix || ""), "model")];
-  });
+  const value = parsed as { movie_facts?: unknown };
+  if (!Array.isArray(value.movie_facts)) return { complete: false, problems: [], dailyPerson: "", movieFacts: [], error: "JSON 缺少 movie_facts" };
+  const problems: MovieEchoProblem[] = [];
   const cardText = cardEvidenceText(movie);
   const movieFacts = value.movie_facts.flatMap((item) => {
     if (!item || typeof item !== "object") return [];
@@ -163,21 +172,53 @@ export function parseMovieEchoAudit(raw: string, draft: MovieEchoDraft, movie: M
     const sentence = String(row.sentence || "").trim();
     const cardEvidence = String(row.card_evidence || "").trim();
     if (!sentence) return [];
-    if (!draft.body.includes(sentence)) problems.push(problem("模型列出的電影句子不在正文", sentence, "重新核對正文。", "model"));
-    if (!cardEvidence || !cardText.includes(cardEvidence)) problems.push(problem("電影情節超出資料卡", sentence, "刪除卡片沒有支持的地點、物品、事件或對白。", "model"));
+    if (!draft.body.includes(sentence)) problems.push(problem("模型列出的電影句子不在正文", sentence, "重新核對正文。", "model", true));
+    if (!cardEvidence || !cardText.includes(cardEvidence)) problems.push(problem("電影情節超出資料卡", sentence, "刪除卡片沒有支持的地點、物品、事件或對白。", "model", true));
     return [{ sentence, cardEvidence }];
   });
-  if (!movieFacts.length) problems.push(problem("模型沒有列出電影情節核對", "", "逐句列出正文中的電影情節與資料卡原文。", "model"));
-  return { complete: true, problems, dailyPerson, movieFacts };
+  if (!movieFacts.length) problems.push(problem("模型沒有列出電影情節核對", "", "逐句列出正文中的電影情節與資料卡原文。", "model", true));
+  return { complete: true, problems: uniqueProblems(problems), dailyPerson: "", movieFacts };
+}
+
+export interface MovieEchoFix { original: string; replacement: string }
+
+export function applyMovieEchoFixes(draft: MovieEchoDraft, fixes: MovieEchoFix[]): { draft: MovieEchoDraft; changed: MovieEchoFix[]; skipped: Array<{ original: string; reason: string }> } {
+  let body = draft.body;
+  const changed: MovieEchoFix[] = [];
+  const skipped: Array<{ original: string; reason: string }> = [];
+  for (const fix of fixes) {
+    const occurrences = body.split(fix.original).length - 1;
+    if (occurrences !== 1) {
+      skipped.push({ original: fix.original, reason: occurrences === 0 ? "正文找不到原句" : "原句出現不只一次" });
+      continue;
+    }
+    body = body.replace(fix.original, fix.replacement);
+    changed.push(fix);
+  }
+  return { draft: { ...draft, body }, changed, skipped };
+}
+
+export function parseMovieEchoFixes(raw: string): { fixes: MovieEchoFix[] | null; error?: string } {
+  const parsed = extractJson(raw);
+  const rows = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { fixes?: unknown }).fixes : null;
+  if (!Array.isArray(rows)) return { fixes: null, error: "模型回覆不是 fixes JSON" };
+  const fixes = rows.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    const original = String(row.original || "");
+    const replacement = String(row.replacement || "");
+    return original && replacement ? [{ original, replacement }] : [];
+  });
+  return { fixes };
 }
 
 export function mergeMovieEchoProblems(program: MovieEchoProgramResult, audit: MovieEchoAuditResult): MovieEchoProblem[] {
-  return [...program.problems, ...(audit.complete ? audit.problems : [])].filter((item, index, all) => all.findIndex((other) => other.item === item.item && other.sentence === item.sentence) === index);
+  return uniqueProblems([...program.problems, ...(audit.complete ? audit.problems : [])]);
 }
 
 export function pickBestMovieEchoVersion(versions: MovieEchoVersion[]): MovieEchoVersion & { index: number } {
-  const first = versions[0] || { draft: { title: "", body: "", hashtags: [] }, program: { bodyLength: 0, problems: [], hardHits: [], severity: "major" as const, firstThreeContainMovie: false, objectInFirstHalf: false, objectInLastThree: false }, audit: { complete: false, problems: [], dailyPerson: "", movieFacts: [] }, problems: [] };
-  return versions.reduce<MovieEchoVersion & { index: number }>((best, current, index) => current.problems.length <= best.problems.length ? { ...current, index } : best, { ...first, index: 0 });
+  const first = versions[0] || { draft: { title: "", body: "", hashtags: [] }, program: { bodyLength: 0, problems: [], mustFixProblems: [], referenceProblems: [], hardHits: [], severity: "major" as const, firstThreeContainMovie: false, objectInFirstHalf: false, objectInLastThree: false }, audit: { complete: false, problems: [], dailyPerson: "", movieFacts: [] }, problems: [] };
+  return versions.reduce<MovieEchoVersion & { index: number }>((best, current, index) => current.problems.filter((item) => item.mustFix).length <= best.problems.filter((item) => item.mustFix).length ? { ...current, index } : best, { ...first, index: 0 });
 }
 
 export function friendlyMovieEchoProblem(item: string): string {

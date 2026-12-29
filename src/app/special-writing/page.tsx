@@ -10,11 +10,16 @@ import { MOVIE_CARDS_BY_BRAND, findMovieCardForBrand } from "@/features/special-
 import { friendlyMovieEchoProblem } from "@/features/special-writing/movie-echo/check";
 
 type Result = {
-  text: string; title: string; movieId: string; status: string; draft?: { title: string; body: string; hashtags: string[] }; attemptedCalls?: number;
+  text: string; title: string; movieId: string; brand?: string; topic?: string; status: string; draft?: { title: string; body: string; hashtags: string[] }; attemptedCalls?: number;
   program?: { bodyLength: number; hardHits: string[] };
   problems?: Array<{ item: string; sentence: string; fix: string }>;
+  requiredProblems?: Array<{ item: string; sentence: string; fix: string; mustFix?: boolean }>;
+  referenceProblems?: Array<{ item: string; sentence: string; fix: string; mustFix?: boolean }>;
+  audit?: { complete: boolean; problems?: Array<{ item: string; sentence: string; fix: string; mustFix?: boolean }> };
+  changedSentences?: Array<{ original: string; replacement: string }>;
+  skippedFixes?: Array<{ original: string; reason: string }>;
   steps?: Array<{ step: string; attempt: number; chars: number; problems: Array<unknown>; provider: string }>;
-  calls?: Array<{ purpose: string; provider: string; inputTokens: number | null; outputTokens: number | null; estimatedCostUsd: number | null }>;
+  calls?: Array<{ purpose: string; provider: string; inputTokens: number | null; outputTokens: number | null; cacheCreationInputTokens?: number | null; cacheReadInputTokens?: number | null; estimatedCostUsd: number | null }>;
 };
 
 const brandOptions = BRANDS.filter((brand) => ["brand_a_i8", "brand_b_nas", "brand_c_abl"].includes(brand.id));
@@ -22,8 +27,9 @@ const keyOf = (id: string) => id.includes("i8") ? "i8" : id.includes("nas") ? "n
 const labelOf = (key: string) => brandOptions.find((brand) => brand.id.includes(`_${key}`))?.name || key.toUpperCase();
 const RECENT_KEY = "special-writing-movie-echo-recent";
 const DRAFT_KEY = "special-writing-movie-echo-draft";
+const brandIdForKey = (key: string) => key === "nas" ? "brand_b_nas" : key === "abl" ? "brand_c_abl" : "brand_a_i8";
 
-function savedDraft(): { result: Result; text: string } | null {
+function savedDraft(): { result: Result; text: string; brandId?: string; topic?: string; selectedMovieId?: string } | null {
   if (typeof window === "undefined") return null;
   try {
     const value = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
@@ -61,7 +67,9 @@ export default function SpecialWritingPage() {
     const saved = savedDraft();
     if (!saved) return;
     window.setTimeout(() => {
-      setSelectedMovieId(saved.result.movieId);
+      setBrandId(saved.brandId || brandIdForKey(saved.result.brand || "i8"));
+      setTopic(saved.topic || saved.result.topic || "");
+      setSelectedMovieId(saved.selectedMovieId || saved.result.movieId);
       setResult(saved.result);
       setEditable(saved.text);
     }, 0);
@@ -89,48 +97,68 @@ export default function SpecialWritingPage() {
     if (!selectedMovie) { setError("請先選一部電影。"); return; }
     setIsWriting(true); setError(""); setResult(null); setEditable(""); setIsDirty(false);
     setProgress("正在寫初稿…");
-    let phase = 0;
-    const progressTimer = window.setInterval(() => {
-      phase += 1;
-      setProgress(phase === 1 ? "初稿寫好了，正在檢查…" : "正在改第 1 次…");
-    }, 2500);
+    const saveDraft = (next: Result, text: string) => localStorage.setItem(DRAFT_KEY, JSON.stringify({ result: next, text, brandId, topic, selectedMovieId: selectedMovie.id }));
     try {
-      const response = await fetch("/api/special-writing/movie-echo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ brand, topic, movieId: selectedMovie.id }) });
-      const data = await response.json();
-      if (!response.ok || !data.success) throw new Error(data.error || "文章沒有完成");
-      setProgress(data.status === "檢查沒有完成" ? "檢查沒有完成" : "檢查完成");
-      setResult(data); setEditable(data.text || ""); setIsDirty(false);
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ result: data, text: data.text || "" }));
+      const request = async (action: string, extra: Record<string, unknown> = {}) => {
+        const response = await fetch("/api/special-writing/movie-echo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ action, brand, topic, movieId: selectedMovie.id, ...extra }) });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || "文章沒有完成");
+        return data as Result & { success: boolean };
+      };
+      const draftData = await request("draft");
+      setResult(draftData); setEditable(draftData.text || ""); setIsDirty(false); saveDraft(draftData, draftData.text || "");
+      setProgress("初稿寫好了，正在檢查…");
+      const auditData = await request("audit", { draft: draftData.draft, priorSteps: draftData.steps, priorCalls: draftData.calls, priorAttempts: draftData.attemptedCalls });
+      setResult(auditData); setEditable(auditData.text || draftData.text || ""); setIsDirty(false); saveDraft(auditData, auditData.text || draftData.text || "");
+      let finalData = auditData;
+      if ((auditData.requiredProblems || []).length) {
+        setProgress("正在修必要句子…");
+        finalData = await request("repair", { draft: auditData.draft, problems: auditData.requiredProblems, priorAudit: auditData.audit, priorSteps: auditData.steps, priorCalls: auditData.calls, priorAttempts: auditData.attemptedCalls });
+        setResult(finalData); setEditable(finalData.text || auditData.text || ""); setIsDirty(false); saveDraft(finalData, finalData.text || auditData.text || "");
+      }
+      setProgress(finalData.status === "檢查沒有完成" ? "檢查沒有完成" : finalData.status === "有幾句一定要改" ? "有幾句一定要改，請自己看一眼" : "可以用，請自己看一眼");
       const next = [selectedMovie.id, ...recentIds.filter((id) => id !== selectedMovie.id)].slice(0, 12);
       setRecentIds(next); localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-    } catch (e) { setError(e instanceof Error ? e.message : "文章沒有完成"); setProgress(""); }
-    finally { window.clearInterval(progressTimer); setIsWriting(false); }
+    } catch (e) { setError(e instanceof Error ? e.message : "文章沒有完成"); }
+    finally { setIsWriting(false); }
   };
 
   const recheck = async () => {
-    if (!selectedMovie || !editable.trim()) return;
+    if (!editable.trim()) return;
+    const movie = findMovieCardForBrand(result?.movieId || selectedMovieId, result?.brand || brand);
+    if (!movie) return;
     setProgress("正在重新檢查…"); setError("");
     try {
-      const response = await fetch("/api/special-writing/movie-echo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ action: "recheck", brand, topic, movieId: selectedMovie.id, text: editable }) });
+      const response = await fetch("/api/special-writing/movie-echo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ action: "recheck", brand: result?.brand || brand, topic: result?.topic || topic, movieId: movie.id, text: editable }) });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || "重新檢查失敗");
       setResult((old) => old ? { ...old, ...data, text: editable } : data);
       setIsDirty(false); setProgress("重新檢查完成");
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ result: { ...(result || data), ...data, text: editable }, text: editable }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ result: { ...(result || data), ...data, text: editable }, text: editable, brandId: brandIdForKey(result?.brand || brand), topic: result?.topic || topic, selectedMovieId: movie.id }));
     } catch (e) { setError(e instanceof Error ? e.message : "重新檢查失敗"); }
   };
 
   const sendToWorkspace = async () => {
     if (!editable.trim()) return;
     if (currentCopy.trim() && !window.confirm("這個品牌工作台已有社群文案，要蓋掉嗎？")) return;
-    await saveWorkspace(brandId, { active_platform: "facebook", social_copy: editable }, { generated: true });
-    window.location.href = `/?brand=${encodeURIComponent(brandId)}`;
+    const targetBrandId = brandIdForKey(result?.brand || brand);
+    await saveWorkspace(targetBrandId, { active_platform: "facebook", social_copy: editable }, { generated: true });
+    window.location.href = `/?brand=${encodeURIComponent(targetBrandId)}`;
   };
+
+  useEffect(() => {
+    if (!result || !editable) return;
+    const timer = window.setTimeout(() => localStorage.setItem(DRAFT_KEY, JSON.stringify({ result: { ...result, text: editable }, text: editable, brandId: brandIdForKey(result.brand || brand), topic: result.topic || topic, selectedMovieId: result.movieId })), 500);
+    return () => window.clearTimeout(timer);
+  }, [editable, result, brand, topic]);
 
   const copyAll = async () => {
     await navigator.clipboard.writeText(editable);
     setProgress("已複製全文");
   };
+
+  const displayedBrand = result?.brand || brand;
+  const displayedMovie = result ? findMovieCardForBrand(result.movieId, displayedBrand) : selectedMovie;
 
   return (
     <main className="min-h-dvh bg-slate-950 text-slate-100 px-4 py-5 sm:px-8 lg:px-14">
@@ -153,7 +181,7 @@ export default function SpecialWritingPage() {
             {error && <p className="rounded-lg border border-red-400/40 bg-red-500/10 p-3 text-sm text-red-200">{error}</p>}
           </div>
           <div className="min-h-[560px] rounded-2xl border border-slate-800 bg-slate-900/40 p-5">
-            {!result ? <div className="flex h-full min-h-[520px] items-center justify-center text-center text-slate-500"><div><Film className="mx-auto mb-3 h-10 w-10 opacity-50" /><p>選品牌、貼題目，再挑一部電影。</p><p className="mt-1 text-xs">寫好後可以直接修改或送到原本的工作台。</p></div></div> : <div className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-lg font-bold">{result.title || "電影呼應文章"}</h2><p className="text-xs text-slate-400">{labelOf(brand)} ・ {selectedMovie?.title} ・ {result.program?.bodyLength || 0} 字</p></div><span className={`rounded-full px-3 py-1 text-xs font-bold ${result.status === "pass" ? "bg-emerald-400/15 text-emerald-300" : result.status === "檢查沒有完成" ? "bg-amber-400/15 text-amber-300" : "bg-red-400/15 text-red-300"}`}>{result.status === "檢查沒有完成" ? "檢查沒有完成" : result.status === "pass" ? "檢查通過" : "有待修正"}</span></div><textarea value={editable} onChange={(e) => { setEditable(e.target.value); setIsDirty(true); }} rows={27} className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm leading-7 text-slate-100 outline-none focus:border-fuchsia-400" />{isDirty && <div className="flex items-center justify-between rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200"><span>改過了，還沒重新檢查</span><button onClick={recheck} className="rounded border border-amber-300/50 px-2 py-1">重新檢查</button></div>}{result.problems?.length ? <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4"><h3 className="font-bold text-amber-200">還有待修正的地方</h3><ul className="mt-2 space-y-2 text-sm text-amber-100">{result.problems.map((item, index) => <li key={`${item.item}-${item.sentence}-${index}`}><strong>{friendlyMovieEchoProblem(item.item)}</strong>{item.sentence && <div className="mt-1 text-xs text-amber-50/80">原句：{item.sentence}</div>}<div className="text-xs text-amber-50/80">建議：{item.fix}</div></li>)}</ul></div> : <p className="flex items-center gap-2 text-sm text-emerald-300"><Check className="h-4 w-4" />目前沒有程式檢查問題</p>}<div className="flex flex-wrap gap-2"><button onClick={runWriting} disabled={isWriting} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-40"><RefreshCw className="h-4 w-4" />再寫一次</button><button onClick={copyAll} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800"><Clipboard className="h-4 w-4" />複製全文</button><button onClick={sendToWorkspace} className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-emerald-400"><Send className="h-4 w-4" />送到工作台</button></div></div>}
+            {!result ? <div className="flex h-full min-h-[520px] items-center justify-center text-center text-slate-500"><div><Film className="mx-auto mb-3 h-10 w-10 opacity-50" /><p>選品牌、貼題目，再挑一部電影。</p><p className="mt-1 text-xs">寫好後可以直接修改或送到原本的工作台。</p></div></div> : <div className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-lg font-bold">{result.title || "電影呼應文章"}</h2><p className="text-xs text-slate-400">{labelOf(displayedBrand)} ・ {displayedMovie?.title || result.movieId} ・ {result.program?.bodyLength || 0} 字</p><p className="text-xs text-slate-500">稿件品牌：{labelOf(displayedBrand)}{result.topic ? ` ・ 題目：${result.topic}` : ""}</p></div><span className={`rounded-full px-3 py-1 text-xs font-bold ${result.status === "可以用" ? "bg-emerald-400/15 text-emerald-300" : result.status === "檢查沒有完成" ? "bg-amber-400/15 text-amber-300" : "bg-red-400/15 text-red-300"}`}>{result.status}</span></div><textarea value={editable} onChange={(e) => { setEditable(e.target.value); setIsDirty(true); }} rows={27} className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-sm leading-7 text-slate-100 outline-none focus:border-fuchsia-400" />{isDirty && <div className="flex items-center justify-between rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200"><span>改過了，還沒重新檢查</span><button onClick={recheck} className="rounded border border-amber-300/50 px-2 py-1">重新檢查</button></div>}{result.requiredProblems?.length ? <div className="rounded-xl border border-red-400/30 bg-red-500/10 p-4"><h3 className="font-bold text-red-200">有幾句一定要改</h3><ul className="mt-2 space-y-2 text-sm text-red-100">{result.requiredProblems.map((item, index) => <li key={`${item.item}-${item.sentence}-${index}`}><strong>{friendlyMovieEchoProblem(item.item)}</strong>{item.sentence && <div className="mt-1 text-xs text-red-50/80">原句：{item.sentence}</div>}<div className="text-xs text-red-50/80">原因：{item.fix}</div></li>)}</ul></div> : null}{result.changedSentences?.length ? <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-4"><h3 className="font-bold text-emerald-200">改過，請自己看一眼</h3><ul className="mt-2 space-y-2 text-sm text-emerald-100">{result.changedSentences.map((item, index) => <li key={`${item.original}-${index}`}><div>原句：{item.original}</div><div>改成：{item.replacement}</div></li>)}</ul></div> : null}{result.referenceProblems?.length ? <details className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4"><summary className="cursor-pointer font-bold text-amber-200">可以再看看（不影響狀態）</summary><ul className="mt-2 space-y-2 text-sm text-amber-100">{result.referenceProblems.map((item, index) => <li key={`${item.item}-${item.sentence}-${index}`}><strong>{friendlyMovieEchoProblem(item.item)}</strong>{item.sentence && <div className="mt-1 text-xs text-amber-50/80">原句：{item.sentence}</div>}<div className="text-xs text-amber-50/80">建議：{item.fix}</div></li>)}</ul></details> : null}{result.skippedFixes?.length ? <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4"><h3 className="font-bold text-amber-200">未套用的句子</h3><ul className="mt-2 space-y-1 text-xs text-amber-100">{result.skippedFixes.map((item, index) => <li key={`${item.original}-${index}`}>{item.original}：{item.reason}</li>)}</ul></div> : null}{!result.requiredProblems?.length && !result.audit?.complete && <p className="flex items-center gap-2 text-sm text-amber-300">檢查沒有完成：請重新檢查</p>}{!result.requiredProblems?.length && result.audit?.complete && <p className="flex items-center gap-2 text-sm text-emerald-300"><Check className="h-4 w-4" />沒有一定要改的項目</p>}<div className="flex flex-wrap gap-2"><button onClick={runWriting} disabled={isWriting} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-40"><RefreshCw className="h-4 w-4" />再寫一次</button><button onClick={copyAll} className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800"><Clipboard className="h-4 w-4" />複製全文</button><button onClick={sendToWorkspace} className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3 py-2 text-sm font-bold text-slate-950 hover:bg-emerald-400"><Send className="h-4 w-4" />送到工作台</button></div></div>}
           </div>
         </section>
       </div>
