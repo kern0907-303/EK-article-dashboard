@@ -860,7 +860,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
             method: "PATCH", body: JSON.stringify({ error: `${initialQueue[0].error || ""}${initialQueue[0].error ? "；" : ""}${DELIVERY_SYSTEM_HOLD_MARKER}：保留人工審稿`, updated_at: now.toISOString() }),
           });
         }
-        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, review_warning: written.qa.needs_manual_review === true, needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[], minor_review_titles: written.qa.minor_review_titles as string[], scheduled_at: threadsScheduledAt(postingDate, brand) };
+        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, review_warning: isMajorReviewQa(written.qa), needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[], minor_review_titles: written.qa.minor_review_titles as string[], scheduled_at: threadsScheduledAt(postingDate, brand) };
         try {
           const held = await holdReviewQueue(queueId, `${DELIVERY_SYSTEM_HOLD_MARKER}：等待通知結果`, now);
           if (!held) throw new NotificationStateUnknownError("通知前無法保留排程，結果不明");
