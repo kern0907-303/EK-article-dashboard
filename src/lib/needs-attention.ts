@@ -1,9 +1,10 @@
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { readStalePlatforms, type DerivativePlatform } from "@/data/skills/derivative-sync";
 import { publishedWebsiteBrands, websiteArticleId } from "@/lib/pipeline-website-status";
+import { deliveryRetryExhausted } from "@/lib/threads-notification-recovery";
 
 export type AttentionKind = "review" | "manual" | "failed" | "blocked";
-export type AttentionSource = "job" | "fb_queue" | "social_queue";
+export type AttentionSource = "job" | "fb_queue" | "social_queue" | "threads_run";
 
 export interface AttentionItem {
   key: string;
@@ -278,6 +279,36 @@ export async function collectAttention(): Promise<{ items: AttentionItem[] }> {
       text: snippet(row.content), full: String(row.content ?? ""), source: "social_queue", refId: row.id, jobId: null,
       advice: unknown ? "上次結果不明，可能其實已發出。先到平台確認，沒有發出再重試。" : "多半是暫時性錯誤，直接重試；重複失敗再看原因。",
       canEdit: false, canRetry: true, retryRisk: unknown ? "上次結果不明，這則可能已經發出，重試會造成重複發文。確定要重試嗎？" : null, canMarkDone: false, canCancel: false, canDismiss: true, stalePlatforms: [],
+    });
+  }
+
+  // 5. Threads 直發通知重送已達三晚，或新生成的 major 稿從未成功通知。
+  // 這裡只列出需要 Erick 看的人，不提供自動復活排程的動作；排程保持保留，
+  // 避免通知結果不明或未審稿內容被 runner 撿走。
+  const directRuns = await safeQuery<any>("threads_direct_daily_runs",
+    "generation_status=eq.generated&review_status=in.(delivery_failed,awaiting)&select=id,queue_id,brand,posting_date,final_content,original_content,qa_json,error_reason,review_status,notified_at,created_at&order=posting_date.asc&limit=500");
+  const directQueueIds = directRuns.map((run) => run.queue_id).filter(Boolean);
+  const directQueues = directQueueIds.length
+    ? await safeQuery<any>("social_publish_queue", `id=in.(${directQueueIds.join(",")})&select=id,experiment_json,content,scheduled_at`)
+    : [];
+  const directQueueById = new Map(directQueues.map((row) => [String(row.id), row]));
+  for (const run of directRuns) {
+    const queue = directQueueById.get(String(run.queue_id));
+    if (queue?.experiment_json?.rewrite_blocked === true) continue;
+    const qa = run.qa_json && typeof run.qa_json === "object" ? run.qa_json : {};
+    const isNewMajorNeverNotified = !run.notified_at
+      && String(run.created_at || "") >= "2026-12-27T16:00:00.000Z"
+      && (qa.needs_manual_review === true || qa.final_severity === "major");
+    if (!deliveryRetryExhausted(run.error_reason) && !isNewMajorNeverNotified) continue;
+    const brand = brandOf(run.brand);
+    const exhausted = deliveryRetryExhausted(run.error_reason);
+    items.push({
+      key: `threads_run:${run.id}`, kind: "manual", brand, platform: "Threads", scheduledAt: queue?.scheduled_at || null,
+      reason: exhausted ? "Threads 通知重送已達三晚上限，這篇先不發" : "審稿有疑慮，要你按通過才會發",
+      text: snippet(run.final_content || run.original_content || queue?.content), full: String(run.final_content || run.original_content || queue?.content || ""),
+      source: "threads_run", refId: String(run.id), jobId: null,
+      advice: exhausted ? "請確認 Telegram 與網路狀態，再由人工決定是否重新通知；系統不會自動恢復排程。" : "請打開通知連結確認內容；未按通過前，系統不會恢復排程。",
+      canEdit: false, canRetry: false, retryRisk: null, canMarkDone: false, canCancel: false, canDismiss: false, stalePlatforms: [],
     });
   }
 

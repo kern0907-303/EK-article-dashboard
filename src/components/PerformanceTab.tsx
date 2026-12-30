@@ -83,6 +83,8 @@ interface PostPerformanceRow {
   brand: string;
   platform: SnapshotPlatform;
   publishedAt: string;
+  genre?: string | null;
+  group?: string | null;
   structureType: string;
   views72h: number | null;
   views7d: number | null;
@@ -157,7 +159,7 @@ function PostPerformanceSection({ initialBrandKey }: { initialBrandKey: string |
               <table className="w-full text-[11px] text-slate-300">
                 <thead className="bg-slate-900/70 text-slate-500"><tr>
                   <th className="text-left px-3 py-2">品牌</th><th className="text-left px-3 py-2">平台</th>
-                  <th className="text-left px-3 py-2 whitespace-nowrap">發文時間</th><th className="text-left px-3 py-2">結構型</th>
+                  <th className="text-left px-3 py-2 whitespace-nowrap">發文時間</th><th className="text-left px-3 py-2">組別</th><th className="text-left px-3 py-2">結構型</th>
                   <th className="text-right px-3 py-2 whitespace-nowrap">72 小時觀看</th><th className="text-right px-3 py-2 whitespace-nowrap">7 天觀看</th>
                   <th className="text-right px-3 py-2 whitespace-nowrap">讀者留言</th><th className="text-right px-3 py-2 whitespace-nowrap">官網點擊</th>
                 </tr></thead>
@@ -165,6 +167,7 @@ function PostPerformanceSection({ initialBrandKey }: { initialBrandKey: string |
                   <td className="px-3 py-1.5 whitespace-nowrap">{BRAND_NAME[row.brand] || row.brand}</td>
                   <td className="px-3 py-1.5 whitespace-nowrap">{platformName(row.platform)}</td>
                   <td className="px-3 py-1.5 whitespace-nowrap">{fmtDateTime(row.publishedAt)}</td>
+                  <td className="px-3 py-1.5 whitespace-nowrap">{row.group || "對照組"}</td>
                   <td className="px-3 py-1.5">{row.structureType || "未指定"}</td>
                   <td className="px-3 py-1.5 text-right">{fmt(row.views72h)}</td>
                   <td className="px-3 py-1.5 text-right">{fmt(row.views7d)}</td>
