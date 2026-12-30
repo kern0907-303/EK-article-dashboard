@@ -5,7 +5,7 @@ import { OPENING_STYLES, THREADS_OPENING_STYLE_IDS, type ThreadsOpeningStyleId }
 import { buildWritingRulesPrompt, WRITING_RULES_VERSION } from "@/data/skills/writing-rules";
 
 /** Threads 直寫規格的唯一文字來源。修改這裡的定案規則，不另在路由複製提示詞。 */
-export const THREADS_METHOD_VERSION = "threads-direct-v2.4";
+export const THREADS_METHOD_VERSION = "threads-direct-v2.5";
 export { WRITING_RULES_VERSION };
 export const THREADS_HOOK_IDS = THREADS_OPENING_STYLE_IDS;
 export type ThreadsHookId = ThreadsOpeningStyleId;
@@ -22,8 +22,8 @@ export const THREADS_SELECTION_QUESTIONS = [
 
 export const THREADS_REPLY_STEPS = [
   "鉤子：第一句單獨成段，25 個字以內（建議 10 到 20 字）。固定用 challenge（挑戰讀者）、you（你開場）、freeinfo（開頭就給東西）其中一型；不交代背景，不以「" + ERICK_OPENERS.join("／") + "」開頭。",
-  "場面加表態：第二段才概括熱門場面的意思，不貼原文、不點名，並用一句話說清楚立場。",
-  "拆一刀：用意識結構切出別人沒講到的一層角度，但正文不寫框架名稱；每段結尾留下讓人想讀下一段的理由。",
+  "現場：把讀者放進正在發生的場面，寫手、眼、身體在做什麼；不概括、不轉述、不點名。",
+  "說破：只留一句白話體悟，不解釋為什麼、不用框架名稱；這句就是立場。",
   "給好處：給讀者今天就能照做的動作或判斷方法，至少有明確動詞和具體做法；讓人覺得做得到、很快、不費力，不能只丟問題。",
   "留口：用一句讓人想回應或選邊的話收尾，可省略。",
 ] as const;
@@ -183,9 +183,9 @@ export function threadsStructureSkeleton(id: ThreadsStructureId): { name: string
   });
   const [opening, keySentence, closing] = checkpoints;
   const softenQuoteRule = (text: string) => text
-    .replace(/引用提問|引用提問|引用|引言/gu, "概括場面")
+    .replace(/引用提問|引用提問|引用|引言/gu, "把讀者放進現場")
     .replace(/標題/gu, "開場句")
-    .replace(/用引號包起來/u, "不加引號，概括大意");
+    .replace(/用引號包起來/u, "不加引號，直接寫正在發生的事");
   return {
     name: structure.name,
     opening: softenQuoteRule(opening.look),
@@ -243,12 +243,13 @@ export function buildThreadsWritingPrompt(input: { brand: ThreadsBrand; sceneSum
     `關鍵句：${skeleton.keySentence}`,
     `收尾步：${skeleton.closing}`,
     THREADS_STANCE_RULE,
+    "主角規則：主角一律是讀者「你」，不要把題目中的他／她當作主角轉述；題目特有的年數、親人事件等細節不要硬套到讀者身上，只留讀者也會遇到的處境。不解釋身體或心理的原因，不替失眠、疼痛等下因果判斷。",
     "寫作規則（依接話五步分組，每條都要套用）：",
     ...buildWritingRulesPrompt("threads"),
     "例子三問：",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
-    "說話的人：第一人稱使用「我」，像本人直接對讀者說話；立場講事情，不講成品牌代表發言。",
-    `只寫 150 到 250 個 Unicode 字元的 Threads 正文，包含標點與空格，目標 180 到 210 字，輸出前自行計數，不另加標題。正文分成 3 到 5 段，段落之間空一行；每段最多 80 個字。建議用 4 到 5 段，每段約 35 到 60 字，總長仍須在 150 到 250 字。第一句獨立成段、只寫一句、不超過 25 個字（建議 10 到 20 字）。好處段放在倒數第一或第二段。${THREADS_COMPARISON_RULE} 全文必須有「我」的明確判斷句。使用純文字，不得使用破折號、Markdown 或標題符號。不要出現原文帳號、逐字引句、品牌框架名稱或摘要裡沒有的事實。`,
+    "說話的人：像坐在讀者旁邊說話；立場寫在正在發生的場景和那句白話體悟裡，不用評論員用詞：我認為、我覺得、我的判斷是、通常、大多數、往往、問題從來不在、問題在於、事實上。",
+    `只寫 150 到 250 個 Unicode 字元的 Threads 正文，包含標點與空格，目標 180 到 210 字，輸出前自行計數，不另加標題。正文分成 3 到 5 段，段落之間空一行；每段最多 80 個字。建議用 4 到 5 段，每段約 35 到 60 字，總長仍須在 150 到 250 字。第一句獨立成段、只寫一句、不超過 25 個字（建議 10 到 20 字）。好處段放在倒數第一或第二段。${THREADS_COMPARISON_RULE} 不解釋原理或機制，全文只留一句白話體悟作為立場。使用純文字，不得使用破折號、Markdown 或標題符號。不要出現原文帳號、逐字引句、品牌框架名稱或摘要裡沒有的事實。`,
     "例子三問都要自評；另回答「讀者看完能做什麼」，必須寫一個明確、簡單的動作，答不出來就將 readerAction 留空，程式會要求重寫。",
     '只回一個語法正確的 JSON 物件，不要 Markdown code fence 或前後說明；物件只含 post（字串）、exampleAnswers（三個 boolean）和 readerAction（字串）：{"post":"正文","exampleAnswers":[true,true,true],"readerAction":"讀者今天可以寫下……"}。exampleAnswers 須依序回答例子三問，任一題不確定就填 false。',
   ].join("\n");
@@ -258,7 +259,7 @@ export function buildThreadsRewritePrompt(input: { basePrompt: string; draft: st
   return [
     input.basePrompt,
     "這是本流程中的一次確定性格式重寫；格式與內容重寫合計最多兩次。逐項修正檢查命中，不保留錯誤版本的句子，不新增對比句，也不新增題目沒有的事實；輸出前重新核對全部條件。",
-    `硬條件：全文 150 到 250 個 Unicode 字元，目標 180 到 210 字；3 到 5 段、段間空一行、每段最多 80 字；第一段是所選鉤子的單一句，最多 25 字；${THREADS_COMPARISON_RULE} 好處段在最後或倒數第二段，明確寫一個讀者現在能做的動作；正文有一句「我」的判斷；不出現框架名稱；例子三問全答是；readerAction 寫出具體做法。`,
+    `硬條件：全文 150 到 250 個 Unicode 字元，目標 180 到 210 字；3 到 5 段、段間空一行、每段最多 80 字；第一段是所選鉤子的單一句，最多 25 字；${THREADS_COMPARISON_RULE} 好處段在最後或倒數第二段，明確寫一個讀者現在能做的動作；正文只留一句白話體悟作為立場，不解釋原理或機制；不出現框架名稱；例子三問全答是；readerAction 寫出具體做法。`,
     `需修正：${input.reason}`,
     `上一版正文：${input.draft}`,
   ].join("\n\n");
@@ -270,7 +271,7 @@ export function buildThreadsLengthRewritePrompt(input: { basePrompt: string; dra
     `字數檢查：上一版有 ${input.length} 個 Unicode 字元，包含標點與空格；需重寫。`,
     '只輸出一個語法正確的 JSON 物件，不要 Markdown code fence、解釋或附加字數。物件只含 post、exampleAnswers、readerAction 三欄。',
     `正文必須落在 150 到 250 個 Unicode 字元內；分成 3 到 5 段，段間空一行，每段最多 80 字；第一段是單一句鉤子且最多 25 字。${THREADS_COMPARISON_RULE} 保留好處段的明確動作。`,
-    "只保留一個場景、一個第一人稱判斷、一個該型關鍵句、一個明確可做的動作和一個收尾；刪掉重複解釋與次要細節，不添加事實。保留例子三問答案及讀者行動自評。",
+    "只保留一個正在發生的場景、一句白話體悟、一個該型關鍵句、一個明確可做的動作和一個收尾；刪掉重複解釋與次要細節，不添加事實。保留例子三問答案及讀者行動自評。",
     `上一版正文：${input.draft}`,
   ].join("\n\n");
 }
@@ -330,13 +331,35 @@ export function checkThreadsWarnings(text: string): {
   const comparisonPhraseCount = countComparisonPhrases(body);
   const stancePresent = /我(?:認為|覺得|建議|不認為|不同意|反對|不贊成|更傾向|傾向|不會|會選擇|更在意|主張|不接受|的判斷是|選擇)/u.test(body)
     || /我[^。！？\n]{1,45}(?:不該|應該|值得|才是|不是|不等於|不能|要先|更重要)/u.test(body);
+  const commentatorVoice = /我認為|我覺得|我的判斷是|通常|大多數|往往|問題從來不在|問題在於|事實上/u.test(body);
+  const secondhandScene = paragraphs.some((paragraph) => {
+    if (/^有個/u.test(paragraph) || /^曾經有/u.test(paragraph)) return true;
+    if (/^有一次(?!你)/u.test(paragraph)) return true;
+    return /^有一個[^。！？\n]{0,80}(?:畫面|場景)/u.test(paragraph);
+  });
   const hits = [
     ...(comparisonPhraseCount > 1 ? ["comparison_phrase_over_once"] : []),
     ...(startsManyPeople ? ["many_people_opening"] : []),
     ...(startsInventedPerson ? ["invented_person_opening"] : []),
-    ...(!stancePresent ? ["missing_first_person_stance"] : []),
+    ...(commentatorVoice ? ["commentator_voice"] : []),
+    ...(secondhandScene ? ["secondhand_scene"] : []),
   ];
   return { notButIsCount, comparisonPhraseCount, startsManyPeople, startsInventedPerson, stancePresent, hits };
+}
+
+export interface ThreadsOpeningReviewChecks {
+  firstLineMatchesStyle: boolean;
+  secondParagraphConnects: boolean;
+  readerIsProtagonist: boolean;
+}
+
+export function threadsOpeningReviewIssues(checks?: ThreadsOpeningReviewChecks): string[] {
+  if (!checks) return [];
+  return [
+    ...(!checks.firstLineMatchesStyle ? ["開頭實驗第 1 題未通過：第一句不符合所選寫法或場景缺少時間／地點與可見動作"] : []),
+    ...(!checks.secondParagraphConnects ? ["開頭實驗第 2 題未通過：第二段沒有接住第一句"] : []),
+    ...(!checks.readerIsProtagonist ? ["開頭實驗第 3 題未通過：主角不是讀者"] : []),
+  ];
 }
 
 export function threadsStyleRewriteReasons(text: string, hits = checkErickRules(text, "").hits): string[] {
@@ -345,6 +368,8 @@ export function threadsStyleRewriteReasons(text: string, hits = checkErickRules(
   return [
     ...erickRewriteReasons(hits),
     ...(warnings.comparisonPhraseCount > 1 ? ["各種對比句型合計每篇最多一次，請刪減到一次以內"] : []),
+    ...(warnings.hits.includes("commentator_voice") ? ["不要用我認為、我覺得、我的判斷是、通常、大多數、往往、問題從來不在、問題在於、事實上等評論員口吻；把立場放進正在發生的場景和一句白話體悟。"] : []),
+    ...(warnings.hits.includes("secondhand_scene") ? ["不要用有個／曾經有／有一次（有一次你除外）開頭轉述，也不要寫有個或有一個畫面／場景；直接把讀者放進正在發生的事。"] : []),
     ...(!paragraphs.valid ? ["Threads 沒分段或段落不符規格：正文需 3 到 5 段、段間空一行、每段最多 80 字"] : []),
   ];
 }

@@ -749,7 +749,9 @@ export function buildWritingRulesPrompt(platform: WritingPlatform): string[] {
       if (!rule || !rule.inPrompt || !rule.platforms.includes(platform)) return [];
       const lead = rule.how ? (rule.rule || rule.title) : rule.title;
       const how = rule.how.replace(/\s*\n\s*/gu, "；");
-      const detail = how || (!rule.how && rule.rule ? rule.rule : "");
+      const detail = id === "T3" && platform === "threads"
+        ? "立場直接寫成對讀者說的話，不用或許、可能連續軟化。"
+        : how || (!rule.how && rule.rule ? rule.rule : "");
       return [`${rule.id} ${lead}${detail ? `：${detail}` : ""}`];
     });
     return lines.length ? [`【${group.title}】`, ...lines] : [];

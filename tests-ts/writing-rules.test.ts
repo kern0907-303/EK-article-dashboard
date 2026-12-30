@@ -34,6 +34,9 @@ for (const rule of WRITING_RULES.filter((item) => item.inPrompt && item.platform
 assert.ok(!facebookPrompt.includes("H9 "), "H9 僅適用 Threads");
 assert.ok(!threadsPrompt.includes("R1 ") && !threadsPrompt.includes("R2 "));
 assert.ok(!facebookPrompt.includes("R1 ") && !facebookPrompt.includes("R2 "));
+assert.ok(threadsPrompt.includes("立場直接寫成對讀者說的話，不用或許、可能連續軟化"));
+assert.ok(!threadsPrompt.includes("表態句用「我認為／我會」直接講"));
+assert.ok(facebookPrompt.includes("表態句用「我認為／我會」直接講"), "Facebook T3 維持原文");
 assert.equal(threadsRules.filter((line) => /^【/u.test(line)).length, 7);
 assert.equal(facebookRules.filter((line) => /^【/u.test(line)).length, 7);
 assert.ok(!threadsPrompt.includes("book_notes:") && !threadsPrompt.includes("〔B"), "提示詞不帶書名來源代號");
@@ -54,6 +57,16 @@ assert.ok(reviewPrompt.includes("題目沒提供的年齡、數字、人物身�
 assert.ok(reviewPrompt.includes("F1") && reviewPrompt.includes("歷史事件"), "Threads 審稿必查 F1 事實一致");
 assert.ok(reviewPrompt.includes("不得使用" ) && reviewPrompt.includes("對比句型"), "審稿 fix 不得產生對比句");
 assert.ok(reviewPrompt.includes("不得加入題目沒有的事實"), "審稿 fix 不得新增事實");
+const openingReviewPrompt = buildContentReviewPrompt({ brand: "abl", platform: "threads", source: "固定題目場面", post: "固定正文", openingArm: "scene" });
+assert.ok(openingReviewPrompt.includes("本篇有開頭寫法實驗"));
+assert.ok(openingReviewPrompt.includes("firstLineMatchesStyle") && openingReviewPrompt.includes("secondParagraphConnects") && openingReviewPrompt.includes("readerIsProtagonist"));
+assert.ok(!reviewPrompt.includes("firstLineMatchesStyle"), "沒有指定開頭寫法時不應加入三題審查");
+const openingChecksPass = parseThreadsContentReview(JSON.stringify({ pass: true, failedRuleIds: [], fix: "通過。", openingChecks: { firstLineMatchesStyle: true, secondParagraphConnects: true, readerIsProtagonist: true } }));
+assert.deepEqual(openingChecksPass.openingChecks, { firstLineMatchesStyle: true, secondParagraphConnects: true, readerIsProtagonist: true });
+const openingChecksFail = parseThreadsContentReview(JSON.stringify({ pass: false, failedRuleIds: [], fix: "開頭需要重寫。", openingChecks: { firstLineMatchesStyle: false, secondParagraphConnects: true, readerIsProtagonist: true } }));
+assert.equal(openingChecksFail.pass, false);
+assert.equal(openingChecksFail.openingChecks?.firstLineMatchesStyle, false);
+assert.equal(parseThreadsContentReview('{"pass":true,"failedRuleIds":[],"fix":"通過。"}').openingChecks, undefined, "審稿未回三題時不應假設通過");
 assert.ok(reviewPrompt.includes("failedRuleIds 只能列規則庫 ID 的單一代碼"));
 assert.ok(reviewPrompt.includes("F1 只查可驗證的外部事實陳述"));
 assert.ok(reviewPrompt.includes("1897 年某公司") && reviewPrompt.includes("多數父母") && reviewPrompt.includes("研究顯示"));

@@ -1,11 +1,18 @@
 import { getWritingRuleChecks, WRITING_RULES, type WritingRule } from "@/data/skills/writing-rules";
 import { countComparisonPhrases, THREADS_COMPARISON_RULE, THREADS_EXAMPLE_QUESTIONS, threadsBrandContext, threadsTargetReader, type ThreadsBrand } from "@/data/skills/threads-method";
+import { OPENING_ARMS, type OpeningArm } from "@/lib/opening-line-experiment";
 
 export type ContentReviewPlatform = "threads" | "facebook";
 export interface ContentReview {
   pass: boolean;
   failedRuleIds: string[];
   skippedRuleIds?: string[];
+  openingChecks?: {
+    firstLineMatchesStyle: boolean;
+    secondParagraphConnects: boolean;
+    readerIsProtagonist: boolean;
+  };
+  openingReviewIssues?: string[];
   factQuotes?: string[];
   factKinds?: string[];
   factEntities?: string[];
@@ -234,10 +241,22 @@ export function parseContentReview(text: string, platform: ContentReviewPlatform
     const policyText = rawFix.replace(/原句[：:]\s*[『「][^』」]+[』」]/gu, "");
     const fix = FORBIDDEN_FIX_COMPARISON.test(policyText) ? SAFE_FIX_DIRECTION : rawFix;
     const reviewError = typeof value.review_error === "string" ? value.review_error.trim().slice(0, 500) : undefined;
+    const rawOpeningChecks = value.openingChecks;
+    const openingChecks = rawOpeningChecks && typeof rawOpeningChecks === "object" && !Array.isArray(rawOpeningChecks)
+      && typeof (rawOpeningChecks as Record<string, unknown>).firstLineMatchesStyle === "boolean"
+      && typeof (rawOpeningChecks as Record<string, unknown>).secondParagraphConnects === "boolean"
+      && typeof (rawOpeningChecks as Record<string, unknown>).readerIsProtagonist === "boolean"
+      ? {
+        firstLineMatchesStyle: (rawOpeningChecks as Record<string, boolean>).firstLineMatchesStyle,
+        secondParagraphConnects: (rawOpeningChecks as Record<string, boolean>).secondParagraphConnects,
+        readerIsProtagonist: (rawOpeningChecks as Record<string, boolean>).readerIsProtagonist,
+      }
+      : undefined;
+    const reviewExtra = openingChecks ? { openingChecks } : {};
     const pass = value.pass || (skippedA3 && !failedRuleIds.length);
-    if (pass && failedRuleIds.length) return { pass: false, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, ...(reviewError ? { review_error: reviewError } : {}), fix };
-    if (!pass && !failedRuleIds.length) return defaultFailedReview(platform, reviewError || "審稿回覆未列出任何合法 failedRuleIds，無法確認必查項目；需人工核對。");
-    return { pass, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, ...(reviewError ? { review_error: reviewError } : {}), fix };
+    if (pass && failedRuleIds.length) return { pass: false, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, ...reviewExtra, ...(reviewError ? { review_error: reviewError } : {}), fix };
+    if (!pass && !failedRuleIds.length && !openingChecks) return defaultFailedReview(platform, reviewError || "審稿回覆未列出任何合法 failedRuleIds，無法確認必查項目；需人工核對。");
+    return { pass, failedRuleIds, skippedRuleIds, factQuotes, factKinds, factEntities, ...reviewExtra, ...(reviewError ? { review_error: reviewError } : {}), fix };
   } catch {
     return defaultFailedReview(platform, "審稿回覆 JSON 解析失敗，無法逐項確認必查項目；需人工核對。");
   }
@@ -292,6 +311,7 @@ export function buildContentReviewPrompt(input: {
   post: string;
   contrastCount?: number;
   hardIssues?: string[];
+  openingArm?: OpeningArm;
 }): string {
   const rules = getWritingRuleChecks(input.platform).map(({ id, title, check }) => id + " " + title + "：" + check);
   const targetReader = input.targetReader || (input.platform === "threads"
@@ -334,6 +354,10 @@ export function buildContentReviewPrompt(input: {
     "F1 不抓的三種例子：(1) 讀者動作裡的時間／份量或稿內步驟數，如『五分鐘做一個步驟』『把資料分成三欄』『今天列出四個步驟』；(2) 問讀者自己的問題，如『你手邊目前金額最高的一筆應收款，預計哪一天入帳？』；(3) 明確寫成假設的例子、讀者條件情境、作者觀點／比喻，或題目已提供的數字。這些不列 F1。",
     "F1 判斷界線：『往往』等一般論述語氣本身不是統計，必須明確說到一個群體並對該群體作概括判斷才列 F1。『兩件不同的事』是抽象論述，不是外部統計。『我認為親子關係進入新階段』是觀點，不是可驗證的外部事實；『如果你有一筆應收款晚幾天入帳』是條件式讀者情境，不得當作真實事件。對觀點、比喻、建議、直接讀者處境不得列 F1。F1 的 fix 格式：原句：『完整正文句子』；類型：年份／人名／公司名／機構名／統計數字／研究結果／歷史事件／群體概括；修改方向：一句直述。沒有可逐字定位且符合類型的原句時，不得列 F1。",
     THREADS_COMPARISON_RULE + " 已由程式計數：" + comparisonCount + " 次。超過 1 次必列 COMP。",
+    ...(input.platform === "threads" && input.openingArm ? [
+      `本篇有開頭寫法實驗，所選寫法規則：${OPENING_ARMS[input.openingArm].rule}`,
+      "請在同一次審稿額外回答三題，並在 JSON 加入 openingChecks：firstLineMatchesStyle（第一句是否符合所選寫法；場景句必須同時有時間或地點，以及看得見的動作）、secondParagraphConnects（第二段是否接住第一句：讀者自己的話用「你」接、提問馬上回答、場景留在同一個現場）、readerIsProtagonist（主角是不是讀者）。三個欄位都必須是 boolean；任一題不通過就 pass=false 並在 fix 寫明是哪一題。若無法判斷也算不通過。",
+    ] : []),
     ...(input.hardIssues?.length ? ["程式硬性檢查已命中（不可忽略）：\n" + input.hardIssues.map((issue) => "- " + issue).join("\n")] : []),
     ...(input.platform === "facebook" && /【不引用】/u.test(input.source)
       ? ["題目含【不引用】：故事或案例只能明確標示為「假設」情境，或直接寫讀者自己的處境；不得寫成真實發生過。題目外的案例、年份、數字、人物或事件列 F1。"]
@@ -342,6 +366,9 @@ export function buildContentReviewPrompt(input: {
     "任一必查項目不通過、無法判斷或回覆不完整，pass 必須為 false，failedRuleIds 列出相應 ID；A3 無比較基準時是唯一允許的 skip，列入 skippedRuleIds，不算失敗（適用於所有包含 A3 的平台規則）。其他項目通過且沒有 failedRuleIds 時 pass=true。",
     "程式回報的 erick_rule 交給程式判定，不填入 failedRuleIds。failedRuleIds 只能列規則庫 ID 的單一代碼；合併項目必須拆開，例如 H1／H3 輸出 H1、H3，X1–X3 輸出 X1、X2、X3，不要輸出群組字串。",
     '只輸出 JSON：{"pass":bool,"failedRuleIds":["H2"],"skippedRuleIds":["A3"],"fix":"一句修改方向；若列 F1，格式為原句：『完整正文句子』；類型：統計數字；修改方向：刪除新增事實。"}。不得附加 Markdown 或說明。',
+    ...(input.platform === "threads" && input.openingArm
+      ? ['有開頭實驗時另加 openingChecks：{"firstLineMatchesStyle":true,"secondParagraphConnects":true,"readerIsProtagonist":true}。']
+      : []),
   ].join("\n");
 }
 

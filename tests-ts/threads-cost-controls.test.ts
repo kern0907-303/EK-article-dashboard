@@ -93,7 +93,7 @@ async function main() {
   const writing = buildThreadsWritingPrompt({ brand: "abl", sceneSummary: "固定題目場面", structureType: "J1", hookId: "challenge" });
   const review = buildContentReviewPrompt({ platform: "threads", brand: "abl", source: "固定題目場面", post: "固定正文", contrastCount: 1, hardIssues: ["固定檢查"] });
   // Snapshots of the original, unmodified writing and review prompt builders.
-  assert.equal(hash(writing), "4c3dc1b2e9f96b978571bbc0f5eb0e55d032af2ed500fed8e84c12404f1f6ec4");
+  assert.equal(hash(writing), "e4dc29848455e36286a787176fa004640fb9faa3d59ccbab1f23a71a0937b314");
   assert.equal(hash(review), "fef8ac1e899db4bc4ced37d4765ff50739d96f1044cbed8a4606d33eee7bf7ae");
   const separated = separateThreadsPrompt(writing, [["題目場面摘要", "固定題目場面"]]);
   const restored = separated.system.replaceAll("〔使用者資料：題目場面摘要〕", JSON.parse(separated.user)["題目場面摘要"]);

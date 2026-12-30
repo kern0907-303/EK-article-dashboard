@@ -3,7 +3,7 @@ import { resolveThreadsOpening } from "@/lib/experiment-server";
 import { checkErickRules, erickHardIssues, erickMinorTitles, erickRuleMetadata } from "@/data/skills/erick-corrections";
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSceneSummary, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, threadsLengthRewriteReason, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
+import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSceneSummary, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, threadsLengthRewriteReason, threadsOpeningReviewIssues, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "@/data/skills/threads-content-review";
 import { WRITING_RULES } from "@/data/skills/writing-rules";
 import { robustJSONParse } from "@/lib/ai-provider";
@@ -112,6 +112,12 @@ async function selectTopic(brand: ThreadsBrand, now: Date, history: RecentThread
 }
 
 function countCharacters(text: string): number { return Array.from(text.trim()).length; }
+function applyOpeningReviewChecks(review: ReturnType<typeof parseContentReview>, openingArm?: OpeningArm) {
+  if (!openingArm || !review.openingChecks) return review;
+  const issues = threadsOpeningReviewIssues(review.openingChecks);
+  if (!issues.length) return review;
+  return { ...review, pass: false, openingReviewIssues: issues, fix: [review.fix, ...issues].filter(Boolean).join("；") };
+}
 async function extractPost(text: string, basePrompt: string, modelCall: (prompt: string) => Promise<string> = callConfiguredTextModel): Promise<{ post: string; exampleAnswers: boolean[]; readerAction: string }> {
   let result: Record<string, unknown>;
   try {
@@ -128,7 +134,6 @@ function threadsQualityReasons(post: { post: string; exampleAnswers: boolean[]; 
   const erick = checkErickRules(post.post, brand).hits;
   const length = countCharacters(post.post);
   const hardChecks = checkThreadsV2HardRules(post.post, erick, hookId);
-  const warningChecks = checkThreadsWarnings(post.post);
   const formatHit = /[—―─━–]|^\s*#{1,6}\s|\*\*/mu.test(post.post);
   const publishCheck = inspectForPublish(post.post, brand, "warm");
   return [
@@ -137,7 +142,6 @@ function threadsQualityReasons(post: { post: string; exampleAnswers: boolean[]; 
     ...(threadsLengthRewriteReason(length) ? [threadsLengthRewriteReason(length) as string] : []),
     ...(post.exampleAnswers.length !== 3 || !post.exampleAnswers.every(Boolean) ? ["例子三問有未通過或未回答的題目"] : []),
     ...(!post.readerAction ? ["讀者看完能做什麼自評無法回答，需提供明確動作"] : []),
-    ...(!warningChecks.stancePresent ? ["全文找不到『我』的判斷句"] : []),
     ...(hardChecks.challengeReaderExclusionSentences.length
       ? hardChecks.challengeReaderExclusionSentences.map((sentence) => `challenge 鉤子不可排除目標讀者，原句：「${sentence}」`)
       : []),
@@ -175,13 +179,17 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
       try {
         const prompt = buildContentReviewPrompt({
           platform: "threads", brand, source: sceneSummary, post: post.post,
-          contrastCount: countComparisonPhrases(post.post), hardIssues,
+          contrastCount: countComparisonPhrases(post.post), hardIssues, openingArm,
         });
-        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await call(prompt, "review", { once: true, fields: [
+        const parsedReview = parseContentReview(await call(prompt, "review", { once: true, fields: [
           ["題目場面摘要", sceneSummary], ["正文", post.post],
           ["程式檢查", hardIssues.map((issue) => "- " + issue).join("\n")],
           ["計數", `已由程式計數：${countComparisonPhrases(post.post)} 次`],
-        ] }), "threads"), post.post, sceneSummary), sceneSummary, "threads");
+        ] }), "threads");
+        return applyOpeningReviewChecks(
+          validateA3Evidence(validateFactReviewEvidence(parsedReview, post.post, sceneSummary), sceneSummary, "threads"),
+          openingArm,
+        );
       } catch (error) {
         const reason = error instanceof Error ? error.message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gu, "[已遮蔽]").replace(/AIzaSy[A-Za-z0-9_-]{8,}/gu, "[已遮蔽]").slice(0, 180) : "未知錯誤";
         return parseContentReview(JSON.stringify({ pass: false, failedRuleIds: [], review_error: reason, fix: `審稿模型呼叫失敗，需人工檢查：${reason}` }), "threads");
@@ -214,6 +222,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
   const formatRewriteAttempted = initialFormatRewriteAttempted || extraFormatRewriteCount > 0;
   const finalReasons = [
     ...reviewResult.finalHardIssues,
+    ...(reviewResult.finalReview.openingReviewIssues || []),
     ...(reviewResult.finalReview.review_error ? [`review_error：${reviewResult.finalReview.review_error}`] : []),
   ];
   const finalErick = checkErickRules(final.post, brand).hits;
@@ -249,6 +258,9 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
       threads_method_version: THREADS_METHOD_VERSION,
       review_pass: reviewPass,
       review_error: reviewResult.finalReview.review_error || reviewResult.initialReview.review_error || null,
+      opening_review_checks: reviewResult.finalReview.openingChecks || null,
+      opening_review_issues: reviewResult.finalReview.openingReviewIssues || [],
+      opening_review_excluded: (reviewResult.finalReview.openingReviewIssues || []).length > 0,
       review_failed_rule_ids: reviewFailedRuleIds,
       final_review_pass: finalReviewPass,
       final_failed_rule_ids: finalFailedRuleIds,
@@ -836,7 +848,8 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
       if (opening) qa.opening_experiment = {
         experiment_id: opening.experimentId, variable: "opening_line", arm: opening.arm,
         opening_line_text: firstOpeningLine(written.post),
-        experiment_excluded: !!openingLineIssue(written.post, opening.arm),
+        experiment_excluded: !!openingLineIssue(written.post, opening.arm) || written.qa.opening_review_excluded === true,
+        opening_review_issues: written.qa.opening_review_issues || [],
       };
       qa.model_usage = summarizeThreadsUsage(usageCalls);
       qa.weekly_first_draft_rejection_counts = weeklyRejectionCounts(history, qa.first_draft_rejection_counts || {});

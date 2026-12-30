@@ -40,7 +40,7 @@ test("balance ignores cancelled and excluded, and validates revisions", () => {
 test("opening prompts replace hook rules only when assigned", () => {
   const input = {brand:"nas" as const,sceneSummary:"下班後仍在回覆訊息",structureType:"J1" as const,hookId:"you" as const};
   const original = buildThreadsWritingPrompt(input);
-  assert.equal(createHash("sha256").update(original).digest("hex"),"68ec9a7871c03ecf487c1d140f028b40a81f5adf68b1f6ad120f45dd8d9493ec");
+  assert.equal(createHash("sha256").update(original).digest("hex"),"ba0456bc45fbd177e70401b86822f07806a0779bef05d5773c8474fe40b5f9fc");
   assert.equal(original,buildThreadsWritingPrompt({...input,openingArm:undefined}));
   assert.ok(original.includes("本篇固定鉤子"));
   for (const arm of ["reader_words","scene","question"] as const) {

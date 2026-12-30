@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import {
   THREADS_EXAMPLE_QUESTIONS, THREADS_HOOK_IDS, THREADS_METHOD_VERSION, THREADS_REPLY_STEPS, THREADS_SELECTION_QUESTIONS,
   THREADS_STRUCTURE_IDS, buildThreadsJsonRepairPrompt, buildThreadsLengthRewritePrompt, buildThreadsSceneSummary, buildThreadsSelectionPrompt, buildThreadsWritingPrompt, checkThreadsWarnings, countComparisonPhrases, findComparisonPhraseSentences,
-  checkThreadsParagraphs, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsStyleRewriteReasons, threadsStructureSkeleton,
+  checkThreadsParagraphs, checkThreadsV2HardRules, sanitizeTopicSummary, threadsLengthRewriteReason, threadsOpeningReviewIssues, threadsStyleRewriteReasons, threadsStructureSkeleton,
 } from "../src/data/skills/threads-method";
+import { buildSeedFacebookPrompt } from "../src/data/skills/threads-fb-seeds";
 import { FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
 import { normalizeThreadsReviewAction } from "../src/lib/threads-review-actions";
 
-assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.4");
+assert.equal(THREADS_METHOD_VERSION, "threads-direct-v2.5");
 assert.deepEqual([...THREADS_HOOK_IDS], ["challenge", "you", "freeinfo"]);
 assert.deepEqual([...THREADS_STRUCTURE_IDS], ["J1", "J3", "D2", "J4", "D1", "C7", "C5"]);
 assert.equal(THREADS_SELECTION_QUESTIONS.length, 3);
@@ -34,6 +35,10 @@ for (const id of THREADS_STRUCTURE_IDS) {
   assert.ok(prompt.includes("寫作規則（依接話五步分組"));
   assert.ok(prompt.includes("H1 "));
   assert.ok(prompt.includes("X1 "));
+  assert.ok(prompt.includes("像坐在讀者旁邊說話"));
+  assert.ok(prompt.includes("一句白話體悟"));
+  assert.ok(!prompt.includes("第一人稱判斷"));
+  assert.ok(!prompt.includes("概括熱門場面"));
   assert.ok(!/book_notes:/u.test(prompt));
 }
 
@@ -65,9 +70,19 @@ const warnings = checkThreadsWarnings("很多人不是沒努力，是沒停下�
 assert.equal(warnings.notButIsCount, 2);
 assert.equal(warnings.startsManyPeople, true);
 assert.equal(warnings.stancePresent, true);
-assert.deepEqual(warnings.hits, ["comparison_phrase_over_once", "many_people_opening"]);
+assert.deepEqual(warnings.hits, ["comparison_phrase_over_once", "many_people_opening", "commentator_voice"]);
 assert.equal(checkThreadsWarnings("我建議你先列出月租與抽成。").stancePresent, true, "以讀者為主角的『我建議你』也是明確立場");
 assert.equal(checkThreadsWarnings("有個女生後來換了工作").startsInventedPerson, true);
+assert.ok(checkThreadsWarnings("我認為這是關鍵。").hits.includes("commentator_voice"));
+assert.ok(checkThreadsWarnings("有個手機維修現場的畫面。").hits.includes("secondhand_scene"));
+assert.ok(checkThreadsWarnings("曾經有一間店把責任寫清楚。").hits.includes("secondhand_scene"));
+assert.ok(checkThreadsWarnings("有一次店裡又忙起來。").hits.includes("secondhand_scene"));
+assert.ok(!checkThreadsWarnings("有一次你把手機扣在桌上。").hits.includes("secondhand_scene"), "有一次你是讀者自己的經驗，不算轉述");
+assert.ok(!checkThreadsWarnings("腦中的畫面慢慢變清楚。").hits.includes("secondhand_scene"), "腦中的畫面不是有個／有一個畫面轉述");
+assert.ok(checkThreadsWarnings("有一個手機維修場景正在發生。").hits.includes("secondhand_scene"));
+assert.ok(!checkThreadsWarnings("這是腦中的畫面，不是外部場景。").hits.includes("secondhand_scene"));
+assert.deepEqual(threadsOpeningReviewIssues(undefined), []);
+assert.equal(threadsOpeningReviewIssues({ firstLineMatchesStyle: false, secondParagraphConnects: false, readerIsProtagonist: false }).length, 3);
 const nasDec8 = [
   "你說了幾次話，發現他回應的方式換了一個人。",
   "很多人談到孩子離家，說的是捨不得。但我覺得更難的，是他還在，卻用一套你不熟悉的方式和你說話。",
@@ -84,6 +99,8 @@ assert.ok(checkThreadsParagraphs("單一段落沒有空行分隔。").hits.inclu
 assert.ok(checkThreadsParagraphs(["甲".repeat(81), "第二段", "第三段"].join("\n\n")).hits.includes("paragraph_over_80_chars"));
 assert.equal(threadsStyleRewriteReasons("不是甲是乙。\n\n不是丙是丁。\n\n第三段。").length, 1);
 assert.equal(threadsStyleRewriteReasons("第一段。\n\n第二段。\n\n第三段。").length, 0);
+assert.ok(threadsStyleRewriteReasons("我認為這件事要先停下來。\n\n第二段。\n\n第三段。").some((reason) => reason.includes("評論員口吻")));
+assert.ok(threadsStyleRewriteReasons("有個手機維修現場的畫面。\n\n第二段。\n\n第三段。").some((reason) => reason.includes("正在發生的事")));
 assert.ok(checkThreadsV2HardRules("沒分段的長文，第一句很短。".padEnd(160, "字")).hits.includes("missing_paragraphs"));
 const longHook = ["這個開場句超過了規定的二十五個字而且還在繼續說明細節。", "我看過很多這樣的情況。", "寫下今天要做的第一個小步驟。"].join("\n\n");
 assert.ok(checkThreadsV2HardRules(longHook).hits.includes("hook_over_25_chars"));
@@ -123,6 +140,34 @@ const explicitBenefitAction = ["你把他送出門，回頭發現家裡安靜。
 assert.equal(checkThreadsV2HardRules(explicitBenefitAction).benefitActionFound, true);
 assert.equal(checkThreadsV2HardRules("今晚選五題你確定會的，不翻書，把解題過程大聲說出來。").benefitActionFound, true);
 assert.equal(checkThreadsWarnings("我不同意這種分潤方式。").stancePresent, true);
+assert.ok(!checkThreadsWarnings("沒有第一人稱判斷也可以。").hits.includes("missing_first_person_stance"));
+assert.deepEqual(threadsOpeningReviewIssues(), [], "審稿沒有回三題時不應排除開頭實驗");
+assert.equal(threadsOpeningReviewIssues({ firstLineMatchesStyle: false, secondParagraphConnects: false, readerIsProtagonist: false }).length, 3);
+const approvedAbl = [
+  "訊息已讀，你把手機扣在桌上，十秒後又翻過來看。",
+  "明明已經決定不回了，手指還是自己滑開對話框。你在等的，是他會不會先傳那句「在幹嘛」。每天聊到半夜的那幾週，身體記得那個時間點，到了就開始等。",
+  "最累的，是一邊等，一邊還要裝作不在乎。",
+  "今晚把手機放到另一個房間，十分鐘就好。讓身體先離開等待的姿勢，心不用急著跟上。",
+  "你現在是在放下，還是在等他先開口？",
+].join("\n\n");
+const approvedI8 = [
+  "你交代的事，他第三次做錯了。",
+  "你吸一口氣，想著要不要再講一次，還是乾脆自己來。想像一間手機維修店：同一個人，拆機慢、出錯多，換去櫃台接客人，客人指名找他。",
+  "人沒換，位置換了。",
+  "今天拿張紙，把你的人一個個寫下來，旁邊寫他最近哪一次讓你省心。那件事在哪裡，他的位置就在哪裡。",
+  "你現在最想放棄的那個人，最近哪一次讓你省心過？",
+].join("\n\n");
+for (const approved of [approvedAbl, approvedI8]) {
+  assert.deepEqual(checkThreadsWarnings(approved).hits, [], "認可稿不應有 Threads warning");
+  assert.deepEqual(checkThreadsV2HardRules(approved).hits, [], "認可稿不應有 Threads hard hit");
+}
+
+const seedPrompt = buildSeedFacebookPrompt({ brand: "i8", structureType: "J1", threadText: "你交代的事，他第三次做錯了。", sourcePostId: "post-1", readerReplies: 3 });
+assert.ok(seedPrompt.includes("現場：把讀者放進正在發生的場面"));
+assert.ok(!seedPrompt.includes("第一人稱判斷"));
+assert.ok(!seedPrompt.includes("概括熱門場面"));
+const directServer = readFileSync("src/lib/threads-direct-server.ts", "utf8");
+assert.ok(!directServer.includes("全文找不到『我』的判斷句"));
 assert.equal(normalizeThreadsReviewAction("通過"), "approve");
 assert.equal(normalizeThreadsReviewAction("擋下"), "block");
 assert.equal(normalizeThreadsReviewAction("修改後通過"), "edit_and_approve");
