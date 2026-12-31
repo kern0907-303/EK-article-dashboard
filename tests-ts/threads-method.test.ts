@@ -163,9 +163,10 @@ for (const approved of [approvedAbl, approvedI8]) {
 }
 
 const seedPrompt = buildSeedFacebookPrompt({ brand: "i8", structureType: "J1", threadText: "你交代的事，他第三次做錯了。", sourcePostId: "post-1", readerReplies: 3 });
-assert.ok(seedPrompt.includes("現場：把讀者放進正在發生的場面"));
+assert.ok(seedPrompt.includes("場面加表態：第二段才概括熱門場面的意思"), "FB 擴寫提示恢復 0e4e0f1 的場面規則");
+assert.ok(!seedPrompt.includes("現場：把讀者放進正在發生的場面"), "Threads v2.5 的短文五步不可套到 FB");
 assert.ok(!seedPrompt.includes("第一人稱判斷"));
-assert.ok(!seedPrompt.includes("概括熱門場面"));
+assert.ok(seedPrompt.includes("概括熱門場面的意思"), "FB 擴寫仍可拆解熱門場面的意思");
 const directServer = readFileSync("src/lib/threads-direct-server.ts", "utf8");
 assert.ok(!directServer.includes("全文找不到『我』的判斷句"));
 assert.equal(normalizeThreadsReviewAction("通過"), "approve");

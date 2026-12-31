@@ -66,6 +66,10 @@ assert.deepEqual(openingChecksPass.openingChecks, { firstLineMatchesStyle: true,
 const openingChecksFail = parseThreadsContentReview(JSON.stringify({ pass: false, failedRuleIds: [], fix: "開頭需要重寫。", openingChecks: { firstLineMatchesStyle: false, secondParagraphConnects: true, readerIsProtagonist: true } }));
 assert.equal(openingChecksFail.pass, false);
 assert.equal(openingChecksFail.openingChecks?.firstLineMatchesStyle, false);
+const failedWithoutReason = parseThreadsContentReview(JSON.stringify({ pass: false, failedRuleIds: [], fix: "沒有原因。", openingChecks: { firstLineMatchesStyle: true, secondParagraphConnects: true, readerIsProtagonist: true } }));
+assert.ok(failedWithoutReason.review_error, "不通過且三題全過時必須留下審稿失敗原因");
+const failedWithOpeningReason = parseThreadsContentReview(JSON.stringify({ pass: false, failedRuleIds: [], fix: "第一句不符合。", openingChecks: { firstLineMatchesStyle: false, secondParagraphConnects: true, readerIsProtagonist: true } }));
+assert.equal(failedWithOpeningReason.review_error, undefined, "開頭三題有一題失敗時可不列規則代碼");
 assert.equal(parseThreadsContentReview('{"pass":true,"failedRuleIds":[],"fix":"通過。"}').openingChecks, undefined, "審稿未回三題時不應假設通過");
 assert.ok(reviewPrompt.includes("failedRuleIds 只能列規則庫 ID 的單一代碼"));
 assert.ok(reviewPrompt.includes("F1 只查可驗證的外部事實陳述"));
@@ -158,6 +162,14 @@ assert.deepEqual(validateA3Evidence(unsupportedA3, "合夥簽下合約後發生�
 assert.deepEqual(validateA3Evidence(unsupportedA3, "留言區多數人認為簽合約傷感情。", "threads").failedRuleIds, ["A3"], "題目提供留言主流時 A3 仍要實際審查");
 assert.deepEqual(findUnsupportedFactStatements("把每一筆列出，標註哪一天收進來。", "應收款和預計入帳日。"), [], "「哪一天」是未知日期欄位，不是新增數字");
 assert.deepEqual(findUnsupportedFactStatements("九月離家上大學，兩個月後開始獨立。", "今年九月兒子離家上大學，兩個月後明顯獨立。"), [], "題目已提供的時間數字不應被誤判");
+const genericOneSentence = "每次想放鬆，卻找不到一個真正可以放下來的地方。";
+assert.deepEqual(findUnsupportedFactStatements(genericOneSentence, "失眠、考試和工作沒有停。", "threads"), [], "Threads 的『一個』泛稱不列 F1");
+assert.deepEqual(findUnsupportedFactStatements("每天有三個人離職。", "工作現場。", "threads"), ["每天有三個人離職。"], "Threads 的真實數量仍列 F1");
+assert.deepEqual(findUnsupportedFactStatements("研究顯示，一個人平均會後悔。", "心理練習。", "threads"), ["研究顯示，一個人平均會後悔。"], "Threads 的『一個』搭配世界主張仍列 F1");
+assert.deepEqual(findUnsupportedFactStatements(genericOneSentence, "失眠、考試和工作沒有停。", "facebook"), [genericOneSentence], "Facebook 維持原本把『一個』當數字的判斷");
+const genericOneF1 = parseContentReview('{"pass":false,"failedRuleIds":["F1"],"fix":"請修正數字。"}');
+assert.deepEqual(validateFactReviewEvidence(genericOneF1, genericOneSentence, "失眠、考試和工作沒有停。", "threads").failedRuleIds, [], "Threads 的程式檢查與模型 F1 證據驗證要一致");
+assert.deepEqual(validateFactReviewEvidence(genericOneF1, genericOneSentence, "失眠、考試和工作沒有停。", "facebook").failedRuleIds, ["F1"], "Facebook 的 F1 判斷不能改變");
 
 const facebookReviewPrompt = buildFacebookContentReviewPrompt({
   brand: "i8", brandName: "初八企業顧問", source: "【不引用】只談應收款、庫存和固定成本。",

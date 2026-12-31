@@ -138,7 +138,7 @@ function threadsQualityReasons(post: { post: string; exampleAnswers: boolean[]; 
   const publishCheck = inspectForPublish(post.post, brand, "warm");
   return [
     ...hardChecks.hits.map((hit) => hit.startsWith("erick_rule:") ? hit : `硬性檢查：${hit}`),
-    ...findUnsupportedFactStatements(post.post, source).map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
+    ...findUnsupportedFactStatements(post.post, source, "threads").map((sentence) => `F1 程式事實檢查：題目沒有提供這項數字或統計，需刪除或改成讀者處境。原句：「${sentence}」`),
     ...(threadsLengthRewriteReason(length) ? [threadsLengthRewriteReason(length) as string] : []),
     ...(post.exampleAnswers.length !== 3 || !post.exampleAnswers.every(Boolean) ? ["例子三問有未通過或未回答的題目"] : []),
     ...(!post.readerAction ? ["讀者看完能做什麼自評無法回答，需提供明確動作"] : []),
@@ -187,7 +187,7 @@ async function writePost(brand: ThreadsBrand, sceneSummary: string, structureTyp
           ["計數", `已由程式計數：${countComparisonPhrases(post.post)} 次`],
         ] }), "threads");
         return applyOpeningReviewChecks(
-          validateA3Evidence(validateFactReviewEvidence(parsedReview, post.post, sceneSummary), sceneSummary, "threads"),
+          validateA3Evidence(validateFactReviewEvidence(parsedReview, post.post, sceneSummary, "threads"), sceneSummary, "threads"),
           openingArm,
         );
       } catch (error) {
@@ -662,9 +662,12 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
       try {
         const prompt = buildThreadsFeedbackReviewPrompt(buildContentReviewPrompt({
           platform: "threads", brand: claim.brand, source: factSource, post: post.post,
-          contrastCount: countComparisonPhrases(post.post), hardIssues,
+          contrastCount: countComparisonPhrases(post.post), hardIssues, openingArm,
         }), feedbackText);
-        return validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callReview(prompt), "threads"), post.post, factSource), factSource, "threads");
+        return applyOpeningReviewChecks(
+          validateA3Evidence(validateFactReviewEvidence(parseContentReview(await callReview(prompt), "threads"), post.post, factSource, "threads"), factSource, "threads"),
+          openingArm,
+        );
       } catch (error) {
         const reason = safeError(error);
         return parseContentReview(JSON.stringify({

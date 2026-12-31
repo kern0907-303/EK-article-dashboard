@@ -1,7 +1,7 @@
 import { FLOW_STRUCTURES } from "@/data/skills/flow-structures";
+import { ERICK_OPENERS } from "@/data/skills/erick-corrections";
 import {
   THREADS_EXAMPLE_QUESTIONS,
-  THREADS_REPLY_STEPS,
   THREADS_STANCE_RULE,
   THREADS_STRUCTURE_IDS,
   sanitizeTopicSummary,
@@ -9,6 +9,15 @@ import {
   type ThreadsBrand,
   type ThreadsStructureId,
 } from "@/data/skills/threads-method";
+
+/** FB 長文沿用 0e4e0f1 的五步；Threads v2.5 的短文五步不可共用。 */
+export const FACEBOOK_REPLY_STEPS = [
+  `鉤子：第一句單獨成段，25 個字以內（建議 10 到 20 字）。固定用 challenge（挑戰讀者）、you（你開場）、freeinfo（開頭就給東西）其中一型；不交代背景，不以「${ERICK_OPENERS.join("／")}」開頭。`,
+  "場面加表態：第二段才概括熱門場面的意思，不貼原文、不點名，並用一句話說清楚立場。",
+  "拆一刀：用意識結構切出別人沒講到的一層角度，但正文不寫框架名稱；每段結尾留下讓人想讀下一段的理由。",
+  "給好處：給讀者今天就能照做的動作或判斷方法，至少有明確動詞和具體做法；讓人覺得做得到、很快、不費力，不能只丟問題。",
+  "留口：用一句讓人想回應或選邊的話收尾，可省略。",
+] as const;
 
 export const THREADS_FB_SEED_METHOD_VERSION = "threads-fb-seed-v1";
 export const SEED_AGE_MIN_MS = 72 * 60 * 60 * 1000;
@@ -137,7 +146,7 @@ export function buildSeedFacebookPrompt(input: SeedFacebookPromptInput): string 
     `【Threads 內容摘要】${safeThread}`,
     `【品牌與受眾】\n${threadsBrandContext(input.brand)}`,
     "【接話五步】",
-    ...THREADS_REPLY_STEPS.map((step, index) => `${index + 1}. ${step}`),
+    ...FACEBOOK_REPLY_STEPS.map((step, index) => `${index + 1}. ${step}`),
     `【本篇 FB 長文骨幹】完整採用 flow-structures.ts 的 ${structure.id}「${structure.name}」，所有檢查點都要出現在正文；字數依該型建議 ${structure.length[0]} 到 ${structure.length[1]} 字。`,
     "【例子三問】",
     ...THREADS_EXAMPLE_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),

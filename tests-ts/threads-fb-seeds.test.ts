@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { buildSeedFacebookPrompt, evaluateThreadSeedMetrics } from "../src/data/skills/threads-fb-seeds";
+import { createHash } from "node:crypto";
+import { buildSeedFacebookPrompt, evaluateThreadSeedMetrics, FACEBOOK_REPLY_STEPS } from "../src/data/skills/threads-fb-seeds";
 import { buildFlowStructureDirective, FLOW_STRUCTURES } from "../src/data/skills/flow-structures";
-import { THREADS_EXAMPLE_QUESTIONS, THREADS_REPLY_STEPS, THREADS_STRUCTURE_IDS } from "../src/data/skills/threads-method";
+import { THREADS_EXAMPLE_QUESTIONS, THREADS_STRUCTURE_IDS } from "../src/data/skills/threads-method";
 
 const now = new Date("2026-12-08T12:00:00.000Z");
 const publishedAt = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
@@ -33,10 +34,12 @@ for (const id of THREADS_STRUCTURE_IDS) {
   const prompt = `${buildSeedFacebookPrompt({ brand: "nas", structureType: id, threadText: "一位主管把每件工作都拿回來自己做，團隊因此等著她。", sourcePostId: "thread-post", readerReplies: 3 })}\n${buildFlowStructureDirective(id, "nas")}`;
   assert.ok(prompt.includes(`【本篇流量結構】${id}`));
   for (const checkpoint of structure.checkpoints) assert.ok(prompt.includes(checkpoint.label), `${id} 提示詞含 ${checkpoint.id}`);
-  for (const step of THREADS_REPLY_STEPS) assert.ok(prompt.includes(step));
+  for (const step of FACEBOOK_REPLY_STEPS) assert.ok(prompt.includes(step));
   for (const question of THREADS_EXAMPLE_QUESTIONS) assert.ok(prompt.includes(question));
   assert.ok(prompt.includes("立場尺度"));
   assert.ok(prompt.includes(`${structure.length[0]} 到 ${structure.length[1]} 字`));
   assert.ok(prompt.includes("不逐句改寫或複製原文"));
 }
+const baselineFacebookPrompt = buildSeedFacebookPrompt({ brand: "nas", structureType: "J1", threadText: "一位主管把每件工作都拿回來自己做，團隊因此等著她。", sourcePostId: "thread-post", readerReplies: 3 });
+assert.equal(createHash("sha256").update(baselineFacebookPrompt).digest("hex"), "84d4477fc9eabb82f7663e996c60c2922efbe6630e8c3ae65e558b25811d0c86", "FB 種子提示必須和 0e4e0f1 逐字相同");
 assert.throws(() => buildSeedFacebookPrompt({ brand: "nas", structureType: "J2" as never, threadText: "內容", sourcePostId: "x", readerReplies: null }));

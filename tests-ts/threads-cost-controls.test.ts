@@ -94,7 +94,7 @@ async function main() {
   const review = buildContentReviewPrompt({ platform: "threads", brand: "abl", source: "固定題目場面", post: "固定正文", contrastCount: 1, hardIssues: ["固定檢查"] });
   // Snapshots of the original, unmodified writing and review prompt builders.
   assert.equal(hash(writing), "e4dc29848455e36286a787176fa004640fb9faa3d59ccbab1f23a71a0937b314");
-  assert.equal(hash(review), "fef8ac1e899db4bc4ced37d4765ff50739d96f1044cbed8a4606d33eee7bf7ae");
+  assert.equal(hash(review), "fa126ee9b90e985d8e3bb673558b83201780d13a23316f7448415469a8ed9334");
   const separated = separateThreadsPrompt(writing, [["題目場面摘要", "固定題目場面"]]);
   const restored = separated.system.replaceAll("〔使用者資料：題目場面摘要〕", JSON.parse(separated.user)["題目場面摘要"]);
   const marker = "寫作規則（依接話五步分組，每條都要套用）：";
