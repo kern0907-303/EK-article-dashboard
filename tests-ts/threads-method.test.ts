@@ -136,6 +136,13 @@ const bannedMiddle = ["第一段有場景。", "最近忙到很晚。", "有個�
 assert.deepEqual(checkThreadsV2HardRules(bannedMiddle).bannedHookParagraphs, [2, 3]);
 const noBenefitAction = ["分潤爭議很少只關於錢。", "我認為雙方要先說清楚各自期待。", "真正難談的，是彼此怎麼看公平。", "你會怎麼選？"].join("\n\n");
 assert.ok(checkThreadsV2HardRules(noBenefitAction).hits.includes("benefit_action_missing"));
+// 任務單提供的 I8 段落片段，保留分段以檢查最後兩段的動作。
+assert.equal(checkThreadsV2HardRules("你會怎麼整理？\n\n把上個月進來的錢分成四格……\n\n每格先填。").benefitActionFound, true);
+for (const unit of ["格", "欄", "份", "類", "堆"]) {
+  assert.equal(checkThreadsV2HardRules(`把資料分成 4 ${unit}。`).benefitActionFound, true);
+}
+assert.equal(checkThreadsV2HardRules("股東之間的分成一直談不攏。").benefitActionFound, false);
+
 const explicitBenefitAction = ["你把他送出門，回頭發現家裡安靜。", "我覺得關係變了，溝通也得跟著調整。", "下次他傳訊息，換成問一件他最近在意的事，問完等他回。", "你最近一次和孩子好好說話是什麼時候？"].join("\n\n");
 assert.equal(checkThreadsV2HardRules(explicitBenefitAction).benefitActionFound, true);
 assert.equal(checkThreadsV2HardRules("今晚選五題你確定會的，不翻書，把解題過程大聲說出來。").benefitActionFound, true);

@@ -1,4 +1,5 @@
 import "server-only";
+import { AUTOMATIC_THREADS_BRANDS, isAutomaticThreadsBrand } from "@/lib/automatic-threads-brands";
 import { FLOW_STRUCTURES, type FlowCheckResult } from "@/data/skills/flow-structures";
 import { THREADS_STRUCTURE_IDS, type ThreadsBrand, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { buildSeedFacebookPrompt, evaluateThreadSeedMetrics, SEED_WEEKLY_LIMIT, type SeedMetricSnapshot } from "@/data/skills/threads-fb-seeds";
@@ -138,7 +139,7 @@ async function generateAndSaveSeed(input: {
 
 async function scheduleWaitingDrafts(now: Date): Promise<Array<{ brand: string; seedId: string; queueId: string; scheduledAt: string }>> {
   const scheduled: Array<{ brand: string; seedId: string; queueId: string; scheduledAt: string }> = [];
-  for (const brand of ["abl", "nas", "i8"] as const) {
+  for (const brand of AUTOMATIC_THREADS_BRANDS) {
     // A brand's old queue drains independently; the SQL RPC repeats this check transactionally.
     const oldPending = await pipelineDb<Array<{ id: string }>>(
       "publish_queue",
@@ -193,6 +194,7 @@ export async function runDailyThreadsSeedProcess(
   const queueById = new Map(loaded.queue.map((row) => [row.id, row]));
   const runByQueueId = new Map(loaded.runs.map((row) => [row.queue_id, row]));
   const metrics = [...loaded.metrics]
+    .filter((metric) => isAutomaticThreadsBrand(metric.brand))
     .filter((metric) => metric.qualifiesByViews || metric.qualifiesByReaderReplies)
     .filter((metric) => {
       const run = runByQueueId.get(metric.queueId);
@@ -213,7 +215,7 @@ export async function runDailyThreadsSeedProcess(
   const generated: DailyThreadsSeedResult["generated"] = [];
   const weeklyCounts = new Map<ThreadsBrand, number>();
   const generatedToday = new Set<ThreadsBrand>();
-  for (const brand of ["abl", "nas", "i8"] as const) weeklyCounts.set(brand, await countCreatedThisWeek(brand, now));
+  for (const brand of AUTOMATIC_THREADS_BRANDS) weeklyCounts.set(brand, await countCreatedThisWeek(brand, now));
   const pendingCandidates = metrics.filter((metric) => !existingIds.has(metric.queueId));
 
   for (const metric of pendingCandidates) {

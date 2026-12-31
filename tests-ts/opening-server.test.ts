@@ -33,13 +33,14 @@ test("disabled lifecycle performs no writes", async () => {
 test("starts one round per brand, repeated calls do not duplicate, version change restarts same pair", async () => {
   rows=[]; writes=[];
   await runOpeningExperiments(now);
-  assert.equal(rows.length,3);
+  assert.equal(rows.length,2);
+  assert.deepEqual(rows.map(r=>r.brand).sort(),["i8","nas"]);
   assert.ok(rows.every(r=>r.arm_a==="reader_words" && r.arm_b==="scene"));
   await runOpeningExperiments(now);
-  assert.equal(rows.length,3);
+  assert.equal(rows.length,2);
   rows[0].decision_note="old-version";
   await runOpeningExperiments(now);
   assert.equal(rows[0].status,"cancelled");
-  assert.equal(rows.length,4);
-  assert.equal(rows[3].arm_a,"reader_words"); assert.equal(rows[3].arm_b,"scene");
+  assert.equal(rows.length,3);
+  assert.equal(rows[2].arm_a,"reader_words"); assert.equal(rows[2].arm_b,"scene");
 });

@@ -2,6 +2,7 @@ import { firstOpeningLine, openingLineIssue, isOpeningArm, type OpeningArm } fro
 import { resolveThreadsOpening } from "@/lib/experiment-server";
 import { checkErickRules, erickHardIssues, erickMinorTitles, erickRuleMetadata } from "@/data/skills/erick-corrections";
 import "server-only";
+import { AUTOMATIC_THREADS_BRANDS, isAutomaticThreadsBrand } from "@/lib/automatic-threads-brands";
 import { createHash, randomBytes } from "node:crypto";
 import { THREADS_HOOK_IDS, THREADS_STRUCTURE_IDS, THREADS_METHOD_VERSION, WRITING_RULES_VERSION, buildThreadsJsonRepairPrompt, buildThreadsRewritePrompt, buildThreadsSceneSummary, buildThreadsWritingPrompt, checkThreadsParagraphs, checkThreadsWarnings, checkThreadsV2HardRules, countComparisonPhrases, threadsLengthRewriteReason, threadsOpeningReviewIssues, threadsStyleRewriteReasons, type ThreadsBrand, type ThreadsHookId, type ThreadsStructureId } from "@/data/skills/threads-method";
 import { buildContentReviewPrompt, buildContentRewritePrompt, classifyFinalReviewSeverity, findUnsupportedFactStatements, minorReviewRuleTitles, parseContentReview, reviewWithRewrites, validateA3Evidence, validateFactReviewEvidence } from "@/data/skills/threads-content-review";
@@ -16,7 +17,6 @@ import { notificationStateUnknown, sendTelegramMessage, telegramDeliveryUnknown,
 import { DELIVERY_RETRY_ATTEMPT_MARKER, DELIVERY_RETRY_EXHAUSTED_MARKER, DELIVERY_SYSTEM_HOLD_MARKER, DELIVERY_UNKNOWN_MARKER, deliveryRetryCount, deliveryRetryEligible, nextThreadsNotificationSlot } from "@/lib/threads-notification-recovery";
 import { assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, feedbackRequestsTopicChange, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
 
-const BRANDS: ThreadsBrand[] = ["abl", "i8", "nas"];
 const THREADS_TIMES: Record<ThreadsBrand, string> = { abl: "20:10", i8: "06:10", nas: "06:10" };
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const THREADS_DIRECT_RUN_CONFLICT_TARGET = "brand,posting_date";
@@ -779,7 +779,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
     } catch (error) {
       console.error("[threads-direct] failed to load notification retries:", safeError(error));
     }
-    for (const failedRun of failedRuns.filter((row) => deliveryRetryEligible(row.error_reason))) {
+    for (const failedRun of failedRuns.filter((row) => isAutomaticThreadsBrand(row.brand) && deliveryRetryEligible(row.error_reason))) {
       try {
         const retried = await retryFailedReviewDelivery(failedRun, formBaseUrl, now);
         if (retried.ok) result.notified.push(failedRun.brand);
@@ -791,7 +791,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
       }
     }
   }
-  for (const brand of BRANDS) {
+  for (const brand of AUTOMATIC_THREADS_BRANDS) {
     let activeRunId: string | undefined;
     let activeQueueId: string | undefined;
     const usageCalls: ThreadsUsageCall[] = [];
@@ -939,7 +939,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
     try {
       const sameNightRuns = await pipelineDb<ReviewDeliveryRunRow[]>("threads_direct_daily_runs",
         `generation_status=eq.generated&review_status=in.(delivery_failed,awaiting)&notified_at=is.null&created_at=gte.${encodeURIComponent(runStartedAt)}&select=id,queue_id,brand,posting_date,structure_type,original_content,final_content,qa_json,review_status,error_reason,notified_at,created_at&limit=100`);
-      for (const run of sameNightRuns.filter((row) => deliveryRetryEligible(row.error_reason))) {
+      for (const run of sameNightRuns.filter((row) => isAutomaticThreadsBrand(row.brand) && deliveryRetryEligible(row.error_reason))) {
         try {
           const retried = await retryFailedReviewDelivery(run, formBaseUrl, now, true);
           if (retried.ok) result.notified.push(run.brand);

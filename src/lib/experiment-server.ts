@@ -1,3 +1,4 @@
+import { AUTOMATIC_THREADS_BRANDS } from "@/lib/automatic-threads-brands";
 import { OPENING_ARMS, eligibleOpeningPost, openingLabel, selectOpeningArm, isOpeningArm, type OpeningArm } from "@/lib/opening-line-experiment";
 import { THREADS_METHOD_VERSION } from "@/data/skills/threads-method";
 // 成效回流實驗的伺服器端：快照寫入、報告、分析員決策套用、發文時查詢當天的實驗臂。
@@ -617,7 +618,7 @@ async function startOpening(brand: ExperimentBrand, a: string, b: string, now: D
 export async function runOpeningExperiments(now = new Date()) {
   if (!openingExperimentEnabled()) return { enabled: false };
   const outcomes: Record<string, string> = {};
-  for (const brand of EXPERIMENT_BRANDS) {
+  for (const brand of AUTOMATIC_THREADS_BRANDS) {
     try {
       let state = await loadState(now);
       const running = state.experiments.find(e => e.brand === brand && e.status === "running");
