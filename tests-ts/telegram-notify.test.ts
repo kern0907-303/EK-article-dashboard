@@ -39,6 +39,32 @@ async function main() {
   const waits: number[] = [];
   await sendTelegramMessage({
     token: "TOKEN", chatId: "CHAT", message: "x",
+    fetchImpl: async () => { calls += 1; if (calls < 3) throw Object.assign(new Error("connect timeout"), { cause: { code: "ETIMEDOUT", syscall: "connect" } }); return ok(); },
+    sleep: async (ms) => { waits.push(ms); },
+  });
+  assert.equal(calls, 3, "連線建立的 ETIMEDOUT 應重試，不應當成已送達不明");
+  assert.deepEqual(waits, [2000, 6000]);
+}
+
+{
+  let calls = 0;
+  const aggregate = new AggregateError([
+    Object.assign(new Error("connect timeout"), { code: "ETIMEDOUT", syscall: "connect" }),
+    Object.assign(new Error("connect refused"), { code: "ECONNREFUSED", syscall: "connect" }),
+  ], "fetch failed");
+  await sendTelegramMessage({
+    token: "TOKEN", chatId: "CHAT", message: "x",
+    fetchImpl: async () => { calls += 1; if (calls < 3) throw aggregate; return ok(); },
+    sleep: async () => undefined,
+  });
+  assert.equal(calls, 3, "AggregateError 內全是連線建立錯誤時應重試");
+}
+
+{
+  let calls = 0;
+  const waits: number[] = [];
+  await sendTelegramMessage({
+    token: "TOKEN", chatId: "CHAT", message: "x",
     fetchImpl: async () => { calls += 1; if (calls === 1) throw Object.assign(new Error("refused"), { cause: { code: "ECONNREFUSED" } }); return ok(); },
     sleep: async (ms) => { waits.push(ms); },
   });

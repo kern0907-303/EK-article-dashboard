@@ -13,12 +13,16 @@ import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSupabaseEnv, supabaseHeaders } from "@/lib/publish-queue";
 import { inspectForPublish } from "@/lib/brand-guardrail";
 import { notificationStateUnknown, sendTelegramMessage, telegramDeliveryUnknown, telegramErrorReason } from "@/lib/telegram-notify";
-import { DELIVERY_RETRY_EXHAUSTED_MARKER, DELIVERY_SYSTEM_HOLD_MARKER, DELIVERY_UNKNOWN_MARKER, deliveryRetryEligible, nextThreadsNotificationSlot } from "@/lib/threads-notification-recovery";
+import { DELIVERY_RETRY_ATTEMPT_MARKER, DELIVERY_RETRY_EXHAUSTED_MARKER, DELIVERY_SYSTEM_HOLD_MARKER, DELIVERY_UNKNOWN_MARKER, deliveryRetryCount, deliveryRetryEligible, nextThreadsNotificationSlot } from "@/lib/threads-notification-recovery";
 import { assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, feedbackRequestsTopicChange, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction, rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, type ThreadsRevisionDraft } from "@/lib/threads-review-revision";
 
 const BRANDS: ThreadsBrand[] = ["abl", "i8", "nas"];
 const THREADS_TIMES: Record<ThreadsBrand, string> = { abl: "20:10", i8: "06:10", nas: "06:10" };
 const DAY_MS = 24 * 60 * 60 * 1000;
+export const THREADS_DIRECT_RUN_CONFLICT_TARGET = "brand,posting_date";
+export function shouldResumeThreadsAfterNotification(input: { notificationOk: boolean; majorReview: boolean; rewriteBlocked: boolean }): boolean {
+  return input.notificationOk && !input.majorReview && !input.rewriteBlocked;
+}
 const safeError = (error: unknown) => (error instanceof Error ? error.message : String(error))
   .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[已遮蔽]")
   .replace(/AIzaSy[A-Za-z0-9_-]{8,}/g, "[已遮蔽]")
@@ -363,26 +367,6 @@ async function resumeHeldReviewQueue(runId: string, queueId: string, expectedTok
   return rows.length === 1;
 }
 
-async function resumeQueueAfterKnownNotificationFailure(
-  runId: string,
-  queueId: string,
-  expectedTokenHash: string,
-  reason: string,
-  now: Date,
-): Promise<boolean> {
-  const resumed = await resumeHeldReviewQueue(runId, queueId, expectedTokenHash, now);
-  if (!resumed) return false;
-  const updated = await updateRunIf(runId, {
-    review_status: "approved",
-    review_token_hash: null,
-    error_reason: `Telegram 通知三次失敗，依「沒按就照發」保留排程：${reason}`,
-  }, `review_status=eq.awaiting&review_token_hash=eq.${encodeURIComponent(expectedTokenHash)}`);
-  if (!updated) {
-    try { await holdReviewQueue(queueId, `${DELIVERY_UNKNOWN_MARKER}：恢復排程狀態不明`, now); } catch (error) { console.error("[threads-direct] failed to re-hold queue after state race:", safeError(error)); }
-  }
-  return updated;
-}
-
 function isMajorReviewQa(qa: Record<string, unknown> | null | undefined): boolean {
   return qa?.final_severity === "major" || qa?.needs_manual_review === true;
 }
@@ -408,6 +392,8 @@ type ReviewDeliveryRunRow = {
   qa_json: Record<string, unknown> | null;
   review_status: string;
   error_reason: string | null;
+  notified_at?: string | null;
+  created_at?: string | null;
 };
 
 class NotificationStateUnknownError extends Error {
@@ -432,7 +418,7 @@ async function findNextReviewSlot(brand: ThreadsBrand, now: Date): Promise<{ dat
   return nextThreadsNotificationSlot(brand, now, occupied);
 }
 
-async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl: string, now: Date): Promise<{ ok: boolean; error?: string }> {
+async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl: string, now: Date, sameNight = false): Promise<{ ok: boolean; error?: string }> {
   const queueRows = await pipelineDb<ReviewDeliveryQueueRow[]>("social_publish_queue", `id=eq.${encodeURIComponent(run.queue_id)}&select=id,brand,status,scheduled_at,content,error,experiment_json&limit=1`);
   const queue = queueRows[0];
   if (!queue) {
@@ -464,6 +450,7 @@ async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl:
   let scheduledAt = queue.scheduled_at;
   let postingDate = String(run.posting_date || "");
   if (!scheduledAt || Date.parse(scheduledAt) <= now.getTime()) {
+    if (sameNight) return { ok: false, error: "同晚補送時段已過，保留到下一晚重送" };
     const next = await findNextReviewSlot(queue.brand, now);
     if (!next) {
       const error = "通知失敗且沒有同品牌可用補發時段，已取消";
@@ -485,7 +472,7 @@ async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl:
     review_status: "awaiting", review_token_hash: hashToken(rawToken), notified_at: null,
     ...(postingDate && postingDate !== run.posting_date ? { posting_date: postingDate } : {}),
     error_reason: "通知重送中",
-  }, "review_status=eq.delivery_failed&review_token_hash=is.null");
+  }, "or=(review_status.eq.delivery_failed,review_status.eq.awaiting)&notified_at=is.null");
   if (!claimed) return { ok: false, error: "補送通知略過：審稿狀態已變更，未自動發出" };
   try {
     await notifyReview({
@@ -494,9 +481,12 @@ async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl:
       needs_manual_review: run.qa_json?.needs_manual_review === true,
       manual_review_hits: Array.isArray(run.qa_json?.manual_review_hits) ? run.qa_json.manual_review_hits : [],
       minor_review_titles: Array.isArray(run.qa_json?.minor_review_titles) ? run.qa_json.minor_review_titles : [],
+      review_warning: isMajorReviewQa(run.qa_json),
+      scheduled_at: scheduledAt,
+      resend: true,
     }, formBaseUrl, rawToken);
     try {
-    if (queue.experiment_json?.rewrite_blocked === true) return { ok: false, error: "通知已送出，稿件仍被硬性規則擋下，等待人工改稿" };
+    if (queue.experiment_json?.rewrite_blocked === true || isMajorReviewQa(run.qa_json)) return { ok: true };
       const resumed = await resumeHeldReviewQueue(run.id, queue.id, hashToken(rawToken), now);
       if (!resumed) return { ok: false, error: "通知已送出，但排程仍保留人工處理（狀態已變更）" };
     } catch (resumeError) {
@@ -508,23 +498,18 @@ async function retryFailedReviewDelivery(run: ReviewDeliveryRunRow, formBaseUrl:
   } catch (error) {
     const reason = telegramErrorReason(error);
     const unknown = telegramDeliveryUnknown(error) || notificationStateUnknown(error);
-    if (!unknown && !isMajorReviewQa(run.qa_json)) {
-      try {
-        const tokenHash = hashToken(rawToken);
-        const resumed = await resumeQueueAfterKnownNotificationFailure(run.id, queue.id, tokenHash, reason, now);
-        if (resumed) return { ok: false, error: `Telegram 通知三次失敗，已依「沒按就照發」恢復排程：${reason}` };
-      } catch (resumeError) {
-        console.error("[threads-direct] failed to resume after notification failure:", safeError(resumeError));
-      }
-    }
+    const nextAttempt = deliveryRetryCount(run.error_reason) + 1;
+    const retryMarker = nextAttempt >= 3
+      ? DELIVERY_RETRY_EXHAUSTED_MARKER
+      : `${DELIVERY_RETRY_ATTEMPT_MARKER}；通知重送第${nextAttempt}晚失敗`;
     const stateReason = unknown
-      ? `${DELIVERY_UNKNOWN_MARKER}：${reason}`
-      : `${DELIVERY_SYSTEM_HOLD_MARKER}：${DELIVERY_RETRY_EXHAUSTED_MARKER}：${reason}`;
+      ? `${DELIVERY_UNKNOWN_MARKER}：${retryMarker}：${reason}`
+      : `${DELIVERY_SYSTEM_HOLD_MARKER}：${retryMarker}：${reason}`;
     await updateRunIf(run.id, {
       review_status: unknown ? "awaiting" : "delivery_failed",
-      ...(unknown ? {} : { review_token_hash: null }),
+      ...(unknown || nextAttempt < 3 ? {} : { review_token_hash: null }),
       error_reason: stateReason,
-    }, `review_status=eq.awaiting&review_token_hash=eq.${encodeURIComponent(hashToken(rawToken))}`);
+    }, `id=eq.${encodeURIComponent(run.id)}&notified_at=is.null`);
     return { ok: false, error: reason };
   }
 }
@@ -562,7 +547,7 @@ async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsBrand; structure_type: string; original_content: string; needs_manual_review?: boolean; manual_review_hits?: string[]; minor_review_titles?: string[] }, formBaseUrl: string, rawToken: string): Promise<void> {
+async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsBrand; structure_type: string; original_content: string; needs_manual_review?: boolean; manual_review_hits?: string[]; minor_review_titles?: string[]; review_warning?: boolean; scheduled_at?: string | null; resend?: boolean }, formBaseUrl: string, rawToken: string): Promise<void> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!token || !chatId) throw new Error("Telegram 通知未設定");
@@ -573,10 +558,16 @@ async function notifyReview(row: { id: string; queue_id: string; brand: ThreadsB
   link.searchParams.set("queue_id", row.queue_id);
   link.searchParams.set("token", linkToken);
   const brandName = row.brand === "abl" ? "艾伯林量子調頻" : row.brand === "nas" ? "平衡空間" : "初八企業顧問";
+  const scheduledText = row.scheduled_at && Number.isFinite(Date.parse(row.scheduled_at))
+    ? new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(row.scheduled_at))
+    : "未排定";
   const message = [
+    ...(row.resend ? ["重送通知，請用這一則的連結，前一則已失效"] : []),
     `Threads 隔日稿｜${brandName}`,
     `品牌：${brandName}`,
     `結構型：${row.structure_type}`,
+    `發文時間：${scheduledText}`,
+    ...(row.review_warning ? ["審稿有疑慮，要你按通過才會發"] : []),
     ...(row.needs_manual_review ? ["⚠️ 需人工看", ...(row.manual_review_hits || []).map((hit) => `- ${hit}`)] : []),
     "全文：",
     row.original_content,
@@ -714,7 +705,7 @@ async function rewriteThreadsFromFeedback(claim: ThreadsRevisionClaim, feedback:
   const estimatedCostUsd = callsCostKnown
     ? Number(modelCalls.reduce((sum, call) => sum + (call.estimatedCostUsd || 0), 0).toFixed(8)) : null;
   const qa: Record<string, unknown> = {
-    ...erickRuleMetadata(checkErickRules(first.post, claim.brand).hits, finalErick),
+    ...buildThreadsRevisionMetadata(claim, erickRuleMetadata(checkErickRules(first.post, claim.brand).hits, finalErick)),
     minor_review_titles: [...(finalSeverity === "minor" ? minorReviewRuleTitles(finalFailedRuleIds) : []), ...erickNotes],
     final_severity: finalSeverity,
     review_pass: reviewResult.reviewPass,
@@ -779,11 +770,12 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
   if (reviewEnabled && (!formBaseUrl || !process.env.TELEGRAM_BOT_TOKEN || !process.env.TELEGRAM_CHAT_ID)) throw new Error("把關已開啟，但 n8n Form 或 Telegram 尚未設定；停止建立待發排程");
 
   const postingDate = nextTaipeiDate(now);
+  const runStartedAt = now.toISOString();
   const result = { postingDate, generated: [] as string[], noTopic: [] as string[], skipped: [] as string[], failed: [] as Array<{ brand: ThreadsBrand; error: string }>, notified: [] as string[] };
   if (reviewEnabled) {
     let failedRuns: ReviewDeliveryRunRow[] = [];
     try {
-      failedRuns = await pipelineDb<ReviewDeliveryRunRow[]>("threads_direct_daily_runs", "generation_status=eq.generated&review_status=eq.delivery_failed&select=id,queue_id,brand,posting_date,structure_type,original_content,final_content,qa_json,review_status,error_reason&limit=1000");
+      failedRuns = await pipelineDb<ReviewDeliveryRunRow[]>("threads_direct_daily_runs", "generation_status=eq.generated&review_status=in.(delivery_failed,awaiting)&notified_at=is.null&select=id,queue_id,brand,posting_date,structure_type,original_content,final_content,qa_json,review_status,error_reason,notified_at,created_at&order=created_at.asc&limit=1000");
     } catch (error) {
       console.error("[threads-direct] failed to load notification retries:", safeError(error));
     }
@@ -827,7 +819,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
         if (!retried.length) { result.skipped.push(brand); continue; }
         run = { ...run, generation_status: "generating" };
       } else if (!run) {
-        const claimed = await pipelineDb<any[]>("threads_direct_daily_runs", "on_conflict=brand,posting_date", {
+        const claimed = await pipelineDb<any[]>("threads_direct_daily_runs", `on_conflict=${THREADS_DIRECT_RUN_CONFLICT_TARGET}`, {
           method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
           body: JSON.stringify({ brand, posting_date: postingDate, generation_status: "generating", review_status: "not_required", created_at: now.toISOString(), updated_at: now.toISOString() }),
         });
@@ -847,7 +839,16 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
       const sceneSummary = buildThreadsSceneSummary(selected.topic.summary);
       const opening = await resolveThreadsOpening(brand, threadsScheduledAt(postingDate, brand));
       const written = await writePost(brand, sceneSummary, selected.selection.structureType, selected.selection.hookId, meteredCall, opening?.arm);
-      const qa: Record<string, any> = { ...written.qa, hook_id: selected.selection.hookId, selection_all_questions_passed: true, selection_attempt_count: selected.attempts.length };
+      const qa: Record<string, any> = {
+        ...written.qa,
+        genre: "Threads 直發",
+        group: "直發",
+        structure_type: selected.selection.structureType,
+        hook_id: selected.selection.hookId,
+        threads_method_version: THREADS_METHOD_VERSION,
+        selection_all_questions_passed: true,
+        selection_attempt_count: selected.attempts.length,
+      };
       if (opening) qa.opening_experiment = {
         experiment_id: opening.experimentId, variable: "opening_line", arm: opening.arm,
         opening_line_text: firstOpeningLine(written.post),
@@ -875,12 +876,12 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
             method: "PATCH", body: JSON.stringify({ error: `${initialQueue[0].error || ""}${initialQueue[0].error ? "；" : ""}${DELIVERY_SYSTEM_HOLD_MARKER}：保留人工審稿`, updated_at: now.toISOString() }),
           });
         }
-        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[], minor_review_titles: written.qa.minor_review_titles as string[] };
+        const row = { id: run.id, queue_id: queueId, brand, structure_type: selected.selection.structureType, original_content: written.post, review_warning: isMajorReviewQa(written.qa), needs_manual_review: written.qa.needs_manual_review === true, manual_review_hits: written.qa.manual_review_hits as string[], minor_review_titles: written.qa.minor_review_titles as string[], scheduled_at: threadsScheduledAt(postingDate, brand) };
         try {
           const held = await holdReviewQueue(queueId, `${DELIVERY_SYSTEM_HOLD_MARKER}：等待通知結果`, now);
           if (!held) throw new NotificationStateUnknownError("通知前無法保留排程，結果不明");
           await notifyReview(row, formBaseUrl, rawToken);
-          if (resumeAfterNotification) {
+          if (shouldResumeThreadsAfterNotification({ notificationOk: true, majorReview: isMajorReviewQa(written.qa), rewriteBlocked: false }) && resumeAfterNotification) {
             try {
               const resumed = await resumeHeldReviewQueue(String(run.id), queueId, hashToken(rawToken), now);
               if (!resumed) throw new NotificationStateUnknownError("通知已送出，但恢復排程狀態不明");
@@ -896,20 +897,7 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
           let errorReason = unknown
             ? `把關通知${DELIVERY_UNKNOWN_MARKER}，保留排程：${reason}`
             : `把關通知${DELIVERY_SYSTEM_HOLD_MARKER}，保留排程等待下一輪補送：${reason}`;
-          if (!unknown && !isMajorReviewQa(written.qa)) {
-            try {
-              const resumed = await resumeQueueAfterKnownNotificationFailure(
-                String(run.id), queueId, hashToken(rawToken), reason, now,
-              );
-              if (resumed) {
-                errorReason = `Telegram 通知三次失敗，已依「沒按就照發」恢復排程：${reason}`;
-                result.failed.push({ brand, error: errorReason });
-                continue;
-              }
-            } catch (resumeError) {
-              console.error("[threads-direct] failed to resume after notification failure:", safeError(resumeError));
-            }
-          }
+          // 通知失敗一律保留排程，下一輪用新連結補送；不在同一呼叫內恢復 pending。
           try {
             const held = await holdReviewQueueIfUnapproved(String(run.id), queueId, errorReason, now);
             if (!held) {
@@ -946,6 +934,24 @@ export async function generateThreadsForTomorrow(now = new Date(), force = false
       result.failed.push({ brand, error: safeError(error) });
     }
   }
+  if (reviewEnabled) {
+    // 同晚第二輪只處理本次剛產生、第一次通知失敗的稿；不在同一輪無限重試。
+    try {
+      const sameNightRuns = await pipelineDb<ReviewDeliveryRunRow[]>("threads_direct_daily_runs",
+        `generation_status=eq.generated&review_status=in.(delivery_failed,awaiting)&notified_at=is.null&created_at=gte.${encodeURIComponent(runStartedAt)}&select=id,queue_id,brand,posting_date,structure_type,original_content,final_content,qa_json,review_status,error_reason,notified_at,created_at&limit=100`);
+      for (const run of sameNightRuns.filter((row) => deliveryRetryEligible(row.error_reason))) {
+        try {
+          const retried = await retryFailedReviewDelivery(run, formBaseUrl, now, true);
+          if (retried.ok) result.notified.push(run.brand);
+          else result.failed.push({ brand: run.brand, error: retried.error || "同晚第二輪通知補送失敗" });
+        } catch (error) {
+          result.failed.push({ brand: run.brand, error: `同晚第二輪通知補送失敗：${safeError(error)}` });
+        }
+      }
+    } catch (error) {
+      console.error("[threads-direct] failed to load same-night notification retries:", safeError(error));
+    }
+  }
   return result;
 }
 
@@ -968,6 +974,19 @@ async function sendThreadsRevisionNotification(input: {
   await sendTelegramMessage({ token, chatId, message });
 }
 
+export function buildThreadsRevisionMetadata(claim: Pick<ThreadsRevisionClaim, "structure_type" | "qa_json" | "experiment_json">, draftQa: Record<string, unknown> = {}): Record<string, unknown> {
+  const hookId = claim.qa_json?.hook_id || claim.experiment_json?.threads_hook_id;
+  const methodVersion = claim.qa_json?.threads_method_version || claim.qa_json?.writing_rules_version || THREADS_METHOD_VERSION;
+  return {
+    ...draftQa,
+    genre: "Threads 直發",
+    group: "直發",
+    structure_type: claim.structure_type,
+    ...(hookId ? { hook_id: hookId } : {}),
+    threads_method_version: methodVersion,
+  };
+}
+
 function revisionHistory(claim: ThreadsRevisionClaim, feedback: string, draft: ThreadsRevisionDraft | null, reason?: string): Record<string, unknown> {
   const metered = draft as (ThreadsRevisionDraft & { modelCalls?: TextModelCallUsage[]; estimatedCostUsd?: number | null }) | null;
   return {
@@ -975,7 +994,9 @@ function revisionHistory(claim: ThreadsRevisionClaim, feedback: string, draft: T
     before: claim.previous_content,
     after: draft?.content || null,
     severity: draft?.severity || "error",
-    qa: draft?.qa || {},
+    qa: buildThreadsRevisionMetadata(claim, draft?.qa || {}),
+    genre: "Threads 直發",
+    group: "直發",
     model_calls: metered?.modelCalls || [],
     model_call_count: metered?.modelCalls?.length || 0,
     estimated_cost_usd: metered?.estimatedCostUsd ?? null,

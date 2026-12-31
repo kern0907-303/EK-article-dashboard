@@ -8,7 +8,7 @@ import { extractRedlineWords } from "@/lib/text-find";
 type Kind = "review" | "manual" | "failed" | "blocked";
 interface Item {
   key: string; kind: Kind; brand: string; platform: string; scheduledAt: string | null; reason: string; text: string; full: string; advice: string;
-  source: "job" | "fb_queue" | "social_queue"; refId: string; jobId: string | null;
+  source: "job" | "fb_queue" | "social_queue" | "threads_run"; refId: string; jobId: string | null;
   derivativePlatform?: "website" | "instagram" | "threads";
   canEdit: boolean; queued?: boolean; canRetry: boolean; retryRisk: string | null; canMarkDone: boolean; canCancel: boolean; canDismiss: boolean;
   stalePlatforms: DerivativePlatform[];

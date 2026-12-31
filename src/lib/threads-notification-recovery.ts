@@ -1,12 +1,24 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const THREADS_TIMES = { abl: "20:10", i8: "06:10", nas: "06:10" } as const;
 
-export const DELIVERY_RETRY_EXHAUSTED_MARKER = "通知重送失敗（已嘗試一次）";
+export const DELIVERY_RETRY_EXHAUSTED_MARKER = "通知重送已達三晚上限";
+export const DELIVERY_RETRY_ATTEMPT_MARKER = "通知沒送到，這篇先不發，明晚重送";
 export const DELIVERY_UNKNOWN_MARKER = "通知結果不明，不自動重送";
 export const DELIVERY_SYSTEM_HOLD_MARKER = "系統保留排程等待通知";
 
+export function deliveryRetryCount(errorReason: unknown): number {
+  const match = String(errorReason || "").match(/通知重送第(\d+)晚失敗/u);
+  return match ? Math.max(0, Number(match[1]) || 0) : (deliveryRetryExhausted(errorReason) ? 3 : 0);
+}
+
 export function deliveryRetryExhausted(errorReason: unknown): boolean {
-  return String(errorReason || "").includes(DELIVERY_RETRY_EXHAUSTED_MARKER);
+  const text = String(errorReason || "");
+  return text.includes(DELIVERY_RETRY_EXHAUSTED_MARKER) || deliveryRetryCountFromText(text) >= 3;
+}
+
+function deliveryRetryCountFromText(text: string): number {
+  const match = text.match(/通知重送第(\d+)晚失敗/u);
+  return match ? Math.max(0, Number(match[1]) || 0) : 0;
 }
 
 export function deliveryRetrySuppressed(errorReason: unknown): boolean {
@@ -15,7 +27,8 @@ export function deliveryRetrySuppressed(errorReason: unknown): boolean {
 
 export function deliveryRetryEligible(errorReason: unknown): boolean {
   const text = String(errorReason || "");
-  return text.includes(DELIVERY_SYSTEM_HOLD_MARKER) && !deliveryRetryExhausted(text) && !deliveryRetrySuppressed(text);
+  return (text.includes(DELIVERY_SYSTEM_HOLD_MARKER) || text.includes(DELIVERY_RETRY_ATTEMPT_MARKER) || text.includes(DELIVERY_UNKNOWN_MARKER))
+    && !deliveryRetryExhausted(text);
 }
 
 function taipeiDate(date: Date): string {

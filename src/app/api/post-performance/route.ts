@@ -26,6 +26,7 @@ interface FacebookQueueRow {
   sent_at: string | null;
 }
 interface JobRow { id: string; brand_id: string; prompt: string | null; queue_id: string | null }
+interface DirectRunRow { queue_id: string; brand: string | null; structure_type: string | null; qa_json: Record<string, unknown> | null }
 interface SnapshotRow {
   queue_id: string | null;
   platform: SnapshotPlatform;
@@ -90,6 +91,11 @@ export async function GET() {
       loadJobs(socialJobIds, "id"),
       loadJobs(fbQueueIds, "queue_id"),
     ]);
+    const directQueueIds = social.filter((row) => row.platform === "threads" && !row.job_id).map((row) => row.id);
+    const directRuns = directQueueIds.length
+      ? await pipelineDb<DirectRunRow[]>("threads_direct_daily_runs", `queue_id=in.(${idList(directQueueIds)})&select=queue_id,brand,structure_type,qa_json&limit=2000`)
+      : [];
+    const directByQueue = new Map(directRuns.map((run) => [run.queue_id, run]));
     const jobsById = new Map(socialJobs.map((job) => [job.id, job]));
     const jobsByQueue = new Map(fbJobs.filter((job) => job.queue_id).map((job) => [String(job.queue_id), job]));
     const jobIds = [...new Set([...socialJobs, ...fbJobs].map((job) => job.id))];
@@ -107,13 +113,18 @@ export async function GET() {
       if (!postId) continue;
       const postSnapshots = snapshots.filter((row) => row.queue_id === queue.id && row.platform === queue.platform && row.post_id === postId);
       const job = queue.job_id ? jobsById.get(queue.job_id) : undefined;
+      const direct = !queue.job_id ? directByQueue.get(queue.id) : undefined;
       const publishedAt = postSnapshots[0]?.published_at || queue.sent_at;
       if (!publishedAt) continue;
       const latest = postSnapshots.at(-1);
       const jobId = job?.id || queue.job_id;
       result.push({
         queueId: queue.id, postId, brand: queue.brand, platform: queue.platform, publishedAt,
-        structureType: job?.prompt ? (readStructureTag(job.prompt) || STRUCTURE_UNSPECIFIED) : STRUCTURE_UNSPECIFIED,
+        genre: direct ? "Threads 直發" : "未記錄",
+        group: direct ? "直發" : "未記錄",
+        structureType: direct?.structure_type || (job?.prompt ? (readStructureTag(job.prompt) || STRUCTURE_UNSPECIFIED) : "未記錄"),
+        hookType: direct ? (typeof direct.qa_json?.hook_id === "string" ? direct.qa_json.hook_id : "未記錄") : "未記錄",
+        methodVersion: direct ? (typeof direct.qa_json?.threads_method_version === "string" ? direct.qa_json.threads_method_version : "未記錄") : "未記錄",
         views72h: nearestViews(postSnapshots, publishedAt, 72),
         views7d: nearestViews(postSnapshots, publishedAt, 168),
         readerReplies: latest?.reader_replies ?? null,
@@ -135,6 +146,7 @@ export async function GET() {
         const jobId = job?.id || null;
         result.push({
           queueId: queue.id, postId, brand: queue.brand_id, platform: "facebook", publishedAt,
+          genre: null, group: "對照組",
           structureType: job?.prompt ? (readStructureTag(job.prompt) || STRUCTURE_UNSPECIFIED) : STRUCTURE_UNSPECIFIED,
           views72h: nearestViews(postSnapshots, publishedAt, 72),
           views7d: nearestViews(postSnapshots, publishedAt, 168),

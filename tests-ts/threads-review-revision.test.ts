@@ -6,6 +6,7 @@ import {
   assertThreadsRevisionEligibility, buildThreadsFeedbackReviewPrompt, buildThreadsFeedbackRewritePrompt, buildThreadsRevisionFactSource, buildThreadsRevisionFeedbackHistory, buildThreadsRevisionNotificationMessage, feedbackRequestsIndustry, feedbackRequestsTopicChange, finalizeThreadsRevisionSeverity, missingThreadsIndustryFeedbackReason, resolveThreadsReviewAction,
   rescheduleThreadsReviewIfNeeded, runThreadsReviewRevision, shouldResumeThreadsQueue,
 } from "../src/lib/threads-review-revision";
+import { buildThreadsRevisionMetadata, shouldResumeThreadsAfterNotification, THREADS_DIRECT_RUN_CONFLICT_TARGET } from "../src/lib/threads-direct-server";
 
 async function main() {
 assert.equal(normalizeThreadsReviewAction("退回重寫"), "revise");
@@ -130,6 +131,20 @@ assert.deepEqual(rescheduleThreadsReviewIfNeeded("2026-12-10T00:30:00.000Z", now
 assert.equal(shouldResumeThreadsQueue("pending", {}), true);
 assert.equal(shouldResumeThreadsQueue("cancelled", { rewrite_blocked: true }), true, "退回失敗後再次重寫成功會恢復原排程");
 assert.equal(shouldResumeThreadsQueue("cancelled", {}), false, "一般取消狀態不會自行恢復發布");
+const directRevisionMeta = buildThreadsRevisionMetadata({
+  structure_type: "J4",
+  qa_json: { hook_id: "challenge", threads_method_version: "threads-direct-v2.5" },
+  experiment_json: {},
+}, { final_severity: "pass" });
+assert.equal(directRevisionMeta.genre, "Threads 直發");
+assert.equal(directRevisionMeta.group, "直發");
+assert.equal(directRevisionMeta.structure_type, "J4");
+assert.equal(directRevisionMeta.hook_id, "challenge");
+assert.equal(directRevisionMeta.threads_method_version, "threads-direct-v2.5");
+assert.equal(THREADS_DIRECT_RUN_CONFLICT_TARGET, "brand,posting_date", "no_topic 與產稿共用品牌加日期唯一鍵");
+assert.equal(shouldResumeThreadsAfterNotification({ notificationOk: true, majorReview: false, rewriteBlocked: false }), true, "正常通知成功才恢復排程");
+assert.equal(shouldResumeThreadsAfterNotification({ notificationOk: true, majorReview: true, rewriteBlocked: false }), false, "major 稿按通過前不能恢復排程");
+assert.equal(shouldResumeThreadsAfterNotification({ notificationOk: true, majorReview: false, rewriteBlocked: true }), false, "硬擋稿不能恢復排程");
 
 console.log("Threads review revision: success, major block, limit, short-edit fallback, sent guard, and reschedule passed");
 }

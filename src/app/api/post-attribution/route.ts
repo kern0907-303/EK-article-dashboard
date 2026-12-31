@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
 import { getSocialMetrics } from "@/lib/social-metrics-server";
-import { attributeJob, fbResultsContain, postIdVariants, shortcodeFromUrl, type Attribution, type JobLite } from "@/lib/post-attribution";
+import { attributeDirectRun, attributeJob, fbResultsContain, postIdVariants, shortcodeFromUrl, type Attribution, type DirectRunLite, type JobLite } from "@/lib/post-attribution";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +16,7 @@ export const dynamic = "force-dynamic";
 
 interface SocialRow { id: string; platform: string; brand: string | null; job_id: string | null; post_url: string | null; result: { postId?: string } | null; sent_at: string | null }
 interface FbRow { id: string; brand_id: string; results: unknown; sent_at: string | null }
+interface DirectRunRow extends DirectRunLite { queue_id: string }
 
 const LOOKBACK_DAYS = 120;
 const idList = (ids: string[]) => ids.map((id) => encodeURIComponent(id)).join(",");
@@ -38,7 +39,12 @@ async function loadRows() {
   }
   const jobById = new Map(jobs.map((job) => [job.id, job]));
   const jobByQueue = new Map(jobs.filter((job) => job.queue_id).map((job) => [String(job.queue_id), job]));
-  return { social, fb, jobById, jobByQueue };
+  const directQueueIds = social.filter((row) => row.platform === "threads" && !row.job_id).map((row) => row.id);
+  const directRuns = directQueueIds.length
+    ? await pipelineDb<DirectRunRow[]>("threads_direct_daily_runs", `queue_id=in.(${idList(directQueueIds)})&select=queue_id,brand,structure_type,qa_json&limit=2000`)
+    : [];
+  const directByQueue = new Map(directRuns.map((run) => [run.queue_id, run]));
+  return { social, fb, jobById, jobByQueue, directByQueue };
 }
 
 type Loaded = Awaited<ReturnType<typeof loadRows>>;
@@ -50,7 +56,12 @@ function find(loaded: Loaded, postId: string, platform?: string | null, url?: st
   if (!p || p.includes("threads") || p.includes("instagram") || p === "ig") {
     const row = loaded.social.find((r) => (r.result?.postId && variants.includes(String(r.result.postId)))
       || (code && shortcodeFromUrl(r.post_url) === code));
-    if (row) return { source: `social_publish_queue（${row.platform}）`, rowId: row.id, attribution: attributeJob(row.job_id ? loaded.jobById.get(row.job_id) : null) };
+    if (row) return {
+      source: `social_publish_queue（${row.platform}）`, rowId: row.id,
+      attribution: row.platform === "threads" && !row.job_id
+        ? attributeDirectRun(loaded.directByQueue.get(row.id))
+        : attributeJob(row.job_id ? loaded.jobById.get(row.job_id) : null),
+    };
   }
   if (!p || p.includes("facebook") || p === "fb") {
     const row = loaded.fb.find((r) => fbResultsContain(r.results, postId));
@@ -64,7 +75,10 @@ async function lookupOne(postId: string): Promise<{ source: string; rowId: strin
     const social = await pipelineDb<SocialRow[]>("social_publish_queue", `result->>postId=eq.${encodeURIComponent(id)}&select=id,platform,brand,job_id,post_url,result,sent_at&limit=1`);
     if (social[0]) {
       const jobs = social[0].job_id ? await pipelineDb<JobLite[]>("auto_pipeline_jobs", `id=eq.${encodeURIComponent(social[0].job_id)}&select=id,brand_id,prompt,warnings,scheduled_at,queue_id`) : [];
-      return { source: `social_publish_queue（${social[0].platform}）`, rowId: social[0].id, attribution: attributeJob(jobs[0]) };
+      const direct = social[0].platform === "threads" && !social[0].job_id
+        ? (await pipelineDb<DirectRunRow[]>("threads_direct_daily_runs", `queue_id=eq.${encodeURIComponent(social[0].id)}&select=queue_id,brand,structure_type,qa_json&limit=1`))[0]
+        : null;
+      return { source: `social_publish_queue（${social[0].platform}）`, rowId: social[0].id, attribution: direct ? attributeDirectRun(direct) : attributeJob(jobs[0]) };
     }
   }
   if (postId.includes("_")) {

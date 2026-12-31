@@ -10,6 +10,8 @@ import { readFlowStructureNote } from "@/data/skills/flow-structures";
 import { readRecipeGroup, readStructureTag, STRUCTURE_UNSPECIFIED, type RecipeGroup } from "@/data/skills/recipe-genres";
 
 export interface JobLite { id: string; brand_id: string; prompt: string | null; warnings?: unknown; scheduled_at?: string | null; queue_id?: string | null }
+export interface DirectRunLite { id?: string; queue_id: string; brand?: string | null; structure_type?: string | null; qa_json?: Record<string, unknown> | null; posting_date?: string | null }
+export type AttributionGroup = RecipeGroup | "直發" | "未記錄";
 
 export interface Attribution {
   jobId: string | null;
@@ -21,8 +23,10 @@ export interface Attribution {
   /** 實際寫出來用的流量結構（任務 warnings 的結構記號），沒有就是 null */
   structureUsed: string | null;
   /** 新配方或對照組；舊任務與手動排程一律對照組 */
-  group: RecipeGroup;
+  group: AttributionGroup;
   scheduledAt: string | null;
+  hookType?: string | null;
+  methodVersion?: string | null;
 }
 
 export function attributeJob(job: JobLite | null | undefined): Attribution {
@@ -37,6 +41,27 @@ export function attributeJob(job: JobLite | null | undefined): Attribution {
     structureUsed: readFlowStructureNote(job.warnings),
     group: readRecipeGroup(prompt),
     scheduledAt: job.scheduled_at || null,
+  };
+}
+
+export function attributeDirectRun(run: DirectRunLite | null | undefined): Attribution {
+  if (!run) return {
+    jobId: null, brand: null, genre: "未記錄", structureTag: "未記錄", structureUsed: "未記錄",
+    group: "未記錄", scheduledAt: null, hookType: "未記錄", methodVersion: "未記錄",
+  };
+  const qa = run?.qa_json || {};
+  return {
+    jobId: null,
+    brand: run?.brand || null,
+    genre: "Threads 直發",
+    structureTag: run?.structure_type || STRUCTURE_UNSPECIFIED,
+    structureUsed: run?.structure_type || null,
+    group: "直發",
+    scheduledAt: null,
+    hookType: typeof qa.hook_id === "string" ? qa.hook_id : null,
+    methodVersion: typeof qa.threads_method_version === "string"
+      ? qa.threads_method_version
+      : (typeof qa.writing_rules_version === "string" ? qa.writing_rules_version : null),
   };
 }
 
