@@ -37,9 +37,25 @@ async function notifyStory(text: string) {
   });
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   if (!AUTO_PIPELINE_ENABLED) return disabled();
   try {
+    const view = req.nextUrl.searchParams.get("view");
+    if (view === "enabled") return NextResponse.json({ enabled: true });
+    if (view === "active") {
+      const jobs = await pipelineDb<any[]>("auto_pipeline_jobs",
+        "status=in.(pending,generating,optimizing)&select=id,status,current_step,updated_at,queue_id&order=id.asc&limit=200");
+      const ids = [...new Set(jobs.map((j) => j.queue_id).filter(Boolean))] as string[];
+      const statuses = new Map<string, string>();
+      for (let i = 0; i < ids.length; i += 80) {
+        const rows = await pipelineDb<any[]>("publish_queue",
+          `id=in.(${ids.slice(i, i + 80).map(encodeURIComponent).join(",")})&select=id,status`);
+        for (const row of rows) statuses.set(row.id, row.status);
+      }
+      return NextResponse.json({ enabled: true, jobs: jobs.map((j) => ({
+        ...j, queue_status: j.queue_id ? statuses.get(j.queue_id) || null : null,
+      })) });
+    }
     const [batches, jobs] = await Promise.all([
       pipelineDb<any[]>("auto_pipeline_batches", "order=created_at.desc&limit=50"),
       pipelineDb<any[]>("auto_pipeline_jobs", "order=created_at.desc&limit=200"),

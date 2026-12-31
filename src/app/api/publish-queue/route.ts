@@ -31,7 +31,9 @@ export async function GET(req: NextRequest) {
   const rawLimit = parseInt(searchParams.get("limit") || "30", 10);
   const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 30, 1), 100);
 
-  let url = `${env.url}/rest/v1/publish_queue?order=scheduled_at.desc&limit=${limit}`;
+  const calendar = searchParams.get("view") === "calendar";
+  const fields = calendar ? "brand_id,scheduled_at,status" : "id,brand_id,target_pages,content,image_url,article_id,source,is_test,scheduled_at,status,results,error,attempts,test_mode,created_at,sent_at";
+  let url = `${env.url}/rest/v1/publish_queue?select=${fields}&order=scheduled_at.desc&limit=${limit}`;
   if (brandId) url += `&brand_id=eq.${toShortBrandId(brandId)}`;
 
   try {
@@ -40,7 +42,11 @@ export async function GET(req: NextRequest) {
       const text = await res.text();
       return NextResponse.json({ success: false, enabled: false, data: [], error: `讀取排程失敗（${res.status}）：${text.slice(0, 200)}` });
     }
-    const data = await res.json();
+    const rows = await res.json();
+    const data = calendar ? rows : rows.map((row: { content: string }) => ({
+      ...row,
+      content: (row.content || "").split(/\r?\n/).map((line) => line.trim()).find(Boolean)?.replace(/[#*_]/g, "").trim() || "",
+    }));
     return NextResponse.json({ success: true, enabled: isQueueEnabled(), data });
   } catch (error) {
     return NextResponse.json({ success: false, enabled: false, data: [], error: errorMessage(error, "讀取排程失敗") });

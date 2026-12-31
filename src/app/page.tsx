@@ -38,7 +38,7 @@ export default function DashboardPage() {
 
     // 初次載入專案清單，之後靠事件更新（不再輪詢）
     setProjectsCache(readProjects());
-    void fetch("/api/auto-pipeline", { cache: "no-store" })
+    void fetch("/api/auto-pipeline?view=enabled", { cache: "no-store" })
       .then((response) => { if (response.ok) setAutoPipelineEnabled(true); })
       .catch(() => setAutoPipelineEnabled(false));
     return subscribeToProjects(setProjectsCache);

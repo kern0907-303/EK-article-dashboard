@@ -939,7 +939,7 @@ const SocialTabContent = memo(function SocialTabContent({
       setQueueItems(Array.isArray(resData.data) ? resData.data : []);
       setQueueError(resData.success ? null : resData.error || "讀取排程失敗");
       try {
-        const allRes = await fetch("/api/publish-queue?limit=100", { cache: "no-store" });
+        const allRes = await fetch("/api/publish-queue?limit=100&view=calendar", { cache: "no-store" });
         const allData = await allRes.json();
         setAllQueueItems(Array.isArray(allData.data) ? allData.data : []);
       } catch {
@@ -955,8 +955,6 @@ const SocialTabContent = memo(function SocialTabContent({
 
   useEffect(() => {
     fetchQueue();
-    const timer = setInterval(fetchQueue, 60000);
-    return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pubBrandId]);
 

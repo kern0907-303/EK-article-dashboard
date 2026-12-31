@@ -32,6 +32,10 @@ function asLocalValue(iso: string | null) {
 function fromLocalValue(value: string) { return value ? new Date(`${value}:00+08:00`).toISOString() : null; }
 
 const DERIVATIVE_BRAND_IDS: Record<string, string> = { nas: "brand_b_nas", abl: "brand_c_abl", i8: "brand_a_i8", erick: "personal_brand" };
+const activeSignature = (rows: any[]) => JSON.stringify(rows
+  .filter((j) => ["pending", "generating", "optimizing"].includes(j.status))
+  .map((j) => [j.id, j.status, j.current_step, j.updated_at, j.queue_id ?? null, j.queue_status ?? null])
+  .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
 
 export default function AutoPipelinePage() {
   const router = useRouter();
@@ -71,9 +75,23 @@ export default function AutoPipelinePage() {
   const hasActiveJobs = jobs.some((job) => ["pending", "generating", "optimizing"].includes(job.status));
   useEffect(() => {
     if (!hasActiveJobs) return;
-    const timer = setInterval(() => { void fetchOverview(); }, 20_000);
-    return () => clearInterval(timer);
-  }, [hasActiveJobs]);
+    let cancelled = false;
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const res = await fetch("/api/auto-pipeline?view=active", { cache: "no-store" });
+        if (!res.ok) throw new Error("狀態讀取失敗");
+        const data = await res.json();
+        if (!cancelled && activeSignature(data.jobs || []) !== activeSignature(jobs)) await fetchOverview();
+      } catch { if (!cancelled) setNotice("流水線狀態暫時讀不到"); }
+      finally { busy = false; }
+    }, 20_000);
+    return () => { cancelled = true; clearInterval(timer); };
+    // jobs is the last full overview used as the comparison baseline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveJobs, jobs]);
   // 日期選擇器的可選範圍：至少晚於現在 30 分鐘（流水線的安全間隔），最遠 60 天
   const pickerMin = useMemo(() => new Date(Date.now() + 30 * 60 * 1000), []);
   const pickerMax = useMemo(() => new Date(Date.now() + 120 * 24 * 60 * 60 * 1000), []);
