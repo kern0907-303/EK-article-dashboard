@@ -1,6 +1,7 @@
 import { openingPerformanceSummary } from "@/lib/experiment-server";
 import { NextResponse } from "next/server";
 import { pipelineDb } from "@/lib/auto-pipeline-server";
+import { classifyDialogue } from "@/lib/draft-desk";
 import { fbResultsContain } from "@/lib/post-attribution";
 import type { SnapshotPlatform } from "@/lib/experiment-server";
 import { readStructureTag, STRUCTURE_UNSPECIFIED } from "@/data/skills/recipe-genres";
@@ -23,6 +24,8 @@ interface FacebookQueueRow {
   id: string;
   brand_id: string;
   results: unknown;
+  article_id: string | null;
+  error: string | null;
   sent_at: string | null;
 }
 interface JobRow { id: string; brand_id: string; prompt: string | null; queue_id: string | null }
@@ -81,10 +84,15 @@ export async function GET() {
     const since = new Date(Date.now() - LOOKBACK_DAYS * DAY_MS).toISOString();
     const [social, facebook, snapshots] = await Promise.all([
       pipelineDb<SocialQueueRow[]>("social_publish_queue", `status=eq.sent&sent_at=gte.${encodeURIComponent(since)}&select=id,platform,brand,job_id,result,sent_at&order=sent_at.desc&limit=2000`),
-      pipelineDb<FacebookQueueRow[]>("publish_queue", `status=in.(sent,partial)&sent_at=gte.${encodeURIComponent(since)}&select=id,brand_id,results,sent_at&order=sent_at.desc&limit=2000`),
+      pipelineDb<FacebookQueueRow[]>("publish_queue", `status=in.(sent,partial)&sent_at=gte.${encodeURIComponent(since)}&select=id,brand_id,results,sent_at,article_id,error&order=sent_at.desc&limit=2000`),
       pipelineDb<SnapshotRow[]>("post_snapshots", `published_at=gte.${encodeURIComponent(since)}&select=queue_id,platform,post_id,brand,published_at,source_synced_at,views,reader_replies&order=source_synced_at.asc&limit=10000`),
     ]);
 
+    const draftLinks = await pipelineDb<Array<{ queue_id: string; first_sentence: string }>>(
+      "post_drafts", "brand_id=eq.abl&queue_id=not.is.null&select=queue_id,first_sentence&limit=10000"
+    ).catch(() => []);
+    const draftTitles = new Map(draftLinks.map(row => [row.queue_id, row.first_sentence]));
+    const linkedDrafts = new Set(draftTitles.keys());
     const socialJobIds = [...new Set(social.map((row) => row.job_id).filter((id): id is string => Boolean(id)))];
     const fbQueueIds = [...new Set(facebook.map((row) => row.id))];
     const [socialJobs, fbJobs] = await Promise.all([
@@ -146,7 +154,8 @@ export async function GET() {
         const jobId = job?.id || null;
         result.push({
           queueId: queue.id, postId, brand: queue.brand_id, platform: "facebook", publishedAt,
-          genre: null, group: "對照組",
+          genre: null, group: queue.brand_id === "abl" ? (classifyDialogue(queue.id, queue.article_id, linkedDrafts) ? "真實對話文" : "舊的自動稿") : "對照組",
+          title: draftTitles.get(queue.id) || null, commentFailed: Boolean(queue.error),
           structureType: job?.prompt ? (readStructureTag(job.prompt) || STRUCTURE_UNSPECIFIED) : STRUCTURE_UNSPECIFIED,
           views72h: nearestViews(postSnapshots, publishedAt, 72),
           views7d: nearestViews(postSnapshots, publishedAt, 168),
