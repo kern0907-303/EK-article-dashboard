@@ -85,3 +85,73 @@ test("a queue that has begun sending cannot be edited", async () => {
   assert.equal(response.status, 409);
   assert.ok(calls.every(p => !p.includes("/rpc/")));
 });
+
+test("successful scheduling returns the committed queue with the draft", async () => {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://stub.supabase.test";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "synthetic";
+  const id = "00000000-0000-4000-8000-000000000001";
+  const at = new Date(Date.now()+3600000).toISOString();
+  const row = { id, brand_id: "abl", status: "draft", revision: 1, content: "今天我們聊聊休息。",
+    image_url: "https://stub.supabase.test/storage/v1/object/public/social-images/example.jpg", queue_id: null as string | null };
+  const queue = { id: "queue-id", status: "pending", scheduled_at: at, error: null };
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/rpc/draft_queue_action")) {
+      row.status = "scheduled"; row.revision = 2; row.queue_id = queue.id;
+      return Response.json({ draft: row, queue_id: queue.id });
+    }
+    return Response.json(path.endsWith("/post_drafts") ? [row] : [queue]);
+  }) as typeof fetch;
+  const response = await act(new Request("https://example.test/api/desk/"+id, {
+    method: "POST", body: JSON.stringify({ action: "schedule", revision: 1, content: row.content, image_url: row.image_url, at }),
+  }), { params: Promise.resolve({ id }) });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.draft.queue.status, "pending");
+  assert.equal(result.draft.queue.scheduled_at, at);
+});
+
+test("image responses preserve locally edited text and selection", async () => {
+  const { mergeDeskImage } = await import("@/lib/draft-desk");
+  const local = { content: "正在改的字", opening_index: 2, revision: 4 } as import("@/lib/draft-desk").Draft;
+  const server = { content: "舊稿", opening_index: 0, revision: 4, candidate_image_url: "new",
+    candidate_thumb_url: "thumb", image_scene: "場景", image_count: 2 } as import("@/lib/draft-desk").Draft;
+  const merged = mergeDeskImage(local, server);
+  assert.equal(merged.content, local.content);
+  assert.equal(merged.opening_index, 2);
+  assert.equal(merged.candidate_image_url, "new");
+});
+
+test("brand errors return individual words and sentences", async () => {
+  const { validateCopy, DeskError } = await import("@/lib/draft-desk-server");
+  assert.throws(() => validateCopy("這個設備可以治療失眠。", false), (e: unknown) => {
+    assert.ok(e instanceof DeskError);
+    const hits = e.details.hits as Array<{ word: string; sentence: string }>;
+    return Array.isArray(hits) && hits.some(h => h.word && h.sentence.includes(h.word));
+  });
+});
+
+test("workspace handoffs do not point at the new home", async () => {
+  const { readFileSync, readdirSync, statSync } = await import("node:fs");
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap(name => {
+    const path = dir + "/" + name;
+    return statSync(path).isDirectory() ? walk(path) : /\.[cm]?[jt]sx?$/.test(path) ? [path] : [];
+  });
+  const forbidden = "/" + "?brand=";
+  for (const path of walk("src")) assert.ok(!readFileSync(path, "utf8").includes(forbidden), path);
+});
+
+test("unsupported and corrupt mobile images return a readable error", async () => {
+  const { POST } = await import("@/app/api/desk/[id]/image/route");
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://stub.supabase.test";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "synthetic";
+  const id = "00000000-0000-4000-8000-000000000001";
+  globalThis.fetch = (async () => Response.json([{ id, brand_id: "abl" }])) as typeof fetch;
+  for (const type of ["image/heic", "image/jpeg"]) {
+    const form = new FormData();
+    form.set("file", new File(["not an image"], "photo", { type }));
+    const response = await POST(new Request("https://example.test/image", { method: "POST", body: form }), { params: Promise.resolve({ id }) });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /這張圖的格式讀不了/);
+  }
+});

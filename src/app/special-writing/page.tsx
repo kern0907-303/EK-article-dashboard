@@ -152,7 +152,7 @@ export default function SpecialWritingPage() {
     const targetBrandId = brandIdForKey(result?.brand || brand);
     if (currentCopy.trim() && !window.confirm("這個品牌工作台已有社群文案，要蓋掉嗎？")) return;
     await saveWorkspace(targetBrandId, { active_platform: "facebook", social_copy: editable }, { generated: true });
-    window.location.href = `/?brand=${encodeURIComponent(targetBrandId)}`;
+    window.location.href = `/workspace?brand=${encodeURIComponent(targetBrandId)}`;
   };
 
   useEffect(() => {

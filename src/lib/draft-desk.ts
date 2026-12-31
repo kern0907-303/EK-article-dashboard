@@ -31,8 +31,12 @@ export function safeReturnPath(value: string | null | undefined): string {
   } catch { return "/"; }
 }
 export function taipeiLabel(iso: string) {
-  return new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric",
-    weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+  const label = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", month: "numeric", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Taipei", weekday: "short" }).format(new Date(iso));
+  const weekdays: Record<string, string> = { Sun:"日", Mon:"一", Tue:"二", Wed:"三", Thu:"四", Fri:"五", Sat:"六" };
+  const match = label.match(/(\d+\/\d+).*?(\d{2}:\d{2})/);
+  return match ? match[1] + "（" + weekdays[parts] + "）" + match[2] : label;
 }
 export function taipeiInput(iso: string | null) {
   if (!iso || !Number.isFinite(Date.parse(iso))) return "";
@@ -58,4 +62,22 @@ export interface Draft {
   website_payload_hash: string | null; queue_id: string | null; rework_note: string | null; revision: number;
   first_sentence: string;
   queue?: { id: string; status: string; scheduled_at: string; error: string | null } | null;
+}
+
+export type DeskHit = { word: string; sentence: string; category: string; forceable: boolean; negated?: boolean; level?: string };
+export function deskHitExplanation(hit: DeskHit) {
+  const reasons: Record<string, string> = {
+    "medical-claim": "涉及醫療效果宣稱",
+    "hard-redline": "屬於品牌硬紅線",
+    "commitment-exaggeration": "可能構成誇大承諾",
+    "brand-language": "不符合品牌用語",
+    "funnel-warning": "不符合目前受眾階段",
+    "required-material": "仍有待補素材",
+  };
+  return reasons[hit.category] || "未符合品牌檢查";
+}
+export function mergeDeskImage(current: Draft, result: Draft): Draft {
+  return { ...current, candidate_image_url: result.candidate_image_url,
+    candidate_thumb_url: result.candidate_thumb_url, image_scene: result.image_scene,
+    image_count: result.image_count, revision: Math.max(current.revision, result.revision) };
 }

@@ -5,6 +5,11 @@ import { backfillThumb } from "@/lib/draft-desk-images";
 
 type Context = { params: Promise<{ id: string }> };
 export const dynamic = "force-dynamic";
+// RPC returns the draft row without its related queue. Read the committed state.
+async function queueResult(id: string) {
+  const draft = await getDraft(id);
+  return Response.json({ draft, queue_id: draft.queue_id });
+}
 export async function GET(_req: Request, ctx: Context) {
   try {
     const id = (await ctx.params).id;
@@ -59,9 +64,10 @@ export async function POST(req: Request, ctx: Context) {
       return Response.json(await patchDraft(id, b.revision, { status: "draft", rework_note: null }));
     }
     if (action === "cancel" || action === "archive_unknown") {
-      return Response.json(await db("rpc/draft_queue_action", "POST", {
+      await db("rpc/draft_queue_action", "POST", {
         p_id: id, p_revision: b.revision, p_action: action, p_confirm_unknown: b.confirmUnknown === true,
-      }));
+      });
+      return await queueResult(id);
     }
     if (!["validate","schedule","edit"].includes(action)) throw new DeskError("不支援的操作");
     const raw = typeof b.content === "string" ? b.content : d.content;
@@ -94,7 +100,7 @@ export async function POST(req: Request, ctx: Context) {
     const linkedId = published && articleId && alsoWebsite ? articleId : null;
     const queueContent = queueCopy(cleaned, linkedId);
     try {
-      return Response.json(await db("rpc/draft_queue_action", "POST", {
+      await db("rpc/draft_queue_action", "POST", {
         p_id: id, p_revision: b.revision, p_action: action,
         p_content: queueContent, p_image: image, p_at: new Date(at).toISOString(),
         p_article_id: linkedId || "manual-abl-dialogue-" + id,
@@ -102,7 +108,8 @@ export async function POST(req: Request, ctx: Context) {
         p_draft_content: cleaned, p_thumb: thumb,
         p_opening_index: Number.isInteger(b.opening_index) ? b.opening_index : null,
         p_also_website: alsoWebsite,
-      }));
+      });
+      return await queueResult(id);
     } catch (e) {
       if (linkedId && e instanceof DeskError) throw new DeskError(e.message, e.status, { ...e.details, websitePublished: true });
       throw e;

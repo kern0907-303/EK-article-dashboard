@@ -179,7 +179,7 @@ export default function AutoPipelinePage() {
       const { original_text: _originalText, review_changes: _reviewChanges, review_needs_confirm: _reviewNeedsConfirm, review_status: _reviewStatus, ...withoutReview } = current;
       localStorage.setItem(key, JSON.stringify({ ...withoutReview, active_platform: platformKey, social_copy: content, [field]: content, suggested_schedule_at: job.scheduled_at || null }));
     } catch { setNotice("瀏覽器無法暫存文案，請改用複製貼上。"); return; }
-    router.push(`/?brand=${brandId}&platform=${platformKey}&from=auto-pipeline`);
+    router.push(`/workspace?brand=${brandId}&platform=${platformKey}&from=auto-pipeline`);
   };
   const action = async (payload: Record<string, string>) => {
     const res = await fetch("/api/auto-pipeline", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });

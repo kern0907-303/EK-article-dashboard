@@ -49,8 +49,17 @@ export async function generateCandidate(id: string, scene: string) {
     "A fictional everyday Taiwanese or East Asian person with a visible facial expression performing an action. " +
     "Show a contradiction between words and hands or opposite reactions of two people, faithful to this scene: " +
     scene + ". Anatomically correct complete hands and fingers. No illustration or watercolor.";
-  const { buffer } = await generateImageBuffer(prompt);
-  const image = await storeDeskImage(buffer);
+  let image: Awaited<ReturnType<typeof storeDeskImage>>;
+  try {
+    const { buffer } = await generateImageBuffer(prompt);
+    image = await storeDeskImage(buffer);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "";
+    const reason = /timeout|timed out|abort/i.test(message) ? "逾時" :
+      /quota|credit|billing|429|insufficient/i.test(message) ? "額度不足或服務限流" :
+      /policy|safety|content|拒/i.test(message) ? "內容被拒" : "圖片服務或儲存失敗";
+    throw new DeskError(reason, 502, { imageCount: d.image_count + 1, remaining: 4 - d.image_count });
+  }
   const rows = await db("post_drafts?id=eq." + id + "&image_count=eq." + (d.image_count + 1) + "&select=revision",
     "PATCH", { candidate_image_url: image.image_url, candidate_thumb_url: image.image_thumb_url }, "return=representation");
   if (!rows?.length) throw new DeskError("另一張圖片已開始產生，請重新整理", 409);

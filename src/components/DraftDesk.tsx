@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, type Draft } from "@/lib/draft-desk";
+import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, mergeDeskImage, deskHitExplanation, type DeskHit, type Draft } from "@/lib/draft-desk";
 
 type Card = Pick<Draft, "id" | "status" | "first_sentence" | "image_thumb_url" | "suggested_at"> & {
   queue_id?: string | null; publish_queue?: { status: string; scheduled_at: string; error: string | null } | null;
@@ -113,54 +113,79 @@ export default function DraftDesk({ id }: { id?: string }) {
         </>}
       </div>
     </div>
-    <nav className="fixed inset-x-0 bottom-0 z-10 border-t border-[#b9d0d3] bg-white">
+    {!id && <nav className="fixed inset-x-0 bottom-0 z-10 border-t border-[#b9d0d3] bg-white pb-[env(safe-area-inset-bottom)]">
       <div className="mx-auto flex max-w-2xl">
         {(["draft","scheduled","performance"] as Tab[]).map(t => <button key={t} className={"min-h-14 flex-1 font-bold " + (!id && tab === t ? "text-[#0e6b63]" : "text-[#4a6f77]")}
           onClick={() => { if (id) window.location.href = "/desk?tab=" + t; else { setCards([]); setTab(t); } }}>
           {labels[t]} {t !== "performance" && counts[t] != null ? counts[t] : ""}
         </button>)}
       </div>
-    </nav>
+    </nav>}
   </main>;
 }
 
+function GrowingText({ value, onChange, onBlur, disabled }: {
+  value: string; onChange: (v: string) => void; onBlur: () => void; disabled: boolean;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const resize = () => { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [value]);
+  return <textarea ref={ref} className={field + " resize-none overflow-hidden"} rows={8}
+    value={value} disabled={disabled} onChange={e => onChange(e.target.value)} onBlur={onBlur} />;
+}
+
+type Undo = { kind: "cancel" | "schedule" | "undo_rework"; at?: string | null };
 function DraftEditor({ id }: { id: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const current = useRef<Draft | null>(null);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const dirty = useRef(false);
+  const candidateDirty = useRef(false);
   const [saveState, setSaveState] = useState("已存");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [imageBusy, setImageBusy] = useState(false);
   const [scene, setScene] = useState("");
   const [showImage, setShowImage] = useState(false);
   const [note, setNote] = useState("");
   const [notice, setNotice] = useState("");
+  const [undo, setUndo] = useState<Undo | null>(null);
+  const [hits, setHits] = useState<DeskHit[]>([]);
   const [normalized, setNormalized] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [forceAllowed, setForceAllowed] = useState(false);
-  const [force, setForce] = useState(false);
   const set = useCallback((d: Draft) => { current.current = d; setDraft(d); }, []);
   useEffect(() => { request("/api/desk/" + id).then(set).catch(e => setError(e.message)); }, [id, set]);
   const change = (values: Partial<Draft>) => {
     if (!current.current) return;
+    if ("candidate_image_url" in values || "candidate_thumb_url" in values) candidateDirty.current = true;
     set({ ...current.current, ...values });
-    if (current.current?.status !== "scheduled") { dirty.current = true; setSaveState("等待儲存"); }
+    if (current.current.status !== "scheduled") { dirty.current = true; setSaveState("等待儲存"); }
   };
   const save = useCallback(() => {
     chain.current = chain.current.catch(() => {}).then(async () => {
       const d = current.current;
       if (!d || !dirty.current || d.status === "scheduled") return;
+      const saveCandidate = candidateDirty.current;
+      candidateDirty.current = false;
       dirty.current = false; setSaveState("儲存中");
       try {
         const saved = await request("/api/desk/" + id, json("PATCH", {
           revision: d.revision, content: d.content, opening_index: d.opening_index, image_url: d.image_url,
-          image_thumb_url: d.image_thumb_url, candidate_image_url: d.candidate_image_url,
-          candidate_thumb_url: d.candidate_thumb_url, suggested_at: d.suggested_at, also_website: d.also_website, rework_note: d.rework_note,
+          image_thumb_url: d.image_thumb_url,
+          ...(saveCandidate ? { candidate_image_url: d.candidate_image_url, candidate_thumb_url: d.candidate_thumb_url } : {}),
+          suggested_at: d.suggested_at, also_website: d.also_website,
         })) as Draft;
         if (current.current === d) set({ ...d, revision: saved.revision, opening_reference: saved.opening_reference });
         else if (current.current) set({ ...current.current, revision: saved.revision });
         setSaveState(dirty.current ? "等待儲存" : "已存");
-      } catch (e) { dirty.current = true; setSaveState("沒存到，再試一次"); setError((e as Error).message); throw e; }
+      } catch (e) { if (saveCandidate) candidateDirty.current = true; dirty.current = true; setSaveState("沒存到，再試一次"); setError((e as Error).message); throw e; }
     });
     return chain.current;
   }, [id, set]);
@@ -170,49 +195,66 @@ function DraftEditor({ id }: { id: string }) {
     return () => clearTimeout(timer);
   }, [draft, save]);
   const action = async (kind: string, extra: Record<string, unknown> = {}) => {
-    setBusy(true); setError(""); setNotice("");
+    if (busy || imageBusy) return;
+    setBusy(true); setError(""); setHits([]); setNotice(""); setUndo(null); setForceAllowed(false);
     try {
       await save();
       const d = current.current!;
       const data = await request("/api/desk/" + id, json("POST", {
         action: kind, revision: d.revision, content: d.content, image_url: d.image_url,
         image_thumb_url: d.image_thumb_url, opening_index: d.opening_index, at: d.suggested_at,
-        also_website: d.also_website, force, ...extra,
+        also_website: d.also_website, ...extra,
       }));
-      if (data.draft) set({ ...data.draft, queue: null });
+      if (data.draft) set(data.draft);
       else if (data.id) set(data);
-      else if (kind === "validate") { setNormalized(data.content); return; }
-      dirty.current = false; setSaveState("已存");
-      if (kind === "rework") setNotice("已記下。到討論串說『稿件台有退回』，Claude 就會重寫");
-      else setNotice("操作完成");
-      setForce(false); setForceAllowed(false);
+      else if (kind === "validate") {
+        if (data.content === d.content) setNotice("文字檢查通過");
+        else { setNormalized(data.content); setPendingAction(null); }
+        return;
+      }
+      dirty.current = false; setSaveState("已存"); setNormalized(null); setPendingAction(null);
+      const updated = data.draft || data;
+      const at = updated.suggested_at || d.suggested_at;
+      const label = at ? taipeiLabel(at) : "";
+      if (kind === "schedule") {
+        setNotice("排好了，" + label + " 發到艾伯林粉專"); setUndo({ kind: "cancel" });
+      } else if (kind === "edit") setNotice("已改好，" + label + " 會發這一版");
+      else if (kind === "cancel") {
+        setNotice("已取消排程"); setUndo({ kind: "schedule", at: d.queue?.scheduled_at || d.suggested_at });
+      } else if (kind === "rework") {
+        setNotice("已記下。到討論串說『稿件台有退回』，Claude 就會重寫"); setUndo({ kind: "undo_rework" });
+      } else if (kind === "undo_rework") setNotice("已復原退回");
+      else setNotice("已更新");
     } catch (e) {
-      const err = e as Error & { details?: { normalized?: string; canForce?: boolean; hits?: unknown; suggestion?: string; context?: unknown; websitePublished?: boolean } };
-      setError(err.message + (err.details?.websitePublished ? "。官網已公開，臉書還沒排" : "") +
-        (err.details?.suggestion ? "。建議：" + err.details.suggestion : "") +
-        (err.details?.context ? "。位置：" + JSON.stringify(err.details.context) : ""));
-      if (err.details?.normalized) setNormalized(err.details.normalized);
-      setForceAllowed(err.details?.canForce === true);
+      const err = e as Error & { details?: { normalized?: string; canForce?: boolean; hits?: DeskHit[]; websitePublished?: boolean } };
+      setError(err.message + (err.details?.websitePublished ? "。官網已公開，臉書還沒排" : ""));
+      setHits((err.details?.hits || []).filter(h => !h.negated && h.level !== "warn"));
+      if (err.details?.normalized) { setNormalized(err.details.normalized); setPendingAction(kind); }
+      if (err.details?.canForce) { setForceAllowed(true); setPendingAction(kind); }
     } finally { setBusy(false); }
   };
   const imageAction = async (file?: File) => {
-    setBusy(true); setError("");
+    setImageBusy(true); setError(""); setHits([]);
     try {
-      let result;
       if (file) {
         const form = new FormData(); form.set("file", file);
-        result = await request("/api/desk/" + id + "/image", { method: "POST", body: form });
+        const result = await request("/api/desk/" + id + "/image", { method: "POST", body: form });
         change({ candidate_image_url: result.image_url, candidate_thumb_url: result.image_thumb_url });
       } else {
         await save();
-        result = await request("/api/desk/" + id + "/image", json("POST", { action: "generate", scene }));
-        set(result);
+        const result = await request("/api/desk/" + id + "/image", json("POST", { action: "generate", scene })) as Draft;
+        if (current.current) set(mergeDeskImage(current.current, result));
       }
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    } catch (e) {
+      const err = e as Error & { details?: { remaining?: number; imageCount?: number } };
+      setError(err.message + (err.details?.remaining != null ? "。這次有算一張，還剩 " + err.details.remaining + " 張" : ""));
+      if (current.current && err.details?.imageCount != null)
+        set({ ...current.current, image_count: err.details.imageCount });
+    } finally { setImageBusy(false); }
   };
   if (!draft) return <><Link href="/desk" className={button}>返回清單</Link><p role="alert">{error || "讀取中…"}</p></>;
   const scheduled = draft.status === "scheduled";
+  const readOnly = draft.status === "archived" || ["sent","partial","sending"].includes(draft.queue?.status || "");
   const failed = draft.queue?.status === "failed";
   const unknown = failed && draft.queue?.error?.includes("發送結果不明");
   const chooseOpening = (index: number) => {
@@ -222,71 +264,87 @@ function DraftEditor({ id }: { id: string }) {
     change({ content: replaceOpening(draft.content, opening), opening_index: index, opening_reference: opening });
   };
   const submitSchedule = () => {
-    if (scheduled && draft.also_website && draft.website_payload_hash) {
+    if (scheduled && !failed && draft.also_website && draft.website_payload_hash) {
       const sync = window.confirm("官網那篇要不要一起改？");
       void action("edit", { syncWebsite: sync }); return;
     }
     if (unknown && !window.confirm("請先到粉專確認沒有發出去。確定重新排？")) return;
     void action(scheduled && !failed ? "edit" : "schedule", { confirmUnknown: !!unknown });
   };
+  const runUndo = () => {
+    if (!undo) return;
+    if (undo.kind === "schedule" && (!undo.at || Date.parse(undo.at) - Date.now() < 300000)) {
+      setError("時間太近，請重新選擇時間"); setUndo(null); return;
+    }
+    if (undo.kind === "schedule") {
+      change({ suggested_at: undo.at || null });
+      void action("schedule", { at: undo.at });
+    } else void action(undo.kind);
+  };
   return <>
-    <Link href="/desk" className={button}>返回清單</Link>
-    {error && <div role="alert" className={box + " text-[#a14b24]"}>{error}
-      {forceAllowed && <button className={button} onClick={() => { setForce(true); setForceAllowed(false); }}>我看過了，照發</button>}
-    </div>}
-    {normalized !== null && <div className={box}><h2 className="font-bold">檢查會修改文字</h2>
-      <pre className="whitespace-pre-wrap text-base">{normalized}</pre>
-      <button className={button} onClick={() => { change({ content: normalized }); setNormalized(null); }}>接受修改</button>
-      <button className={button} onClick={() => setNormalized(null)}>保留原稿</button></div>}
-    {notice && <div className={box}>{notice} {draft.status === "rework" && <button className={button}
-      onClick={() => void navigator.clipboard.writeText("稿件台有退回")}>複製這句</button>}</div>}
-    <section className={box + " space-y-3"}>
-      {draft.image_url ? <img src={draft.image_url} alt="配圖" className="mx-auto max-h-96 rounded-xl object-contain" /> : <p>尚未放圖</p>}
-      <button className={button} onClick={() => { setScene(draft.image_scene || ""); setShowImage(!showImage); }}>換一張圖</button>
-      {showImage && <div className="space-y-3">
-        <label>中文畫面描述<textarea className={field} value={scene} onChange={e => setScene(e.target.value)} /></label>
-        <button className={primary} disabled={busy || !scene.trim()} onClick={() => {
-          if (window.confirm("照這個畫會使用付費圖片服務，確定產生？")) void imageAction();
-        }}>照這個畫</button>
-        <label className="block">從相簿上傳<input type="file" accept="image/*" className="block w-full" onChange={e => { const f = e.target.files?.[0]; if (f) void imageAction(f); }} /></label>
-      </div>}
-      {draft.candidate_image_url && <div className="space-y-2"><img src={draft.candidate_image_url} alt="候選圖" className="max-h-72 rounded-xl" />
-        <button className={button} onClick={() => change({ image_url: draft.candidate_image_url, image_thumb_url: draft.candidate_thumb_url, candidate_image_url: null, candidate_thumb_url: null })}>用這張</button></div>}
-    </section>
-    <section className={box + " space-y-3"}>
-      <h2 className="text-xl font-bold">開頭選一個</h2>
-      {draft.openings.length ? draft.openings.map((opening, index) => <button key={index} className={button + " w-full text-left"} onClick={() => chooseOpening(index)}>
-        {index + 1}. {opening}{draft.opening_index === index ? " ✓" : ""}</button>) : <p>尚未提供其他開頭</p>}
-    </section>
-    <section className={box + " space-y-3"}>
-      <h2 className="text-xl font-bold">全文</h2>
-      <textarea className={field} rows={Math.max(8, Math.ceil(draft.content.length / 18))} value={draft.content}
-        onChange={e => change({ content: e.target.value })} onBlur={() => { if (!scheduled) void save().catch(() => {}); }} />
-      {!scheduled && <button className={button} onClick={() => void save().catch(() => {})}>{saveState}</button>}
-      <p className="text-[#4a6f77]">來源 · {draft.source_note || "尚未填寫"}</p>
-      <label className="block">要我重寫的話，寫哪裡不對
-        <textarea className={field} value={note} onChange={e => setNote(e.target.value)} /></label>
-      <label className="block">日期與時間（台北）
-        <input type="datetime-local" className={field} value={taipeiInput(draft.suggested_at)}
+    <Link href="/desk" className={button + " mb-4 inline-block"}>返回清單</Link>
+    {readOnly && <p className={box}>{draft.queue?.status === "sending" ? "正在發送" : "已經發出去了"}</p>}
+    <fieldset disabled={busy || readOnly} className="space-y-4">
+      <section className={box + " space-y-3"}>
+        {draft.image_url ? <img src={draft.image_url} alt="配圖" className="mx-auto max-h-96 rounded-xl object-contain" /> : <p>尚未放圖</p>}
+        <button className={button} onClick={() => { setScene(draft.image_scene || ""); setShowImage(!showImage); }}>換一張圖</button>
+        {showImage && <div className="space-y-3">
+          <label>中文畫面描述<textarea className={field} value={scene} onChange={e => setScene(e.target.value)} /></label>
+          <button className={primary} disabled={busy || imageBusy || !scene.trim()} onClick={() => {
+            if (window.confirm("照這個畫會使用付費圖片服務，確定產生？")) void imageAction();
+          }}>照這個畫</button>
+          <label className="block">從相簿上傳<input type="file" accept="image/jpeg,image/png,image/webp" disabled={imageBusy}
+            className="block w-full" onChange={e => { const f = e.target.files?.[0]; if (f) void imageAction(f); }} /></label>
+        </div>}
+        {imageBusy && <p>圖片處理中，文字仍可編輯。</p>}
+        {draft.candidate_image_url && <div className="space-y-2"><img src={draft.candidate_image_url} alt="候選圖" className="max-h-72 rounded-xl" />
+          <button className={button} onClick={() => change({ image_url: draft.candidate_image_url, image_thumb_url: draft.candidate_thumb_url, candidate_image_url: null, candidate_thumb_url: null })}>用這張</button></div>}
+      </section>
+      <section className={box + " space-y-3"}><h2 className="text-xl font-bold">開頭選一個</h2>
+        {draft.openings.length ? draft.openings.map((opening, index) => <button key={index} className={button + " w-full text-left"} onClick={() => chooseOpening(index)}>
+          {index + 1}. {opening}{draft.opening_index === index ? " ✓" : ""}</button>) : <p>尚未提供其他開頭</p>}
+      </section>
+      <section className={box + " space-y-3"}><h2 className="text-xl font-bold">全文</h2>
+        <GrowingText value={draft.content} disabled={busy || readOnly} onChange={content => change({ content })}
+          onBlur={() => { if (!scheduled && !busy && !readOnly) void save().catch(() => {}); }} />
+        {!scheduled && !readOnly && <button className={button} onClick={() => void save().catch(() => {})}>{saveState}</button>}
+        <p className="text-[#4a6f77]">來源 · {draft.source_note || "尚未填寫"}</p>
+        <label className="block">要我重寫的話，寫哪裡不對<textarea className={field} value={note} onChange={e => setNote(e.target.value)} /></label>
+        <label className="block">日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(draft.suggested_at)}
           onChange={e => change({ suggested_at: inputToIso(e.target.value) })} /></label>
-      {draft.suggested_at && <p>{taipeiLabel(draft.suggested_at)}</p>}
-      <label className="flex items-center gap-3"><input type="checkbox" checked={draft.also_website} onChange={e => change({ also_website: e.target.checked })} />同時放上官網</label>
-      <p className="text-sm text-[#4a6f77]">勾了會在排程時立刻公開在官網，比臉書早。首則留言會連到官網這篇。</p>
-      {!draft.image_url && <p>先放一張圖</p>}
-      {scheduled && !draft.queue && <p>找不到排程，請重新排</p>}
-      {failed && <p>沒有發出去 · {draft.queue?.error || "請確認原因"}</p>}
-      {unknown && <p>請先到粉專確認是否已發出。</p>}
-      <div className="flex flex-wrap gap-2">
-        {!scheduled && <button disabled={busy} className={button} onClick={() => {
+        {draft.suggested_at && <p>{taipeiLabel(draft.suggested_at)}</p>}
+        <label className="flex items-center gap-3"><input type="checkbox" checked={draft.also_website} onChange={e => change({ also_website: e.target.checked })} />同時放上官網</label>
+        <p className="text-sm text-[#4a6f77]">勾了會在排程時立刻公開在官網，比臉書早。首則留言會連到官網這篇。</p>
+        {!draft.image_url && <p>先放一張圖</p>}
+        {scheduled && !draft.queue && <p>找不到排程，請重新排</p>}
+        {failed && <p>沒有發出去 · {draft.queue?.error || "請確認原因"}</p>}
+        {unknown && <p>請先到粉專確認是否已發出。</p>}
+        {!scheduled && !readOnly && <button className={button} onClick={() => {
           if (note.trim() || window.confirm("還沒有寫原因，仍要退回嗎？")) void action("rework", { note });
         }}>退回重寫</button>}
-        {scheduled && draft.queue?.status === "pending" && <button disabled={busy} className={button} onClick={() => void action("cancel")}>取消排程</button>}
-        {draft.status === "rework" && <button className={button} disabled={busy} onClick={() => void action("undo_rework")}>復原退回</button>}
-        {unknown && <button className={button} disabled={busy} onClick={() => void action("archive_unknown", { confirmUnknown: true })}>已經發出去了</button>}
-        <button className={primary} disabled={busy || !draft.image_url || !draft.suggested_at}
-          onClick={submitSchedule}>{unknown ? "粉專上沒有，重新排" : scheduled && !failed ? "儲存修改" :
-            draft.suggested_at ? "排 " + taipeiLabel(draft.suggested_at) : "選時間後排程"}</button>
+        {unknown && <button className={button} onClick={() => void action("archive_unknown", { confirmUnknown: true })}>已經發出去了</button>}
+        {notice && draft.status === "rework" && <button className={button} onClick={() => void navigator.clipboard.writeText("稿件台有退回")}>複製這句</button>}
+      </section>
+    </fieldset>
+    <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[#b9d0d3] bg-white pb-[env(safe-area-inset-bottom)] shadow-lg">
+      <div className="mx-auto max-w-2xl space-y-2 p-3">
+        {error && <div role="alert" className="max-h-44 overflow-auto text-[#a14b24]">
+          <p>{error}</p>{hits.map((h,i) => <p key={i}>「{h.word}」出現在「{h.sentence}」· {deskHitExplanation(h)}。
+            {h.forceable ? "請把這個詞換掉，或按退回重寫請 Claude 改。" : "這條不能放行。"}</p>)}
+          {forceAllowed && pendingAction && <button className={button} disabled={busy} onClick={() => void action(pendingAction, { force: true })}>我看過了，照發</button>}
+        </div>}
+        {normalized !== null && <div className="max-h-44 overflow-auto"><p>檢查會修改文字</p><pre className="whitespace-pre-wrap">{normalized}</pre>
+          <button className={button} onClick={() => { change({ content: normalized }); setNormalized(null);
+            if (pendingAction) void action(pendingAction, { acceptNormalized: true, content: normalized }); }}>接受修改並繼續</button>
+          <button className={button} onClick={() => setNormalized(null)}>保留原稿</button></div>}
+        {notice && <div role="status">{notice} {undo && <button className={button} disabled={busy} onClick={runUndo}>復原</button>}</div>}
+        {!readOnly && <div className="flex gap-2">
+          {scheduled && draft.queue?.status === "pending" ? <button disabled={busy} className={button + " flex-1"} onClick={() => void action("cancel")}>取消排程</button> :
+            <button disabled={busy} className={button + " flex-1"} onClick={() => void action("validate")}>檢查文字</button>}
+          <button className={primary + " flex-1"} disabled={busy || imageBusy || !draft.image_url || !draft.suggested_at} onClick={submitSchedule}>
+            {unknown ? "粉專上沒有，重新排" : scheduled && !failed ? "儲存修改" : "排程"}</button>
+        </div>}
       </div>
-    </section>
+    </div>
   </>;
 }

@@ -196,7 +196,7 @@ export default function KnowledgeImportWorkspace() {
   ] as const;
 
   return <main className="min-h-screen bg-slate-950 px-4 py-6 text-slate-100 sm:px-8"><div className="mx-auto max-w-7xl space-y-6">
-    <header className="flex flex-wrap items-start justify-between gap-4"><div><Link href="/" className="text-sm text-amber-300 hover:underline">← 回儀表板</Link><h1 className="mt-3 text-2xl font-bold">知識庫匯入</h1><p className="mt-1 text-sm text-slate-400">獨立管理 Markdown 筆記與中文書目。寫入由登入保護的伺服器端處理。</p></div>
+    <header className="flex flex-wrap items-start justify-between gap-4"><div><Link href="/workspace" className="text-sm text-amber-300 hover:underline">← 回儀表板</Link><h1 className="mt-3 text-2xl font-bold">知識庫匯入</h1><p className="mt-1 text-sm text-slate-400">獨立管理 Markdown 筆記與中文書目。寫入由登入保護的伺服器端處理。</p></div>
       <div className="flex rounded-xl border border-slate-800 bg-slate-900 p-1"><Button variant="ghost" active={tab === "import"} onClick={() => setTab("import")}>匯入與批次</Button><Button variant="ghost" active={tab === "overview"} onClick={() => setTab("overview")}>知識庫總覽</Button></div>
     </header>
     {notice && <div role="status" className="rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm">{notice}</div>}

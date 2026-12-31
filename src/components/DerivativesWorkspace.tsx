@@ -125,7 +125,7 @@ export default function DerivativesWorkspace() {
     <header className="border-b border-slate-800 bg-slate-900/60 px-5 py-4">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4">
         <div><h1 className="text-xl font-bold">多平台衍生</h1><p className="mt-1 text-xs text-slate-400">只讀取既有社群貼文，衍生稿只存草稿，不會排程或發布。</p></div>
-        <Link href="/" className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300">返回首頁</Link>
+        <Link href="/workspace" className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300">返回首頁</Link>
       </div>
     </header>
     <div className="mx-auto grid max-w-7xl gap-5 p-5 lg:grid-cols-[360px_1fr]">

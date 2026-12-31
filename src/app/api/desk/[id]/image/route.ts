@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { deskError, DeskError, getDraft } from "@/lib/draft-desk-server";
 import { generateCandidate, storeDeskImage } from "@/lib/draft-desk-images";
 type Context = { params: Promise<{ id: string }> };
@@ -11,7 +12,12 @@ export async function POST(req: Request, ctx: Context) {
       const file = form.get("file");
       if (!(file instanceof File) || file.size > 8_000_000 || !file.type.startsWith("image/"))
         throw new DeskError("請選擇 8 MB 以內的圖片");
-      return Response.json(await storeDeskImage(Buffer.from(await file.arrayBuffer())));
+      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
+        throw new DeskError("這張圖的格式讀不了，請換一張或截圖後再傳");
+      const input = Buffer.from(await file.arrayBuffer());
+      try { await sharp(input, { limitInputPixels: 40_000_000 }).metadata(); }
+      catch { throw new DeskError("這張圖的格式讀不了，請換一張或截圖後再傳", 400); }
+      return Response.json(await storeDeskImage(input));
     }
     const body = await req.json();
     if (body.action !== "generate") throw new DeskError("不支援的操作");
