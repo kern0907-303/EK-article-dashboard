@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import { safeReturnPath } from "@/lib/draft-desk";
 
 export default function LoginPage() {
   const [password, setPassword] = useState("");
@@ -19,7 +20,7 @@ export default function LoginPage() {
         body: JSON.stringify({ password }),
       });
       if (res.ok) {
-        window.location.href = "/";
+        window.location.href = safeReturnPath(new URLSearchParams(window.location.search).get("returnTo"));
         return;
       }
       const data = await res.json().catch(() => ({}));
