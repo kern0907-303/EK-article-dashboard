@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { followThreadsTime, threadsDefaultTime, threadsStatusLabel, isDeskPerformancePost } from "@/lib/draft-desk";
 import { createDeskRequestGate, runLatestDeskRequest } from "@/lib/desk-latest-request";
 import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, mergeDeskImage, deskHitExplanation, deskScheduleAction, continueDeskAction, type DeskAction, type DeskHit, type Draft } from "@/lib/draft-desk";
 
 type Card = Pick<Draft, "id" | "status" | "first_sentence" | "image_thumb_url" | "suggested_at"> & {
+  threads_queue?: { status: string; scheduled_at: string; error: string | null } | null;
   queue_id?: string | null; publish_queue?: { status: string; scheduled_at: string; error: string | null } | null;
 };
 type Post = { queueId: string; title?: string | null; group: string; views72h: number | null; readerReplies: number | null; commentFailed?: boolean; publishedAt: string; brand: string; platform: string };
@@ -45,7 +47,7 @@ function Performance() {
   const [error, setError] = useState("");
   const load = useCallback(() => {
     setError("");
-    request("/api/post-performance").then(d => setPosts((d.posts || []).filter((p: Post) => p.brand === "abl" && p.platform === "facebook")))
+    request("/api/post-performance").then(d => setPosts((d.posts || []).filter(isDeskPerformancePost)))
       .catch(e => setError(e.message));
   }, []);
   useEffect(load, [load]);
@@ -53,20 +55,24 @@ function Performance() {
     <button className={button} onClick={load}>重新整理</button>
     {error && <p role="alert">{error}</p>}
     {!posts && !error && <p>讀取中…</p>}
-    {posts && ["真實對話文", "舊的自動稿"].map(group => {
-      const rows = posts.filter(p => p.group === group);
-      const replies = rows.map(p => p.readerReplies).filter((v): v is number => v != null);
-      return <section className={box} key={group}>
-        <h2 className="text-xl font-bold">{group}</h2>
-        <p className="my-2 text-[#4a6f77]">{rows.length} 篇 · 72 小時瀏覽中位數 {fmt(median(rows.map(p => p.views72h)))} · 留言 {fmt(replies.length ? replies.reduce((a,b) => a+b,0) : null)}</p>
-        {group === "真實對話文" && rows.length < 6 && <p>篇數還少，先看方向</p>}
-        {rows.map(p => <div className="border-t border-[#dce8e9] py-3" key={p.queueId + p.publishedAt}>
-          <p className="font-semibold">{p.title || "已發布的對話文"}</p>
-          <p className="text-sm text-[#4a6f77]">{taipeiLabel(p.publishedAt)} · 瀏覽 {fmt(p.views72h)} · 留言 {fmt(p.readerReplies)}</p>
-          {p.commentFailed && <p className="text-[#a14b24]">貼文已發，留言沒貼上</p>}
-        </div>)}
-      </section>;
-    })}
+    {posts && ["真實對話文", "舊的自動稿"].map(group => <section className={box} key={group}>
+      <h2 className="text-xl font-bold">{group}</h2>
+      {(["facebook","threads"] as const).map(platform => {
+        const rows = posts.filter(p => p.group === group && p.platform === platform);
+        const replies = rows.map(p => p.readerReplies).filter((v): v is number => v != null);
+        const name = platform === "facebook" ? "臉書" : "Threads";
+        return <div className="mt-3" key={platform}>
+          <h3 className="font-bold">{name}</h3>
+          <p className="my-2 text-[#4a6f77]">{rows.length} 篇 · 72 小時瀏覽中位數 {fmt(median(rows.map(p => p.views72h)))} · 留言 {fmt(replies.length ? replies.reduce((a,b) => a+b,0) : null)}</p>
+          {group === "真實對話文" && rows.length < 6 && <p>篇數還少，先看方向</p>}
+          {rows.map(p => <div className="border-t border-[#dce8e9] py-3" key={p.queueId + p.publishedAt}>
+            <p className="font-semibold">{name} · {p.title || "已發布的對話文"}</p>
+            <p className="text-sm text-[#4a6f77]">{taipeiLabel(p.publishedAt)} · 瀏覽 {fmt(p.views72h)} · 留言 {fmt(p.readerReplies)}</p>
+            {p.commentFailed && <p className="text-[#a14b24]">貼文已發，留言沒貼上</p>}
+          </div>)}
+        </div>;
+      })}
+    </section>)}
   </section>;
 }
 
@@ -119,6 +125,10 @@ export default function DraftDesk({ id }: { id?: string }) {
               {c.status === "rework" && <span>等 Claude 重寫</span>}
               {c.publish_queue?.status === "failed" && <span className="text-[#a14b24]">沒有發出去 · {c.publish_queue.error || "請確認原因"}</span>}
               {c.status === "scheduled" && !c.publish_queue && <span>找不到排程，請重新排</span>}
+              {tab === "scheduled" && <>
+                <span className="block">臉書 · {({ pending:"已排", sending:"發送中", sent:"已發出", partial:"部分發出", failed:"沒有發出去" } as Record<string,string>)[c.publish_queue?.status || ""] || "找不到排程"}</span>
+                <span className="block">Threads · {threadsStatusLabel(c.threads_queue as Draft["threads_queue"])}</span>
+              </>}
             </span>
           </Link>)}
         </>}
@@ -157,12 +167,13 @@ function GrowingText({ value, onChange, onBlur, disabled }: {
     value={value} disabled={disabled} onChange={e => onChange(e.target.value)} onBlur={onBlur} />;
 }
 
-type Undo = { kind: "cancel" | "schedule" | "undo_rework"; at?: string | null };
+type Undo = { kind: "cancel" | "schedule" | "undo_rework" | "threads_cancel"; at?: string | null };
 function DraftEditor({ id }: { id: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const current = useRef<Draft | null>(null);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const dirty = useRef(false);
+  const threadsDirty = useRef(false);
   const candidateDirty = useRef(false);
   const [saveState, setSaveState] = useState("已存");
   const [error, setError] = useState("");
@@ -179,50 +190,66 @@ function DraftEditor({ id }: { id: string }) {
   const noteField = useRef<HTMLTextAreaElement>(null);
   const [reminded, setReminded] = useState(false);
   const [forceAllowed, setForceAllowed] = useState(false);
+  const [confirmThreads, setConfirmThreads] = useState(false);
+  const [checkPlatform, setCheckPlatform] = useState<"facebook" | "threads">("facebook");
   const set = useCallback((d: Draft) => { current.current = d; setDraft(d); }, []);
   useEffect(() => { request("/api/desk/" + id).then(set).catch(e => setError(e.message)); }, [id, set]);
   const change = (values: Partial<Draft>) => {
     if (!current.current) return;
     if ("candidate_image_url" in values || "candidate_thumb_url" in values) candidateDirty.current = true;
-    set({ ...current.current, ...values });
-    if (current.current.status !== "scheduled") { dirty.current = true; setSaveState("等待儲存"); }
+    const previous = current.current;
+    if ("threads_content" in values || "threads_at" in values || "also_threads" in values) threadsDirty.current = true;
+    set({ ...previous, ...values });
+    if (previous.status !== "scheduled") { dirty.current = true; setSaveState("等待儲存"); }
+    else if (threadsDirty.current) setSaveState("等待儲存");
   };
   const save = useCallback(() => {
     chain.current = chain.current.catch(() => {}).then(async () => {
       const d = current.current;
-      if (!d || !dirty.current || d.status === "scheduled") return;
+      if (!d || (!dirty.current && !threadsDirty.current)) return;
+      const threadsOnly = d.status === "scheduled";
+      if (threadsOnly && !threadsDirty.current) return;
       const saveCandidate = candidateDirty.current;
-      candidateDirty.current = false;
+      const saveThreads = threadsDirty.current;
+      candidateDirty.current = false; threadsDirty.current = false;
       dirty.current = false; setSaveState("儲存中");
       try {
         const saved = await request("/api/desk/" + id, json("PATCH", {
-          revision: d.revision, content: d.content, opening_index: d.opening_index, image_url: d.image_url,
-          image_thumb_url: d.image_thumb_url,
-          ...(saveCandidate ? { candidate_image_url: d.candidate_image_url, candidate_thumb_url: d.candidate_thumb_url } : {}),
-          suggested_at: d.suggested_at, also_website: d.also_website,
+          revision: d.revision, threadsOnly,
+          ...(threadsOnly ? {} : { content: d.content, opening_index: d.opening_index, image_url: d.image_url,
+            image_thumb_url: d.image_thumb_url,
+            ...(saveCandidate ? { candidate_image_url: d.candidate_image_url, candidate_thumb_url: d.candidate_thumb_url } : {}),
+            suggested_at: d.suggested_at, also_website: d.also_website }),
+          threads_content: d.threads_content, threads_at: d.threads_at, also_threads: d.also_threads,
         })) as Draft;
         if (current.current === d) set({ ...d, revision: saved.revision, opening_reference: saved.opening_reference });
         else if (current.current) set({ ...current.current, revision: saved.revision });
-        setSaveState(dirty.current ? "等待儲存" : "已存");
-      } catch (e) { if (saveCandidate) candidateDirty.current = true; dirty.current = true; setSaveState("沒存到，再試一次"); setError((e as Error).message); throw e; }
+        setSaveState(dirty.current || threadsDirty.current ? "等待儲存" : "已存");
+      } catch (e) {
+        if (saveCandidate) candidateDirty.current = true;
+        if (saveThreads) threadsDirty.current = true;
+        if (!threadsOnly) dirty.current = true;
+        setSaveState("沒存到，再試一次"); setError((e as Error).message); throw e;
+      }
     });
     return chain.current;
   }, [id, set]);
   useEffect(() => {
-    if (!draft || draft.status === "scheduled" || !dirty.current) return;
+    if (!draft || (!dirty.current && !threadsDirty.current)) return;
     const timer = setTimeout(() => { void save().catch(() => {}); }, 2000);
     return () => clearTimeout(timer);
   }, [draft, save]);
   const action = async (kind: string, extra: Record<string, unknown> = {}) => {
     if (busy || imageBusy) return;
-    setBusy(true); setError(""); setHits([]); setNotice(""); setUndo(null); setForceAllowed(false);
+    setBusy(true); setError(""); setHits([]); setNotice(""); setUndo(null); setForceAllowed(false); setConfirmThreads(false);
     try {
       await save();
       const d = current.current!;
       const data = await request("/api/desk/" + id, json("POST", {
         action: kind, revision: d.revision, content: d.content, image_url: d.image_url,
         image_thumb_url: d.image_thumb_url, opening_index: d.opening_index, at: d.suggested_at,
-        also_website: d.also_website, ...extra,
+        also_website: d.also_website, threads_content: d.threads_content,
+        threads_at: d.threads_at || threadsDefaultTime(d.suggested_at), also_threads: d.also_threads, ...extra,
       }));
       if (data.draft) set(data.draft);
       else if (data.id) set(data);
@@ -236,8 +263,13 @@ function DraftEditor({ id }: { id: string }) {
       const at = updated.suggested_at || d.suggested_at;
       const label = at ? taipeiLabel(at) : "";
       if (kind === "schedule") {
-        setNotice("排好了，" + label + " 發到艾伯林粉專"); setUndo({ kind: "cancel" });
-      } else if (kind === "edit") setNotice("已改好，" + label + " 會發這一版");
+        setNotice("臉書已排 " + label + (updated.threads_queue?.status === "pending"
+          ? " · Threads 已排 " + taipeiLabel(updated.threads_queue.scheduled_at) : "")); setUndo({ kind: "cancel" });
+      } else if (kind === "threads_schedule") { setNotice("Threads 已排 " + (updated.threads_queue?.scheduled_at ? taipeiLabel(updated.threads_queue.scheduled_at) : "")); setUndo({ kind: "threads_cancel" }); }
+      else if (kind === "threads_edit") setNotice("Threads 已修改");
+      else if (kind === "threads_cancel") setNotice("Threads 已取消");
+      else if (kind === "edit") setNotice("臉書已改好，" + label + " 會發這一版" +
+        (updated.threads_queue?.status === "pending" ? " · Threads " + taipeiLabel(updated.threads_queue.scheduled_at) : ""));
       else if (kind === "cancel") {
         setNotice("已取消排程"); setUndo({ kind: "schedule", at: d.queue?.scheduled_at || d.suggested_at });
       } else if (kind === "rework") {
@@ -245,10 +277,12 @@ function DraftEditor({ id }: { id: string }) {
       } else if (kind === "undo_rework") setNotice("已復原退回");
       else setNotice("已更新");
     } catch (e) {
-      const err = e as Error & { details?: { normalized?: string; canForce?: boolean; hits?: DeskHit[]; websitePublished?: boolean } };
+      const err = e as Error & { details?: { normalized?: string; canForce?: boolean; hits?: DeskHit[]; websitePublished?: boolean; platform?: string; canConfirmThreadsUnknown?: boolean } };
+      setCheckPlatform(err.details?.platform === "threads" ? "threads" : "facebook");
       setError(err.message + (err.details?.websitePublished ? "。官網已公開，臉書還沒排" : ""));
       setHits((err.details?.hits || []).filter(h => !h.negated && h.level !== "warn"));
       if (err.details?.normalized) { setNormalized(err.details.normalized); setPendingAction({ kind, extra }); }
+      if (err.details?.canConfirmThreadsUnknown) { setConfirmThreads(true); setPendingAction({ kind, extra }); }
       if (err.details?.canForce) { setForceAllowed(true); setPendingAction({ kind, extra }); }
     } finally { setBusy(false); }
   };
@@ -276,6 +310,18 @@ function DraftEditor({ id }: { id: string }) {
   const readOnly = draft.status === "archived" || ["sent","partial","sending"].includes(draft.queue?.status || "");
   const failed = draft.queue?.status === "failed";
   const unknown = failed && draft.queue?.error?.includes("發送結果不明");
+  const tq = draft.threads_queue;
+  const threadTime = draft.threads_at || threadsDefaultTime(draft.suggested_at);
+  const threadLocked = tq?.status === "sent" || tq?.status === "sending";
+  const threadPending = tq?.status === "pending";
+  const threadEnabled = Boolean(draft.also_threads && draft.threads_content?.trim());
+  const threadAction = (kind: "threads_schedule" | "threads_edit" | "threads_cancel") => {
+    if (kind === "threads_schedule" && tq?.status === "failed" && tq.error?.includes("發送結果不明")) {
+      if (!window.confirm("請先到 Threads 確認沒有發出。確定重新排？")) return;
+      void action(kind, { confirmThreadsUnknown: true }); return;
+    }
+    void action(kind);
+  };
   const chooseOpening = (index: number) => {
     const opening = draft.openings[index]; if (!opening) return;
     if (firstParagraph(draft.content) !== firstParagraph(draft.opening_reference || "") &&
@@ -330,6 +376,34 @@ function DraftEditor({ id }: { id: string }) {
         {draft.candidate_image_url && <div className="space-y-2"><img src={draft.candidate_image_url} alt="候選圖" className="max-h-72 rounded-xl" />
           <button className={button} onClick={() => change({ image_url: draft.candidate_image_url, image_thumb_url: draft.candidate_thumb_url, candidate_image_url: null, candidate_thumb_url: null })}>用這張</button></div>}
       </section>
+    </fieldset>
+    <fieldset disabled={busy || threadLocked || draft.status === "archived"} className={box + " space-y-3"}>
+      <legend className="px-1 text-xl font-bold">Threads 短版</legend>
+      <label className="flex items-center gap-3"><input type="checkbox" checked={threadEnabled}
+        disabled={!draft.threads_content?.trim()} onChange={e => change({ also_threads: e.target.checked })} />一起發到 Threads</label>
+      {!draft.threads_content?.trim() && <p className="text-[#4a6f77]">這篇還沒有 Threads 短版</p>}
+      <GrowingText value={draft.threads_content || ""} disabled={busy || threadLocked}
+        onChange={threads_content => change({ threads_content, ...(!draft.threads_content?.trim() && threads_content.trim() ? { also_threads: true } : {}) })}
+        onBlur={() => void save().catch(() => {})} />
+      <p className={Array.from(draft.threads_content || "").length > 480 ? "text-[#a14b24]" : "text-[#4a6f77]"}>
+        {Array.from(draft.threads_content || "").length} / 480 字
+      </p>
+      <label className="block">Threads 日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(threadTime)}
+        onChange={e => change({ threads_at: inputToIso(e.target.value) })} /></label>
+      <p>Threads · {threadsStatusLabel(tq)} {tq?.status === "pending" ? taipeiLabel(tq.scheduled_at) : ""}</p>
+      {tq?.status === "sent" && tq.post_url && /^https:\/\//i.test(tq.post_url) &&
+        <a className={button} href={tq.post_url} target="_blank" rel="noreferrer">查看 Threads 貼文</a>}
+      {tq?.status === "failed" && <p className="text-[#a14b24]">沒有發出去 · {tq.error || "請確認原因"}</p>}
+      {scheduled && !threadLocked && <div className="flex flex-wrap gap-2">
+        {threadPending ? <>
+          <button className={button} disabled={busy} onClick={() => threadAction("threads_edit")}>儲存 Threads 修改</button>
+          <button className={button} disabled={busy} onClick={() => threadAction("threads_cancel")}>取消 Threads</button>
+        </> : <button className={button} disabled={busy || !draft.threads_content?.trim() || !threadTime}
+          onClick={() => threadAction("threads_schedule")}>只排 Threads</button>}
+      </div>}
+      {saveState !== "已存" && <p className="text-sm">{saveState}</p>}
+    </fieldset>
+    <fieldset disabled={busy || readOnly} className="space-y-4">
       <section className={box + " space-y-3"}><h2 className="text-xl font-bold">開頭選一個</h2>
         {draft.openings.length ? draft.openings.map((opening, index) => <button key={index} className={button + " w-full text-left"} onClick={() => chooseOpening(index)}>
           {index + 1}. {opening}{draft.opening_index === index ? " ✓" : ""}</button>) : <p>尚未提供其他開頭</p>}
@@ -341,7 +415,10 @@ function DraftEditor({ id }: { id: string }) {
         <p className="text-[#4a6f77]">來源 · {draft.source_note || "尚未填寫"}</p>
         <label className="block">要我重寫的話，寫哪裡不對<textarea ref={noteField} className={field} value={note} onChange={e => { setNote(e.target.value); setReminded(false); }} /></label>
         <label className="block">日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(draft.suggested_at)}
-          onChange={e => change({ suggested_at: inputToIso(e.target.value) })} /></label>
+          onChange={e => {
+            const suggested_at = inputToIso(e.target.value);
+            change({ suggested_at, threads_at: followThreadsTime(draft.suggested_at, draft.threads_at, suggested_at) });
+          }} /></label>
         {draft.suggested_at && <p>{taipeiLabel(draft.suggested_at)}</p>}
         <label className="flex items-center gap-3"><input type="checkbox" checked={draft.also_website} onChange={e => change({ also_website: e.target.checked })} />同時放上官網</label>
         <p className="text-sm text-[#4a6f77]">勾了會在排程時立刻公開在官網，比臉書早。首則留言會連到官網這篇。</p>
@@ -358,12 +435,19 @@ function DraftEditor({ id }: { id: string }) {
         {error && <div role="alert" className="max-h-44 overflow-auto text-[#a14b24]">
           <p>{error}</p>{hits.map((h,i) => <p key={i}>「{h.word}」出現在「{h.sentence}」· {deskHitExplanation(h)}。
             {h.forceable ? "請把這個詞換掉，或按退回重寫請 Claude 改。" : "這條不能放行。"}</p>)}
-          {forceAllowed && pendingAction && <button className={button} disabled={busy} onClick={() => void action(pendingAction.kind, { ...pendingAction.extra, force: true })}>我看過了，照發</button>}
+          {confirmThreads && pendingAction && <button className={button} disabled={busy} onClick={() => {
+            if (window.confirm("請先到 Threads 確認沒有發出。確定重新排？"))
+              void action(pendingAction.kind, { ...pendingAction.extra, confirmThreadsUnknown: true });
+          }}>確認 Threads 沒有發出</button>}
+          {forceAllowed && pendingAction && <button className={button} disabled={busy} onClick={() => void action(pendingAction.kind, { ...pendingAction.extra, ...(checkPlatform === "threads" ? { forceThreads: true } : { force: true }) })}>我看過了，照發</button>}
         </div>}
         {normalized !== null && <div className="max-h-44 overflow-auto"><p>檢查會修改文字</p><pre className="whitespace-pre-wrap">{normalized}</pre>
-          <button className={button} onClick={() => { change({ content: normalized }); setNormalized(null);
+          <button className={button} onClick={() => {
+            const threads = checkPlatform === "threads";
+            change(threads ? { threads_content: normalized } : { content: normalized }); setNormalized(null);
             if (pendingAction) {
-              const next = continueDeskAction(pendingAction, normalized);
+              const next = threads ? { ...pendingAction, extra: { ...pendingAction.extra, threads_content: normalized, acceptThreadsNormalized: true } }
+                : continueDeskAction(pendingAction, normalized);
               void action(next.kind, next.extra);
             } }}>接受修改並繼續</button>
           <button className={button} onClick={() => setNormalized(null)}>保留原稿</button></div>}
@@ -371,8 +455,10 @@ function DraftEditor({ id }: { id: string }) {
         {!readOnly && <div className="flex gap-2">
           {scheduled && draft.queue?.status === "pending" ? <button disabled={busy} className={button + " flex-1"} onClick={() => void action("cancel")}>取消排程</button> :
             !scheduled ? <button disabled={busy || imageBusy} className={button + " flex-1"} onClick={rework}>退回重寫</button> : null}
-          <button className={primary + " flex-1"} disabled={busy || imageBusy || !draft.image_url || !draft.suggested_at} onClick={submitSchedule}>
-            {deskScheduleAction(draft) === "edit" ? "儲存修改" : draft.suggested_at ? "排 " + taipeiLabel(draft.suggested_at) : "選時間後排程"}</button>
+          <button className={primary + " flex-1 text-sm"} disabled={busy || imageBusy || !draft.image_url || !draft.suggested_at} onClick={submitSchedule}>
+            {deskScheduleAction(draft) === "edit" ? "儲存修改" : !draft.suggested_at ? "選時間後排程" :
+              threadEnabled && threadTime ? "排臉書 " + taipeiLabel(draft.suggested_at).split("（")[0] + "、Threads " + taipeiLabel(threadTime).split("（")[0]
+                : "排 " + taipeiLabel(draft.suggested_at)}</button>
         </div>}
       </div>
     </div>

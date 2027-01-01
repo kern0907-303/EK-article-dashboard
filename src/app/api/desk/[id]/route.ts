@@ -1,4 +1,4 @@
-import { db, deskError, DeskError, getDraft, patchDraft, uuid, allowedImage, validateCopy, websitePayload } from "@/lib/draft-desk-server";
+import { db, deskError, DeskError, getDraft, patchDraft, uuid, allowedImage, validateCopy, validateThreadsCopy, websitePayload } from "@/lib/draft-desk-server";
 import { DRAFT_CONFLICT, QUEUE_BUSY, queueCopy, type Draft } from "@/lib/draft-desk";
 import { QUEUE_MIN_LEAD_MS, QUEUE_MAX_LEAD_MS } from "@/lib/publish-queue";
 import { backfillThumb } from "@/lib/draft-desk-images";
@@ -26,8 +26,10 @@ export async function PATCH(req: Request, ctx: Context) {
     const { id } = await ctx.params;
     const b = await req.json();
     const changes: Record<string, unknown> = {};
-    if (typeof b.content === "string" && b.content.trim()) changes.content = b.content;
-    else throw new DeskError("內文不能空白");
+    if (b.threadsOnly !== true) {
+      if (typeof b.content === "string" && b.content.trim()) changes.content = b.content;
+      else throw new DeskError("內文不能空白");
+    }
     if (b.opening_index === null || (Number.isInteger(b.opening_index) && b.opening_index >= 0 && b.opening_index <= 2))
       changes.opening_index = b.opening_index;
     if (b.applyOpening === true && Number.isInteger(b.opening_index)) {
@@ -42,8 +44,19 @@ export async function PATCH(req: Request, ctx: Context) {
     if (b.suggested_at === null || (typeof b.suggested_at === "string" && Number.isFinite(Date.parse(b.suggested_at))))
       changes.suggested_at = b.suggested_at;
     if (typeof b.also_website === "boolean") changes.also_website = b.also_website;
+    if (b.threads_content === null || typeof b.threads_content === "string") changes.threads_content = b.threads_content;
+    if (b.threads_at === null || (typeof b.threads_at === "string" && Number.isFinite(Date.parse(b.threads_at)))) changes.threads_at = b.threads_at;
+    if (typeof b.also_threads === "boolean") changes.also_threads = b.also_threads;
     if (typeof b.rework_note === "string" || b.rework_note === null) changes.rework_note = b.rework_note;
-    return Response.json(await patchDraft(id, b.revision, changes));
+    const threadsOnly = b.threadsOnly === true;
+    if (threadsOnly) {
+      const draft = await getDraft(id);
+      if (draft.status === "archived" || ["sending","sent"].includes(draft.threads_queue?.status || ""))
+        throw new DeskError(QUEUE_BUSY, 409);
+    }
+    return Response.json(await patchDraft(id, b.revision, threadsOnly ? Object.fromEntries(
+      Object.entries(changes).filter(([key]) => ["threads_content", "threads_at", "also_threads"].includes(key))
+    ) : changes, !threadsOnly));
   } catch (e) { return deskError(e); }
 }
 export async function POST(req: Request, ctx: Context) {
@@ -63,18 +76,40 @@ export async function POST(req: Request, ctx: Context) {
       if (d.status !== "rework") throw new DeskError(DRAFT_CONFLICT, 409);
       return Response.json(await patchDraft(id, b.revision, { status: "draft", rework_note: null }));
     }
-    if (action === "cancel" || action === "archive_unknown") {
-      await db("rpc/draft_queue_action", "POST", {
+    if (action === "archive_unknown") {
+      await db("rpc/draft_desk_action", "POST", {
         p_id: id, p_revision: b.revision, p_action: action, p_confirm_unknown: b.confirmUnknown === true,
       });
       return await queueResult(id);
     }
-    if (!["validate","schedule","edit"].includes(action)) throw new DeskError("不支援的操作");
+    if (action === "cancel" || action === "threads_cancel") {
+      await db("rpc/draft_desk_action", "POST", {
+        p_id: id, p_revision: b.revision, p_action: action,
+      });
+      return await queueResult(id);
+    }
+    const threadsOnly = action === "threads_schedule" || action === "threads_edit";
+    if (!threadsOnly && !["validate","schedule","edit"].includes(action)) throw new DeskError("不支援的操作");
     const raw = typeof b.content === "string" ? b.content : d.content;
-    const cleaned = validateCopy(raw, b.force === true);
+    const cleaned = threadsOnly ? raw : validateCopy(raw, b.force === true);
     if (action === "validate") return Response.json({ content: cleaned });
-    if (cleaned !== raw && b.acceptNormalized !== true)
-      throw new DeskError("檢查會修改文字，請先確認", 422, { normalized: cleaned });
+    if (!threadsOnly && cleaned !== raw && b.acceptNormalized !== true)
+      throw new DeskError("臉書檢查會修改文字，請先確認", 422, { normalized: cleaned, platform: "facebook" });
+    const threadsRaw = typeof b.threads_content === "string" ? b.threads_content : d.threads_content || "";
+    const alsoThreads = typeof b.also_threads === "boolean" ? b.also_threads : d.also_threads;
+    const wantThreads = threadsOnly || (alsoThreads && Boolean(threadsRaw.trim()));
+    const threadsClean = wantThreads ? validateThreadsCopy(threadsRaw, b.forceThreads === true) : threadsRaw;
+    if (wantThreads && threadsClean !== threadsRaw && b.acceptThreadsNormalized !== true)
+      throw new DeskError("Threads 短版檢查會修改文字，請先確認", 422, { normalized: threadsClean, platform: "threads" });
+    const threadsAt = typeof b.threads_at === "string" ? b.threads_at : d.threads_at;
+    if (threadsOnly) {
+      await db("rpc/draft_desk_action", "POST", {
+        p_id: id, p_revision: b.revision, p_action: action,
+        p_threads_content: threadsClean, p_threads_at: threadsAt, p_also_threads: true,
+        p_confirm_threads_unknown: b.confirmThreadsUnknown === true,
+      });
+      return await queueResult(id);
+    }
     const image = b.image_url || d.image_url;
     const thumb = b.image_thumb_url || d.image_thumb_url;
     if (!allowedImage(image)) throw new DeskError("先放一張圖");
@@ -100,7 +135,7 @@ export async function POST(req: Request, ctx: Context) {
     const linkedId = published && articleId && alsoWebsite ? articleId : null;
     const queueContent = queueCopy(cleaned, linkedId);
     try {
-      await db("rpc/draft_queue_action", "POST", {
+      await db("rpc/draft_desk_action", "POST", {
         p_id: id, p_revision: b.revision, p_action: action,
         p_content: queueContent, p_image: image, p_at: new Date(at).toISOString(),
         p_article_id: linkedId || "manual-abl-dialogue-" + id,
@@ -108,6 +143,8 @@ export async function POST(req: Request, ctx: Context) {
         p_draft_content: cleaned, p_thumb: thumb,
         p_opening_index: Number.isInteger(b.opening_index) ? b.opening_index : null,
         p_also_website: alsoWebsite,
+        p_threads_content: threadsClean, p_threads_at: wantThreads ? threadsAt : d.threads_at, p_also_threads: alsoThreads,
+        p_confirm_threads_unknown: b.confirmThreadsUnknown === true,
       });
       return await queueResult(id);
     } catch (e) {
