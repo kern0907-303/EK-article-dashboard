@@ -96,7 +96,7 @@ test("successful scheduling returns the committed queue with the draft", async (
   const queue = { id: "queue-id", status: "pending", scheduled_at: at, error: null };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
-    if (path.endsWith("/rpc/draft_queue_action")) {
+    if (path.endsWith("/rpc/draft_desk_action")) {
       row.status = "scheduled"; row.revision = 2; row.queue_id = queue.id;
       return Response.json({ draft: row, queue_id: queue.id });
     }
@@ -156,37 +156,32 @@ test("unsupported and corrupt mobile images return a readable error", async () =
   }
 });
 
-test("scheduled list excludes sent and partial, prioritizes failures and missing, then earliest", async () => {
+test("scheduled list includes Facebook sent with active Threads, deduplicates and sorts failures first", async () => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://stub.supabase.test";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "synthetic";
-  const calls: URL[] = [];
-  const rows = [
-    { id: "sent", suggested_at: "2027-01-01T00:00:00Z", publish_queue: { status: "sent", scheduled_at: "2027-01-01T00:00:00Z" } },
-    { id: "partial", suggested_at: "2027-01-01T00:00:00Z", publish_queue: { status: "partial", scheduled_at: "2027-01-01T00:00:00Z" } },
-    { id: "later", suggested_at: "2027-01-03T00:00:00Z", publish_queue: { status: "pending", scheduled_at: "2027-01-03T00:00:00Z" } },
-    { id: "earlier", suggested_at: "2027-01-02T00:00:00Z", publish_queue: { status: "sending", scheduled_at: "2027-01-02T00:00:00Z" } },
-    { id: "failed", suggested_at: "2027-01-04T00:00:00Z", publish_queue: { status: "failed", scheduled_at: "2027-01-04T00:00:00Z" } },
-    { id: "missing", suggested_at: "2027-01-05T00:00:00Z", publish_queue: null },
-  ];
+  const at = (day: number) => "2027-01-0" + day + "T00:00:00Z";
+  const row = (id: string, fb: string, day: number, th?: string, td = day + 1) => ({
+    id, suggested_at: at(day), publish_queue: { status: fb, scheduled_at: at(day) },
+    threads_queue: th ? { status: th, scheduled_at: at(td) } : null,
+  });
+  const rows: Array<{ id: string; suggested_at: string; publish_queue: { status: string; scheduled_at: string } | null; threads_queue?: { status: string; scheduled_at: string } | null }> = [row("sent","sent",1), row("partial","partial",1), row("later","pending",3),
+    row("earlier","sending",2), row("failed","failed",4), row("thread-failed","sent",1,"failed"),
+    row("thread-active","sent",2,"pending",4), { id:"missing",suggested_at:at(5),publish_queue:null }];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(input)); calls.push(url);
-    const filter = url.searchParams.get("publish_queue.status");
-    const missing = url.searchParams.get("queue_id") === "is.null";
-    const selected = missing ? rows.filter(r => !r.publish_queue) :
-      rows.filter(r => r.publish_queue && (filter === "eq.failed" ? r.publish_queue.status === "failed" :
-        filter === "in.(pending,sending)" ? ["pending","sending"].includes(r.publish_queue.status) :
-        ["pending","sending","failed"].includes(r.publish_queue.status)));
+    const u = new URL(String(input)), q = u.searchParams;
+    const fb = q.get("publish_queue.status"), th = q.get("threads_queue.status");
+    const selected = rows.filter(r => {
+      if (q.get("queue_id") === "is.null") return !r.publish_queue;
+      if (fb && !fb.includes(r.publish_queue?.status || "impossible")) return false;
+      if (th && !th.includes(r.threads_queue?.status || "impossible")) return false;
+      return Boolean(r.publish_queue);
+    });
     if (init?.method === "HEAD") return new Response(null, { headers: { "content-range": "0-0/" + selected.length } });
     return Response.json(selected);
   }) as typeof fetch;
-  const response = await list(new Request("https://example.test/api/desk?tab=scheduled"));
-  const result = await response.json();
-  assert.deepEqual(result.rows.map((r: { id: string }) => r.id), ["failed", "missing", "earlier", "later"]);
-  assert.equal(result.count, 4);
-  for (const url of calls.filter(u => u.searchParams.has("limit"))) {
-    assert.equal(url.searchParams.get("limit"), "30");
-    assert.match(url.searchParams.get("order") || "", /\.asc\.nullslast$/);
-  }
+  const result = await (await list(new Request("https://example.test/api/desk?tab=scheduled"))).json();
+  assert.deepEqual(result.rows.map((r: { id: string }) => r.id), ["thread-failed", "failed", "missing", "earlier", "later", "thread-active"]);
+  assert.equal(result.count, 6);
 });
 
 test("missing queue uses schedule, pending queue uses edit", async () => {

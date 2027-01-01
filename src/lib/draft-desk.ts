@@ -61,6 +61,8 @@ export interface Draft {
   suggested_at: string | null; also_website: boolean; website_article_id: string | null;
   website_payload_hash: string | null; queue_id: string | null; rework_note: string | null; revision: number;
   first_sentence: string;
+  threads_content: string | null; threads_at: string | null; also_threads: boolean; social_queue_id: string | null;
+  threads_queue?: { id: string; status: string; scheduled_at: string; error: string | null; post_url: string | null; content: string } | null;
   queue?: { id: string; status: string; scheduled_at: string; error: string | null } | null;
 }
 
@@ -85,13 +87,17 @@ export function mergeDeskImage(current: Draft, result: Draft): Draft {
 export type ScheduledCard = {
   suggested_at: string | null;
   publish_queue?: { status: string; scheduled_at: string } | null;
+  threads_queue?: { status: string; scheduled_at: string } | null;
 };
 export function scheduledCards<T extends ScheduledCard>(rows: T[]): T[] {
-  const visible = rows.filter(row => !row.publish_queue || ["pending", "sending", "failed"].includes(row.publish_queue.status));
-  const priority = (row: T) => !row.publish_queue || row.publish_queue.status === "failed" ? 0 : 1;
+  const active = (status?: string) => Boolean(status && ["pending","sending","failed"].includes(status));
+  const visible = rows.filter(row => !row.publish_queue || active(row.publish_queue.status) || active(row.threads_queue?.status));
+  const priority = (row: T) => !row.publish_queue || row.publish_queue.status === "failed" || row.threads_queue?.status === "failed" ? 0 : 1;
   const time = (row: T) => {
-    const ms = Date.parse(row.publish_queue?.scheduled_at || row.suggested_at || "");
-    return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+    const times = [row.publish_queue, row.threads_queue].filter(q => q && active(q.status))
+      .map(q => Date.parse(q!.scheduled_at)).filter(Number.isFinite);
+    const fallback = Date.parse(row.suggested_at || "");
+    return times.length ? Math.min(...times) : Number.isFinite(fallback) ? fallback : Number.POSITIVE_INFINITY;
   };
   return visible.sort((a,b) => priority(a) - priority(b) || time(a) - time(b));
 }
@@ -101,4 +107,31 @@ export function deskScheduleAction(draft: Pick<Draft, "status" | "queue">): "sch
 export type DeskAction = { kind: string; extra: Record<string, unknown> };
 export function continueDeskAction(action: DeskAction, content: string): DeskAction {
   return { ...action, extra: { ...action.extra, acceptNormalized: true, content } };
+}
+
+export function threadsDefaultTime(facebookAt: string | null) {
+  const time = Date.parse(facebookAt || "");
+  return Number.isFinite(time) ? new Date(time + 86400000).toISOString() : null;
+}
+export function followThreadsTime(previousFacebookAt: string | null, threadsAt: string | null, nextFacebookAt: string | null) {
+  const previousDefault = threadsDefaultTime(previousFacebookAt);
+  return !threadsAt || (previousDefault && Date.parse(threadsAt) === Date.parse(previousDefault))
+    ? threadsDefaultTime(nextFacebookAt) : threadsAt;
+}
+export function threadsStatusLabel(queue: Draft["threads_queue"]) {
+  if (!queue) return "未排";
+  return ({ pending: "已排", sending: "發送中", sent: "已發出", failed: "沒有發出去", cancelled: "未排" } as Record<string,string>)[queue.status] || "未排";
+}
+
+export function isDeskPerformancePost(post: { brand: string; platform: string }) {
+  return post.brand === "abl" && ["facebook", "threads"].includes(post.platform);
+}
+
+export function threadsPendingChange(draft: Pick<Draft, "threads_content" | "threads_at" | "also_threads" | "threads_queue">): "cancel" | "edit" | null {
+  const queue = draft.threads_queue;
+  if (queue?.status !== "pending") return null;
+  if (!draft.also_threads) return "cancel";
+  if (normalizeDraft(draft.threads_content || "") !== normalizeDraft(queue.content || "")) return "edit";
+  if (draft.threads_at && Date.parse(draft.threads_at) !== Date.parse(queue.scheduled_at)) return "edit";
+  return null;
 }
