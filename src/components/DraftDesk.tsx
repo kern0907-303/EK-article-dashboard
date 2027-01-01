@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { createDeskRequestGate, runLatestDeskRequest } from "@/lib/desk-latest-request";
 import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, mergeDeskImage, deskHitExplanation, deskScheduleAction, continueDeskAction, type DeskAction, type DeskHit, type Draft } from "@/lib/draft-desk";
 
 type Card = Pick<Draft, "id" | "status" | "first_sentence" | "image_thumb_url" | "suggested_at"> & {
@@ -75,21 +76,31 @@ export default function DraftDesk({ id }: { id?: string }) {
   const [counts, setCounts] = useState<Partial<Record<Tab, number>>>({});
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const load = useCallback(async () => {
-    if (tab === "performance") return;
-    setLoading(true); setError("");
-    try {
-      const data = await request("/api/desk?tab=" + tab);
-      setCards(data.rows); setCounts(c => ({ ...c, [tab]: data.count }));
-    } catch (e) { setError((e as Error).message); }
-    finally { setLoading(false); }
-  }, [tab]);
+  const [initialized, setInitialized] = useState(false);
+  const gate = useRef(createDeskRequestGate());
+  const load = useCallback(() => {
+    if (!initialized || tab === "performance") return;
+    return runLatestDeskRequest(gate.current, () => request("/api/desk?tab=" + tab), {
+      start: () => { setLoading(true); setError(""); },
+      success: data => { setCards(data.rows); setCounts(c => ({ ...c, [tab]: data.count })); },
+      error: e => setError((e as Error).message),
+      finish: () => setLoading(false),
+    });
+  }, [initialized, tab]);
   useEffect(() => {
     const initial = new URLSearchParams(window.location.search).get("tab");
     if (initial === "scheduled" || initial === "performance") setTab(initial);
-    if (!id) request("/api/desk?tab=counts").then(setCounts).catch(() => {});
+    setInitialized(true);
+    let active = true;
+    if (!id) request("/api/desk?tab=counts").then(data => {
+      if (active) setCounts(c => ({ ...data, ...c }));
+    }).catch(() => {});
+    return () => { active = false; };
   }, [id]);
-  useEffect(() => { if (!id) void load(); }, [id, load]);
+  useEffect(() => {
+    if (!id && initialized) void load();
+    return () => gate.current.invalidate();
+  }, [id, initialized, load]);
   return <main className="min-h-dvh bg-[#eaf2f3] pb-24 text-[17px] text-[#17303a]">
     <div className="mx-auto max-w-2xl">
       <Header />
@@ -116,7 +127,13 @@ export default function DraftDesk({ id }: { id?: string }) {
     {!id && <nav className="fixed inset-x-0 bottom-0 z-10 border-t border-[#b9d0d3] bg-white pb-[env(safe-area-inset-bottom)]">
       <div className="mx-auto flex max-w-2xl">
         {(["draft","scheduled","performance"] as Tab[]).map(t => <button key={t} className={"min-h-14 flex-1 font-bold " + (!id && tab === t ? "text-[#0e6b63]" : "text-[#4a6f77]")}
-          onClick={() => { if (id) window.location.href = "/desk?tab=" + t; else { setCards([]); setTab(t); } }}>
+          onClick={() => {
+            if (id) window.location.href = "/desk?tab=" + t;
+            else if (t !== tab) {
+              gate.current.invalidate();
+              setCards([]); setError(""); setLoading(t !== "performance"); setTab(t);
+            }
+          }}>
           {labels[t]} {t !== "performance" && counts[t] != null ? counts[t] : ""}
         </button>)}
       </div>
