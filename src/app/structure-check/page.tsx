@@ -93,7 +93,7 @@ export default function StructureCheckPage() {
             <AnimatedTitle text="對照檢視：這篇有沒有照流量結構寫" />
             <p className="text-sm text-slate-400" style={{ textWrap: "pretty" }}>左邊是源頭的寫法，右邊是這篇文章怎麼寫。目標是結構像、句子不像。</p>
           </div>
-          <Link href="/" className="inline-flex min-h-[44px] items-center rounded-lg border border-white/20 px-4 text-sm font-semibold text-slate-100 transition active:scale-95 hover:bg-white/10">回主工作區</Link>
+          <Link href="/workspace" className="inline-flex min-h-[44px] items-center rounded-lg border border-white/20 px-4 text-sm font-semibold text-slate-100 transition active:scale-95 hover:bg-white/10">回主工作區</Link>
         </div>
 
         <section className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">

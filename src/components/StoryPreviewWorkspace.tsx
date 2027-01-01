@@ -79,7 +79,7 @@ export default function StoryPreviewWorkspace() {
       <div className="mx-auto max-w-6xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><p className="text-sm text-fuchsia-300">管理者純預演</p><h1 className="mt-1 text-3xl font-bold">故事稿模型預演</h1><p className="mt-2 text-sm text-slate-400">只呼叫正式模型流程，不建立任務、不排程、不發 Telegram。</p></div>
-          <Link className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10" href="/">返回儀表板</Link>
+          <Link className="rounded-lg border border-white/20 px-4 py-2 text-sm hover:bg-white/10" href="/workspace">返回儀表板</Link>
         </div>
         <section className="mt-6 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
           <label className="text-sm font-semibold" htmlFor="story-preview-input">素材 JSON</label>

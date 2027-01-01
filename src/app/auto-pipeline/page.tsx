@@ -179,7 +179,7 @@ export default function AutoPipelinePage() {
       const { original_text: _originalText, review_changes: _reviewChanges, review_needs_confirm: _reviewNeedsConfirm, review_status: _reviewStatus, ...withoutReview } = current;
       localStorage.setItem(key, JSON.stringify({ ...withoutReview, active_platform: platformKey, social_copy: content, [field]: content, suggested_schedule_at: job.scheduled_at || null }));
     } catch { setNotice("瀏覽器無法暫存文案，請改用複製貼上。"); return; }
-    router.push(`/?brand=${brandId}&platform=${platformKey}&from=auto-pipeline`);
+    router.push(`/workspace?brand=${brandId}&platform=${platformKey}&from=auto-pipeline`);
   };
   const action = async (payload: Record<string, string>) => {
     const res = await fetch("/api/auto-pipeline", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -215,13 +215,13 @@ export default function AutoPipelinePage() {
   const toggleWeekday = (day: number) => setWeekdays((current) => current.includes(day) ? current.filter((x) => x !== day) : [...current, day].sort());
 
   if (enabled !== true) {
-    return <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100"><section className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900/60 p-6"><Link href="/" className="text-sm text-amber-300 hover:underline">← 回儀表板</Link><h1 className="mt-4 text-2xl font-bold">自動流水線</h1><p className="mt-3 text-sm text-slate-300">{enabled === null ? "正在確認功能狀態……" : "此功能目前已關閉。啟用 AUTO_PIPELINE_ENABLED 後，批次建立與總覽才會開放。"}</p></section></main>;
+    return <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100"><section className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900/60 p-6"><Link href="/workspace" className="text-sm text-amber-300 hover:underline">← 回儀表板</Link><h1 className="mt-4 text-2xl font-bold">自動流水線</h1><p className="mt-3 text-sm text-slate-300">{enabled === null ? "正在確認功能狀態……" : "此功能目前已關閉。啟用 AUTO_PIPELINE_ENABLED 後，批次建立與總覽才會開放。"}</p></section></main>;
   }
 
   return <main className="min-h-screen bg-slate-950 text-slate-100 px-4 py-6 sm:px-8">
     <div className="mx-auto max-w-6xl space-y-6">
       <header className="flex items-start justify-between gap-4">
-        <div><Link href="/" className="text-sm text-amber-300 hover:underline">← 回儀表板</Link><h1 className="mt-3 text-2xl font-bold">自動流水線</h1><p className="mt-1 text-sm text-slate-400">預設關閉。確認批次後只處理社群文字（不會生成圖片，貼文配圖由發布流程決定），禁用詞或【需補】會停在人工處理，不會繞過檢查。</p></div>
+        <div><Link href="/workspace" className="text-sm text-amber-300 hover:underline">← 回儀表板</Link><h1 className="mt-3 text-2xl font-bold">自動流水線</h1><p className="mt-1 text-sm text-slate-400">預設關閉。確認批次後只處理社群文字（不會生成圖片，貼文配圖由發布流程決定），禁用詞或【需補】會停在人工處理，不會繞過檢查。</p></div>
         <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">未審也會依排程發佈</span>
       </header>
       {notice && <div role="status" className="rounded-lg border border-slate-700 bg-slate-900 p-3 text-sm">{notice}</div>}

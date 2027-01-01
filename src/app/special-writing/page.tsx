@@ -152,7 +152,7 @@ export default function SpecialWritingPage() {
     const targetBrandId = brandIdForKey(result?.brand || brand);
     if (currentCopy.trim() && !window.confirm("這個品牌工作台已有社群文案，要蓋掉嗎？")) return;
     await saveWorkspace(targetBrandId, { active_platform: "facebook", social_copy: editable }, { generated: true });
-    window.location.href = `/?brand=${encodeURIComponent(targetBrandId)}`;
+    window.location.href = `/workspace?brand=${encodeURIComponent(targetBrandId)}`;
   };
 
   useEffect(() => {
@@ -180,7 +180,7 @@ export default function SpecialWritingPage() {
       <div className="mx-auto max-w-6xl">
         <header className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div className="flex items-center gap-3"><Film className="h-6 w-6 text-fuchsia-300" /><div><h1 className="text-xl font-extrabold">特殊寫法</h1><p className="text-xs text-slate-400">目前只有：電影呼應</p></div></div>
-          <Link href="/" className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-900"><ArrowLeft className="h-4 w-4" />回工作台</Link>
+          <Link href="/workspace" className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-900"><ArrowLeft className="h-4 w-4" />回工作台</Link>
         </header>
         <section className="grid gap-5 lg:grid-cols-[360px_1fr]">
           <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
