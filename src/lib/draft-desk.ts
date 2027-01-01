@@ -81,3 +81,24 @@ export function mergeDeskImage(current: Draft, result: Draft): Draft {
     candidate_thumb_url: result.candidate_thumb_url, image_scene: result.image_scene,
     image_count: result.image_count, revision: Math.max(current.revision, result.revision) };
 }
+
+export type ScheduledCard = {
+  suggested_at: string | null;
+  publish_queue?: { status: string; scheduled_at: string } | null;
+};
+export function scheduledCards<T extends ScheduledCard>(rows: T[]): T[] {
+  const visible = rows.filter(row => !row.publish_queue || ["pending", "sending", "failed"].includes(row.publish_queue.status));
+  const priority = (row: T) => !row.publish_queue || row.publish_queue.status === "failed" ? 0 : 1;
+  const time = (row: T) => {
+    const ms = Date.parse(row.publish_queue?.scheduled_at || row.suggested_at || "");
+    return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+  };
+  return visible.sort((a,b) => priority(a) - priority(b) || time(a) - time(b));
+}
+export function deskScheduleAction(draft: Pick<Draft, "status" | "queue">): "schedule" | "edit" {
+  return draft.status === "scheduled" && draft.queue?.status === "pending" ? "edit" : "schedule";
+}
+export type DeskAction = { kind: string; extra: Record<string, unknown> };
+export function continueDeskAction(action: DeskAction, content: string): DeskAction {
+  return { ...action, extra: { ...action.extra, acceptNormalized: true, content } };
+}

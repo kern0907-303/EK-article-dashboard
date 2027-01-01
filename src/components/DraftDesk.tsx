@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, mergeDeskImage, deskHitExplanation, type DeskHit, type Draft } from "@/lib/draft-desk";
+import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, mergeDeskImage, deskHitExplanation, deskScheduleAction, continueDeskAction, type DeskAction, type DeskHit, type Draft } from "@/lib/draft-desk";
 
 type Card = Pick<Draft, "id" | "status" | "first_sentence" | "image_thumb_url" | "suggested_at"> & {
   queue_id?: string | null; publish_queue?: { status: string; scheduled_at: string; error: string | null } | null;
@@ -158,7 +158,9 @@ function DraftEditor({ id }: { id: string }) {
   const [undo, setUndo] = useState<Undo | null>(null);
   const [hits, setHits] = useState<DeskHit[]>([]);
   const [normalized, setNormalized] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<DeskAction | null>(null);
+  const noteField = useRef<HTMLTextAreaElement>(null);
+  const [reminded, setReminded] = useState(false);
   const [forceAllowed, setForceAllowed] = useState(false);
   const set = useCallback((d: Draft) => { current.current = d; setDraft(d); }, []);
   useEffect(() => { request("/api/desk/" + id).then(set).catch(e => setError(e.message)); }, [id, set]);
@@ -229,8 +231,8 @@ function DraftEditor({ id }: { id: string }) {
       const err = e as Error & { details?: { normalized?: string; canForce?: boolean; hits?: DeskHit[]; websitePublished?: boolean } };
       setError(err.message + (err.details?.websitePublished ? "。官網已公開，臉書還沒排" : ""));
       setHits((err.details?.hits || []).filter(h => !h.negated && h.level !== "warn"));
-      if (err.details?.normalized) { setNormalized(err.details.normalized); setPendingAction(kind); }
-      if (err.details?.canForce) { setForceAllowed(true); setPendingAction(kind); }
+      if (err.details?.normalized) { setNormalized(err.details.normalized); setPendingAction({ kind, extra }); }
+      if (err.details?.canForce) { setForceAllowed(true); setPendingAction({ kind, extra }); }
     } finally { setBusy(false); }
   };
   const imageAction = async (file?: File) => {
@@ -264,12 +266,23 @@ function DraftEditor({ id }: { id: string }) {
     change({ content: replaceOpening(draft.content, opening), opening_index: index, opening_reference: opening });
   };
   const submitSchedule = () => {
-    if (scheduled && !failed && draft.also_website && draft.website_payload_hash) {
+    const kind = deskScheduleAction(draft);
+    if (kind === "edit" && draft.also_website && draft.website_payload_hash) {
       const sync = window.confirm("官網那篇要不要一起改？");
       void action("edit", { syncWebsite: sync }); return;
     }
     if (unknown && !window.confirm("請先到粉專確認沒有發出去。確定重新排？")) return;
-    void action(scheduled && !failed ? "edit" : "schedule", { confirmUnknown: !!unknown });
+    void action(kind, { confirmUnknown: !!unknown });
+  };
+  const rework = () => {
+    if (!note.trim() && !reminded) {
+      setReminded(true);
+      noteField.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      noteField.current?.focus();
+      setError("請寫下要重寫的原因。若要留空，請再按一次退回重寫。");
+      return;
+    }
+    void action("rework", { note });
   };
   const runUndo = () => {
     if (!undo) return;
@@ -309,7 +322,7 @@ function DraftEditor({ id }: { id: string }) {
           onBlur={() => { if (!scheduled && !busy && !readOnly) void save().catch(() => {}); }} />
         {!scheduled && !readOnly && <button className={button} onClick={() => void save().catch(() => {})}>{saveState}</button>}
         <p className="text-[#4a6f77]">來源 · {draft.source_note || "尚未填寫"}</p>
-        <label className="block">要我重寫的話，寫哪裡不對<textarea className={field} value={note} onChange={e => setNote(e.target.value)} /></label>
+        <label className="block">要我重寫的話，寫哪裡不對<textarea ref={noteField} className={field} value={note} onChange={e => { setNote(e.target.value); setReminded(false); }} /></label>
         <label className="block">日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(draft.suggested_at)}
           onChange={e => change({ suggested_at: inputToIso(e.target.value) })} /></label>
         {draft.suggested_at && <p>{taipeiLabel(draft.suggested_at)}</p>}
@@ -319,9 +332,6 @@ function DraftEditor({ id }: { id: string }) {
         {scheduled && !draft.queue && <p>找不到排程，請重新排</p>}
         {failed && <p>沒有發出去 · {draft.queue?.error || "請確認原因"}</p>}
         {unknown && <p>請先到粉專確認是否已發出。</p>}
-        {!scheduled && !readOnly && <button className={button} onClick={() => {
-          if (note.trim() || window.confirm("還沒有寫原因，仍要退回嗎？")) void action("rework", { note });
-        }}>退回重寫</button>}
         {unknown && <button className={button} onClick={() => void action("archive_unknown", { confirmUnknown: true })}>已經發出去了</button>}
         {notice && draft.status === "rework" && <button className={button} onClick={() => void navigator.clipboard.writeText("稿件台有退回")}>複製這句</button>}
       </section>
@@ -331,18 +341,21 @@ function DraftEditor({ id }: { id: string }) {
         {error && <div role="alert" className="max-h-44 overflow-auto text-[#a14b24]">
           <p>{error}</p>{hits.map((h,i) => <p key={i}>「{h.word}」出現在「{h.sentence}」· {deskHitExplanation(h)}。
             {h.forceable ? "請把這個詞換掉，或按退回重寫請 Claude 改。" : "這條不能放行。"}</p>)}
-          {forceAllowed && pendingAction && <button className={button} disabled={busy} onClick={() => void action(pendingAction, { force: true })}>我看過了，照發</button>}
+          {forceAllowed && pendingAction && <button className={button} disabled={busy} onClick={() => void action(pendingAction.kind, { ...pendingAction.extra, force: true })}>我看過了，照發</button>}
         </div>}
         {normalized !== null && <div className="max-h-44 overflow-auto"><p>檢查會修改文字</p><pre className="whitespace-pre-wrap">{normalized}</pre>
           <button className={button} onClick={() => { change({ content: normalized }); setNormalized(null);
-            if (pendingAction) void action(pendingAction, { acceptNormalized: true, content: normalized }); }}>接受修改並繼續</button>
+            if (pendingAction) {
+              const next = continueDeskAction(pendingAction, normalized);
+              void action(next.kind, next.extra);
+            } }}>接受修改並繼續</button>
           <button className={button} onClick={() => setNormalized(null)}>保留原稿</button></div>}
         {notice && <div role="status">{notice} {undo && <button className={button} disabled={busy} onClick={runUndo}>復原</button>}</div>}
         {!readOnly && <div className="flex gap-2">
           {scheduled && draft.queue?.status === "pending" ? <button disabled={busy} className={button + " flex-1"} onClick={() => void action("cancel")}>取消排程</button> :
-            <button disabled={busy} className={button + " flex-1"} onClick={() => void action("validate")}>檢查文字</button>}
+            !scheduled ? <button disabled={busy || imageBusy} className={button + " flex-1"} onClick={rework}>退回重寫</button> : null}
           <button className={primary + " flex-1"} disabled={busy || imageBusy || !draft.image_url || !draft.suggested_at} onClick={submitSchedule}>
-            {unknown ? "粉專上沒有，重新排" : scheduled && !failed ? "儲存修改" : "排程"}</button>
+            {deskScheduleAction(draft) === "edit" ? "儲存修改" : draft.suggested_at ? "排 " + taipeiLabel(draft.suggested_at) : "選時間後排程"}</button>
         </div>}
       </div>
     </div>
