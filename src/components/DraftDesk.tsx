@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { followThreadsTime, threadsDefaultTime, threadsStatusLabel, isDeskPerformancePost } from "@/lib/draft-desk";
+import { followThreadsTime, threadsDefaultTime, threadsStatusLabel, isDeskPerformancePost, threadsPendingChange } from "@/lib/draft-desk";
 import { createDeskRequestGate, runLatestDeskRequest } from "@/lib/desk-latest-request";
 import { firstParagraph, inputToIso, median, replaceOpening, taipeiInput, taipeiLabel, mergeDeskImage, deskHitExplanation, deskScheduleAction, continueDeskAction, type DeskAction, type DeskHit, type Draft } from "@/lib/draft-desk";
 
@@ -127,7 +127,8 @@ export default function DraftDesk({ id }: { id?: string }) {
               {c.status === "scheduled" && !c.publish_queue && <span>找不到排程，請重新排</span>}
               {tab === "scheduled" && <>
                 <span className="block">臉書 · {({ pending:"已排", sending:"發送中", sent:"已發出", partial:"部分發出", failed:"沒有發出去" } as Record<string,string>)[c.publish_queue?.status || ""] || "找不到排程"}</span>
-                <span className="block">Threads · {threadsStatusLabel(c.threads_queue as Draft["threads_queue"])}</span>
+                <span className="block">Threads · {threadsStatusLabel(c.threads_queue as Draft["threads_queue"])}
+                  {c.threads_queue?.status === "pending" ? " " + taipeiLabel(c.threads_queue.scheduled_at) : ""}</span>
               </>}
             </span>
           </Link>)}
@@ -249,7 +250,7 @@ function DraftEditor({ id }: { id: string }) {
         action: kind, revision: d.revision, content: d.content, image_url: d.image_url,
         image_thumb_url: d.image_thumb_url, opening_index: d.opening_index, at: d.suggested_at,
         also_website: d.also_website, threads_content: d.threads_content,
-        threads_at: d.threads_at || threadsDefaultTime(d.suggested_at), also_threads: d.also_threads, ...extra,
+        threads_at: d.threads_at || (d.threads_queue?.status === "pending" ? d.threads_queue.scheduled_at : threadsDefaultTime(d.suggested_at)), also_threads: d.also_threads, ...extra,
       }));
       if (data.draft) set(data.draft);
       else if (data.id) set(data);
@@ -311,9 +312,10 @@ function DraftEditor({ id }: { id: string }) {
   const failed = draft.queue?.status === "failed";
   const unknown = failed && draft.queue?.error?.includes("發送結果不明");
   const tq = draft.threads_queue;
-  const threadTime = draft.threads_at || threadsDefaultTime(draft.suggested_at);
+  const threadTime = draft.threads_at || (tq?.status === "pending" ? tq.scheduled_at : threadsDefaultTime(draft.suggested_at));
   const threadLocked = tq?.status === "sent" || tq?.status === "sending";
   const threadPending = tq?.status === "pending";
+  const threadChange = threadsPendingChange(draft);
   const threadEnabled = Boolean(draft.also_threads && draft.threads_content?.trim());
   const threadAction = (kind: "threads_schedule" | "threads_edit" | "threads_cancel") => {
     if (kind === "threads_schedule" && tq?.status === "failed" && tq.error?.includes("發送結果不明")) {
@@ -377,32 +379,6 @@ function DraftEditor({ id }: { id: string }) {
           <button className={button} onClick={() => change({ image_url: draft.candidate_image_url, image_thumb_url: draft.candidate_thumb_url, candidate_image_url: null, candidate_thumb_url: null })}>用這張</button></div>}
       </section>
     </fieldset>
-    <fieldset disabled={busy || threadLocked || draft.status === "archived"} className={box + " space-y-3"}>
-      <legend className="px-1 text-xl font-bold">Threads 短版</legend>
-      <label className="flex items-center gap-3"><input type="checkbox" checked={threadEnabled}
-        disabled={!draft.threads_content?.trim()} onChange={e => change({ also_threads: e.target.checked })} />一起發到 Threads</label>
-      {!draft.threads_content?.trim() && <p className="text-[#4a6f77]">這篇還沒有 Threads 短版</p>}
-      <GrowingText value={draft.threads_content || ""} disabled={busy || threadLocked}
-        onChange={threads_content => change({ threads_content, ...(!draft.threads_content?.trim() && threads_content.trim() ? { also_threads: true } : {}) })}
-        onBlur={() => void save().catch(() => {})} />
-      <p className={Array.from(draft.threads_content || "").length > 480 ? "text-[#a14b24]" : "text-[#4a6f77]"}>
-        {Array.from(draft.threads_content || "").length} / 480 字
-      </p>
-      <label className="block">Threads 日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(threadTime)}
-        onChange={e => change({ threads_at: inputToIso(e.target.value) })} /></label>
-      <p>Threads · {threadsStatusLabel(tq)} {tq?.status === "pending" ? taipeiLabel(tq.scheduled_at) : ""}</p>
-      {tq?.status === "sent" && tq.post_url && /^https:\/\//i.test(tq.post_url) &&
-        <a className={button} href={tq.post_url} target="_blank" rel="noreferrer">查看 Threads 貼文</a>}
-      {tq?.status === "failed" && <p className="text-[#a14b24]">沒有發出去 · {tq.error || "請確認原因"}</p>}
-      {scheduled && !threadLocked && <div className="flex flex-wrap gap-2">
-        {threadPending ? <>
-          <button className={button} disabled={busy} onClick={() => threadAction("threads_edit")}>儲存 Threads 修改</button>
-          <button className={button} disabled={busy} onClick={() => threadAction("threads_cancel")}>取消 Threads</button>
-        </> : <button className={button} disabled={busy || !draft.threads_content?.trim() || !threadTime}
-          onClick={() => threadAction("threads_schedule")}>只排 Threads</button>}
-      </div>}
-      {saveState !== "已存" && <p className="text-sm">{saveState}</p>}
-    </fieldset>
     <fieldset disabled={busy || readOnly} className="space-y-4">
       <section className={box + " space-y-3"}><h2 className="text-xl font-bold">開頭選一個</h2>
         {draft.openings.length ? draft.openings.map((opening, index) => <button key={index} className={button + " w-full text-left"} onClick={() => chooseOpening(index)}>
@@ -417,7 +393,7 @@ function DraftEditor({ id }: { id: string }) {
         <label className="block">日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(draft.suggested_at)}
           onChange={e => {
             const suggested_at = inputToIso(e.target.value);
-            change({ suggested_at, threads_at: followThreadsTime(draft.suggested_at, draft.threads_at, suggested_at) });
+            change({ suggested_at, threads_at: followThreadsTime(draft.suggested_at, draft.threads_at || (tq?.status === "pending" ? tq.scheduled_at : null), suggested_at) });
           }} /></label>
         {draft.suggested_at && <p>{taipeiLabel(draft.suggested_at)}</p>}
         <label className="flex items-center gap-3"><input type="checkbox" checked={draft.also_website} onChange={e => change({ also_website: e.target.checked })} />同時放上官網</label>
@@ -429,6 +405,37 @@ function DraftEditor({ id }: { id: string }) {
         {unknown && <button className={button} onClick={() => void action("archive_unknown", { confirmUnknown: true })}>已經發出去了</button>}
         {notice && draft.status === "rework" && <button className={button} onClick={() => void navigator.clipboard.writeText("稿件台有退回")}>複製這句</button>}
       </section>
+    </fieldset>
+    <fieldset disabled={busy || threadLocked || draft.status === "archived"} className={box + " space-y-3"}>
+      <legend className="px-1 text-xl font-bold">Threads 短版</legend>
+      <label className="flex items-center gap-3"><input type="checkbox" checked={threadEnabled}
+        disabled={!draft.threads_content?.trim()} onChange={e => change({ also_threads: e.target.checked })} />一起發到 Threads</label>
+      {!draft.threads_content?.trim() && <p className="text-[#4a6f77]">這篇還沒有 Threads 短版</p>}
+      <GrowingText value={draft.threads_content || ""} disabled={busy || threadLocked}
+        onChange={threads_content => change({ threads_content, ...(!threads_content.trim() ? { also_threads: false }
+          : !draft.threads_content?.trim() ? { also_threads: true } : {}) })}
+        onBlur={() => void save().catch(() => {})} />
+      <p className={Array.from(draft.threads_content || "").length > 480 ? "text-[#a14b24]" : "text-[#4a6f77]"}>
+        {Array.from(draft.threads_content || "").length} / 480 字
+      </p>
+      <label className="block">Threads 日期與時間（台北）<input type="datetime-local" className={field} value={taipeiInput(threadTime)}
+        onChange={e => change({ threads_at: inputToIso(e.target.value) })} /></label>
+      <p>Threads · {threadsStatusLabel(tq)} {tq?.status === "pending" ? taipeiLabel(tq.scheduled_at) : ""}</p>
+      {tq?.status === "sent" && tq.post_url && /^https:\/\//i.test(tq.post_url) &&
+        <a className={button} href={tq.post_url} target="_blank" rel="noreferrer">查看 Threads 貼文</a>}
+      {tq?.status === "failed" && <p className="text-[#a14b24]">沒有發出去 · {tq.error || "請確認原因"}</p>}
+      {threadChange && <p role="status" className="text-[#a14b24]">
+        {threadChange === "cancel" ? "這次修改還沒套用，還沒取消，請按「取消 Threads」"
+          : "這次修改還沒套用，會照原本的內容發出。請按「儲存 Threads 修改」"}
+      </p>}
+      {scheduled && !threadLocked && <div className="flex flex-wrap gap-2">
+        {threadPending ? <>
+          <button className={button} disabled={busy} onClick={() => threadAction("threads_edit")}>儲存 Threads 修改</button>
+          <button className={button} disabled={busy} onClick={() => threadAction("threads_cancel")}>取消 Threads</button>
+        </> : <button className={button} disabled={busy || !draft.threads_content?.trim() || !threadTime}
+          onClick={() => threadAction("threads_schedule")}>只排 Threads</button>}
+      </div>}
+      {saveState !== "已存" && <p className="text-sm">{saveState}</p>}
     </fieldset>
     <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[#b9d0d3] bg-white pb-[env(safe-area-inset-bottom)] shadow-lg">
       <div className="mx-auto max-w-2xl space-y-2 p-3">

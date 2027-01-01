@@ -62,7 +62,7 @@ export interface Draft {
   website_payload_hash: string | null; queue_id: string | null; rework_note: string | null; revision: number;
   first_sentence: string;
   threads_content: string | null; threads_at: string | null; also_threads: boolean; social_queue_id: string | null;
-  threads_queue?: { id: string; status: string; scheduled_at: string; error: string | null; post_url: string | null } | null;
+  threads_queue?: { id: string; status: string; scheduled_at: string; error: string | null; post_url: string | null; content: string } | null;
   queue?: { id: string; status: string; scheduled_at: string; error: string | null } | null;
 }
 
@@ -125,4 +125,13 @@ export function threadsStatusLabel(queue: Draft["threads_queue"]) {
 
 export function isDeskPerformancePost(post: { brand: string; platform: string }) {
   return post.brand === "abl" && ["facebook", "threads"].includes(post.platform);
+}
+
+export function threadsPendingChange(draft: Pick<Draft, "threads_content" | "threads_at" | "also_threads" | "threads_queue">): "cancel" | "edit" | null {
+  const queue = draft.threads_queue;
+  if (queue?.status !== "pending") return null;
+  if (!draft.also_threads) return "cancel";
+  if (normalizeDraft(draft.threads_content || "") !== normalizeDraft(queue.content || "")) return "edit";
+  if (draft.threads_at && Date.parse(draft.threads_at) !== Date.parse(queue.scheduled_at)) return "edit";
+  return null;
 }

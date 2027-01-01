@@ -98,9 +98,9 @@ begin
   if p_action='threads_cancel' and has_t and t.status not in ('pending','cancelled') then
     raise exception 'queue_busy';
   end if;
-  if (p_action='cancel' or p_action='threads_cancel' or (p_action='edit' and not want_threads))
+  if (p_action='cancel' or p_action='threads_cancel' or (p_action in ('schedule','edit') and not want_threads))
      and has_t and t.status='sending' then raise exception 'queue_busy'; end if;
-  if (p_action='cancel' or p_action='threads_cancel' or (p_action='edit' and not want_threads))
+  if (p_action='cancel' or p_action='threads_cancel' or (p_action in ('schedule','edit') and not want_threads))
      and has_t and t.status='pending' and t.scheduled_at < now()+interval '2 minutes' then
     raise exception 'queue_busy';
   end if;
@@ -111,7 +111,8 @@ begin
       raise exception 'invalid_threads';
     end if;
     -- Sent/sending entries are never duplicated or changed by a Facebook action.
-    if not has_t or t.status not in ('pending','sending','sent') or p_action='threads_edit' then
+    if not has_t or t.status not in ('pending','sending','sent') or p_action='threads_edit'
+       or (t.status='pending' and p_action in ('schedule','edit')) then
       if p_threads_at is null or p_threads_at < now()+interval '5 minutes'
         or p_threads_at > now()+interval '30 days' or fb_at is null or p_threads_at <= fb_at then
         raise exception 'invalid_threads_schedule';
@@ -128,7 +129,7 @@ begin
     select * into d from public.post_drafts where id=p_id;
   end if;
   if want_threads then
-    if has_t and t.status='pending' and p_action in ('edit','threads_edit') then
+    if has_t and t.status='pending' and p_action in ('schedule','edit','threads_edit') then
       if t.scheduled_at < now()+interval '2 minutes' then raise exception 'queue_busy'; end if;
       update public.social_publish_queue set content=body,scheduled_at=p_threads_at,updated_at=now()
         where id=t.id and status='pending';
@@ -137,7 +138,7 @@ begin
         values ('threads','abl',body,null,article,p_threads_at,'pending') returning id into tid;
       update public.post_drafts set social_queue_id=tid where id=p_id;
     end if;
-  elsif (p_action in ('cancel','threads_cancel') or p_action='edit')
+  elsif p_action in ('cancel','threads_cancel','schedule','edit')
     and has_t and t.status='pending' then
     update public.social_publish_queue set status='cancelled',updated_at=now() where id=t.id and status='pending';
     update public.post_drafts set social_queue_id=null,

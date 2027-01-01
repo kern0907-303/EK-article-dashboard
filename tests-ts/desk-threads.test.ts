@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateThreadsCopy } from "@/lib/draft-desk-server";
-import { followThreadsTime, threadsDefaultTime, scheduledCards, classifyDialogue, isDeskPerformancePost } from "@/lib/draft-desk";
+import { followThreadsTime, threadsDefaultTime, scheduledCards, classifyDialogue, isDeskPerformancePost, threadsPendingChange } from "@/lib/draft-desk";
 import { POST, PATCH } from "@/app/api/desk/[id]/route";
 
 const id = "00000000-0000-4000-8000-000000000001";
@@ -88,4 +88,15 @@ test("performance includes ABL Facebook and Threads only", () => {
   assert.equal(isDeskPerformancePost({brand:"abl",platform:"threads"}),true);
   assert.equal(isDeskPerformancePost({brand:"abl",platform:"instagram"}),false);
   assert.equal(isDeskPerformancePost({brand:"nas",platform:"threads"}),false);
+});
+
+test("pending Threads compares normalized copy and timestamps against the queue", () => {
+  const draft = { threads_content:"  假稿\r\n短版  ", threads_at:null, also_threads:true,
+    threads_queue:{ id:"th", status:"pending", scheduled_at:later, error:null, post_url:null, content:"假稿\n短版" } };
+  assert.equal(threadsPendingChange(draft),null);
+  assert.equal(threadsPendingChange({...draft,threads_at:later}),null);
+  assert.equal(threadsPendingChange({...draft,threads_at:at}),"edit");
+  assert.equal(threadsPendingChange({...draft,threads_content:"新短版"}),"edit");
+  assert.equal(threadsPendingChange({...draft,also_threads:false}),"cancel");
+  assert.equal(threadsPendingChange({...draft,threads_queue:{...draft.threads_queue,status:"sent"}}),null);
 });

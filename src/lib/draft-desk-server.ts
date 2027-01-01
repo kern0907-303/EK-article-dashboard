@@ -46,7 +46,7 @@ export async function getDraft(id: string): Promise<Draft> {
   if (d.social_queue_id) {
     const rows = await db("social_publish_queue?id=eq." + d.social_queue_id +
       "&platform=eq.threads&brand=eq.abl&article_id=eq.manual-abl-dialogue-" + id +
-      "&select=id,status,scheduled_at,error,post_url") as NonNullable<Draft["threads_queue"]>[];
+      "&select=id,status,scheduled_at,error,post_url,content") as NonNullable<Draft["threads_queue"]>[];
     d.threads_queue = rows[0] || null;
   }
   return d;

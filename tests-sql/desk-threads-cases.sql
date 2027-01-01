@@ -112,4 +112,37 @@ begin
   if (select status from public.post_drafts where id=d_id)<>'draft' or
      (select status from public.publish_queue where id=fb)<>'cancelled' then raise exception 'legacy cancel'; end if;
 end $$;
+do $$
+declare
+  d_id uuid := gen_random_uuid();
+  rev bigint;
+  fb uuid;
+  th uuid;
+  at_fb timestamptz := now()+interval '1 day';
+  at_th timestamptz := now()+interval '2 days';
+begin
+  insert into public.post_drafts(id,brand_id,content) values(d_id,'abl','假稿長版');
+  select revision into rev from public.post_drafts where id=d_id;
+  perform public.draft_desk_action(d_id,rev,'schedule',p_content=>'假稿長版',p_image=>'https://example.test/image',
+    p_at=>at_fb,p_article_id=>'manual-abl-dialogue-'||d_id,p_draft_content=>'假稿長版',
+    p_threads_content=>'原短版',p_threads_at=>at_th,p_also_threads=>true);
+  select queue_id,social_queue_id,revision into fb,th,rev from public.post_drafts where id=d_id;
+  update public.publish_queue set status='failed' where id=fb;
+  perform public.draft_desk_action(d_id,rev,'schedule',p_content=>'假稿重排',p_image=>'https://example.test/image',
+    p_at=>at_fb+interval '2 days',p_article_id=>'manual-abl-dialogue-'||d_id,p_draft_content=>'假稿重排',
+    p_threads_content=>'新短版',p_threads_at=>at_th+interval '2 days',p_also_threads=>true);
+  select queue_id,revision into fb,rev from public.post_drafts where id=d_id;
+  if (select social_queue_id from public.post_drafts where id=d_id)<>th or
+     (select count(*) from public.social_publish_queue where article_id='manual-abl-dialogue-'||d_id)<>1 or
+     (select content from public.social_publish_queue where id=th)<>'新短版' or
+     (select scheduled_at from public.social_publish_queue where id=th)<>at_th+interval '2 days' then
+    raise exception 'retry did not update pending Threads'; end if;
+  update public.publish_queue set status='failed' where id=fb;
+  perform public.draft_desk_action(d_id,rev,'schedule',p_content=>'僅臉書',p_image=>'https://example.test/image',
+    p_at=>at_fb+interval '4 days',p_article_id=>'manual-abl-dialogue-'||d_id,p_draft_content=>'僅臉書',
+    p_threads_content=>'新短版',p_threads_at=>at_th+interval '4 days',p_also_threads=>false);
+  if (select status from public.social_publish_queue where id=th)<>'cancelled' or
+     (select social_queue_id from public.post_drafts where id=d_id) is not null then
+    raise exception 'retry did not cancel pending Threads'; end if;
+end $$;
 rollback;
