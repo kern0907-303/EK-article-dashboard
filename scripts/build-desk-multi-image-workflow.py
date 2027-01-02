@@ -2,13 +2,19 @@
 Usage: python3 scripts/build-desk-multi-image-workflow.py INPUT.json OUTPUT.json
 The output retains credential references. Keep it outside the public repository.
 """
+import argparse
 import copy
 import json
-import sys
 import uuid
 from pathlib import Path
 
-source = json.loads(Path(sys.argv[1]).read_text())
+parser = argparse.ArgumentParser()
+parser.add_argument("input")
+parser.add_argument("output")
+parser.add_argument("--production-template", action="store_true",
+                    help="Preserve the source workflow ID and webhook path for an offline replacement template")
+args = parser.parse_args()
+source = json.loads(Path(args.input).read_text())
 nodes = {n["name"]: n for n in source["nodes"]}
 connections = source["connections"]
 
@@ -121,11 +127,19 @@ http("Publish Feed", "=https://graph.facebook.com/v22.0/{{ $json.job.pageId }}/f
       ("attached_media","={{ JSON.stringify($json.ids.map(id => ({media_fbid:id}))) }}"),
       ("published",'={{ $json.job.testMode ? "false" : "true" }}')])
 edge("Ready Feed?","Publish Feed",0)
-code("Feed response", """const state = $('Ready Feed?').item.json;
+code("Feed response", r"""const state = $('Ready Feed?').item.json;
 const r = $input.first().json || {};
+let reason = typeof r.error?.message === 'string' ? r.error.message :
+  typeof r.error === 'string' ? r.error : typeof r.message === 'string' ? r.message : '';
+const token = String(state.job.accessToken || '');
+if (token) reason = reason.split(token).join('[已遮蔽]');
+reason = reason.replace(/Bearer\s+[^\s,;]+/gi, 'Bearer [已遮蔽]')
+  .replace(/(access_token[=:\s]+)[^\s&"',;]+/gi, '$1[已遮蔽]')
+  .replace(/\bEA[A-Za-z0-9_-]{16,}\b/g, '[已遮蔽]').trim().slice(0,150);
+const error = '發送結果不明：請先到粉專確認' + (reason ? '（Meta 回應：' + reason + '）' : '');
 return [{json:{jobIndex:state.job.jobIndex,
   response: r.id ? {id:String(r.id),post_id:String(r.id)} : {},
-  error: r.id ? '' : '發送結果不明：請先到粉專確認'}}];""")
+  error: r.id ? '' : error}}];""")
 edge("Publish Feed","Feed response")
 code("Upload failed", """const state = $input.first().json;
 return [{json:{jobIndex:state.job.jobIndex,response:{},error:state.error || '圖片未全部上傳'}}];""")
@@ -136,14 +150,17 @@ edge("Feed response","Loop Jobs")
 edge("Upload failed","Loop Jobs")
 # Preserve existing single-photo comment behavior. For a feed response fbPhotoId
 # already contains the feed id, so the existing comment URL targets the post.
-source["name"] = "Publish Queue Runner 多圖審查用（停用）"
+if not args.production_template:
+    source["name"] = "Publish Queue Runner 多圖審查用（停用）"
 source["active"] = False
-source.pop("id", None)
+if not args.production_template:
+    source.pop("id", None)
 source.pop("versionId", None)
 source.pop("pinData", None)
-nodes["Queue Webhook"]["parameters"]["path"] = "desk-multi-image-review-disabled"
+if not args.production_template:
+    nodes["Queue Webhook"]["parameters"]["path"] = "desk-multi-image-review-disabled"
 # Arrange new nodes for inspection.
 for i,n in enumerate(source["nodes"]):
     if n["name"] not in nodes:
         n["position"] = [1200 + (i % 6)*240, 800 + (i//6)*180]
-Path(sys.argv[2]).write_text(json.dumps(source, ensure_ascii=False, indent=2))
+Path(args.output).write_text(json.dumps(source, ensure_ascii=False, indent=2))

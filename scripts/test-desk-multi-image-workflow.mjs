@@ -35,6 +35,9 @@ function simulate(job, scenario) {
       } else if (name === "Publish Feed") {
         feeds++;
         value = scenario.feed === "timeout" ? {error:{message:"timeout"}} :
+          scenario.feed === "explicit" ? {error:{message:"Meta rejected synthetic Bearer synthetic"}} :
+          scenario.feed === "string" ? {error:"拒絕 access_token=synthetic"} :
+          scenario.feed === "message" ? {message:"錯誤 " + "字".repeat(200)} :
           scenario.feed === "no-id" ? {} : {id:"feed-"+job.jobIndex};
       } else if (name === "Post Photo") {
         value = {id:"single-photo",post_id:"single-post"};
@@ -86,4 +89,18 @@ test("comment failure keeps successful post and records comment error", () => {
   const comment = evaluate(nodes.get("Comment Result").parameters.jsCode,context).json;
   assert.equal(comment.photoOk,true); assert.equal(comment.commentOk,false);
   assert.equal(comment.commentError,"假留言失敗");
+});
+
+test("feed errors retain safe Meta reasons and never retry", () => {
+  for (const [feed, expected] of [["explicit","Meta rejected"],["string","拒絕"],["message","錯誤"],["timeout","timeout"],["no-id",""]]) {
+    const result = simulate(job(1,3), {feed});
+    assert.equal(result.feeds,1);
+    assert.match(result.value.error,/^發送結果不明：請先到粉專確認/);
+    assert(!result.value.error.includes("synthetic"));
+    if (expected) {
+      assert(result.value.error.includes(expected));
+      const reason = result.value.error.match(/（Meta 回應：(.*)）$/)[1];
+      assert(reason.length <= 150);
+    } else assert.equal(result.value.error,"發送結果不明：請先到粉專確認");
+  }
 });
