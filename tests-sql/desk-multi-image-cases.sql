@@ -39,7 +39,9 @@ begin
   perform public.draft_desk_action(d,rev,'schedule',p_content=>'假稿',p_image=>'https://example.test/main',
     p_at=>at_fb,p_article_id=>'fake',p_draft_content=>'假稿');
   if (select queue_id from public.post_drafts where id=d)=q then raise exception 'retry'; end if;
-  select revision into rev from public.post_drafts where id=d;
+  select queue_id,revision into q,rev from public.post_drafts where id=d;
+  if (select extra_image_urls from public.publish_queue where id=q)<>'["https://example.test/a","https://example.test/b"]'::jsonb then
+    raise exception 'retry lost images'; end if;
   begin
     perform public.draft_desk_action(d,rev,'edit',p_extra_images=>'[1,2,3,4]');
     raise exception 'accepted four';
@@ -56,5 +58,12 @@ begin
     update public.publish_queue set extra_image_urls='["http://example.test/a"]' where id=q;
     raise exception 'accepted bad queue url';
   exception when check_violation then null; end;
+  update public.publish_queue set status='sending' where id=q;
+  begin
+    perform public.draft_desk_action(d,rev,'edit',p_content=>'假稿',p_image=>'https://example.test/main',
+      p_at=>at_fb,p_article_id=>'fake',p_draft_content=>'假稿',p_extra_images=>'[]');
+    raise exception 'changed sending queue';
+  exception when others then if sqlerrm<>'queue_busy' then raise; end if; end;
+  if (select extra_image_urls from public.publish_queue where id=q) is null then raise exception 'sending images changed'; end if;
 end $$;
 rollback;
