@@ -1,4 +1,4 @@
-import { db, deskError, DeskError, getDraft, patchDraft, uuid, allowedImage, validateCopy, validateThreadsCopy, websitePayload } from "@/lib/draft-desk-server";
+import { db, deskError, DeskError, getDraft, patchDraft, uuid, allowedImage, validateCopy, validateThreadsCopy, websitePayload, validateExtraImages } from "@/lib/draft-desk-server";
 import { DRAFT_CONFLICT, QUEUE_BUSY, queueCopy, type Draft } from "@/lib/draft-desk";
 import { QUEUE_MIN_LEAD_MS, QUEUE_MAX_LEAD_MS } from "@/lib/publish-queue";
 import { backfillThumb } from "@/lib/draft-desk-images";
@@ -48,6 +48,7 @@ export async function PATCH(req: Request, ctx: Context) {
     if (b.threads_at === null || (typeof b.threads_at === "string" && Number.isFinite(Date.parse(b.threads_at)))) changes.threads_at = b.threads_at;
     if (typeof b.also_threads === "boolean") changes.also_threads = b.also_threads;
     if (typeof b.rework_note === "string" || b.rework_note === null) changes.rework_note = b.rework_note;
+    if (b.extra_images !== undefined) changes.extra_images = validateExtraImages(b.extra_images);
     const threadsOnly = b.threadsOnly === true;
     if (threadsOnly) {
       const draft = await getDraft(id);
@@ -121,6 +122,7 @@ export async function POST(req: Request, ctx: Context) {
       throw new DeskError(QUEUE_BUSY, 409);
     if (action === "schedule" && d.queue?.status === "failed" && d.queue.error?.includes("發送結果不明") && b.confirmUnknown !== true)
       throw new DeskError("發送結果不明，請先到粉專確認", 409);
+    const extraImages = b.extra_images === undefined ? null : validateExtraImages(b.extra_images);
     const alsoWebsite = b.also_website === true;
     let articleId = d.website_article_id;
     let published = Boolean(d.website_payload_hash);
@@ -145,6 +147,7 @@ export async function POST(req: Request, ctx: Context) {
         p_also_website: alsoWebsite,
         p_threads_content: threadsClean, p_threads_at: wantThreads ? threadsAt : d.threads_at, p_also_threads: alsoThreads,
         p_confirm_threads_unknown: b.confirmThreadsUnknown === true,
+        p_extra_images: extraImages,
       });
       return await queueResult(id);
     } catch (e) {

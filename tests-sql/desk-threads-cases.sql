@@ -8,7 +8,7 @@ declare
   th uuid;
   at_fb timestamptz := now()+interval '1 day';
   at_th timestamptz := now()+interval '2 days';
-  fn text := 'public.draft_desk_action(uuid,bigint,text,text,text,timestamptz,text,boolean,text,text,integer,boolean,text,timestamptz,boolean,boolean)';
+  fn text := 'public.draft_desk_action(uuid,bigint,text,text,text,timestamptz,text,boolean,text,text,integer,boolean,text,timestamptz,boolean,boolean,jsonb)';
 begin
   if has_function_privilege('anon',fn,'execute') or has_function_privilege('authenticated',fn,'execute')
     or has_column_privilege('anon','public.post_drafts','threads_content','select')

@@ -3,7 +3,7 @@ import { inspectForPublish } from "@/lib/brand-guardrail";
 import { enforceCopyRules, gateMessage } from "@/lib/quality-gate";
 import { stripDashes, stripDiagramBlocks } from "@/lib/plain-text";
 import { createHash } from "node:crypto";
-import { DRAFT_CONFLICT, QUEUE_BUSY, UNKNOWN_RESULT, websiteParts, type Draft } from "@/lib/draft-desk";
+import { DRAFT_CONFLICT, QUEUE_BUSY, UNKNOWN_RESULT, websiteParts, type Draft, type DeskExtraImage } from "@/lib/draft-desk";
 import { withCoverImage } from "@/lib/article-image.mjs";
 import { publicImagePrefix } from "@/lib/social-image-server";
 
@@ -62,6 +62,13 @@ export function allowedImage(url: unknown): url is string {
   const prefix = publicImagePrefix();
   return typeof url === "string" && Boolean(prefix && url.startsWith(prefix) && !/[?#\\]/.test(url) &&
     !url.slice(prefix.length).includes(".."));
+}
+export function validateExtraImages(value: unknown): DeskExtraImage[] {
+  if (!Array.isArray(value) || value.length > 3 || value.some(item =>
+    !item || typeof item !== "object" || !allowedImage(item.url) || !allowedImage(item.thumb) ||
+    !item.url.startsWith("https://") || !item.thumb.startsWith("https://")))
+    throw new DeskError("說明圖最多三張，且必須使用自己的 HTTPS 圖片網址");
+  return value.map(({ url, thumb }) => ({ url, thumb }));
 }
 export function validateCopy(raw: string, force: boolean) {
   const result = enforceCopyRules(stripDashes(stripDiagramBlocks(raw)), "facebook");

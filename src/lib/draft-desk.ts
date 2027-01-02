@@ -53,7 +53,9 @@ export function median(values: (number | null)[]) {
   const a = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v)).sort((x,y) => x-y);
   return a.length ? (a[Math.floor((a.length-1)/2)] + a[Math.floor(a.length/2)]) / 2 : null;
 }
+export type DeskExtraImage = { url: string; thumb: string };
 export interface Draft {
+  extra_images?: DeskExtraImage[];
   id: string; brand_id: string; status: "draft" | "rework" | "scheduled" | "archived"; content: string;
   openings: string[]; opening_index: number | null; opening_reference: string | null; source_note: string | null;
   image_scene: string | null; image_url: string | null; image_thumb_url: string | null;

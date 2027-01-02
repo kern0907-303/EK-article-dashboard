@@ -182,6 +182,8 @@ function DraftEditor({ id }: { id: string }) {
   const [imageBusy, setImageBusy] = useState(false);
   const [scene, setScene] = useState("");
   const [showImage, setShowImage] = useState(false);
+  const [imageNotice, setImageNotice] = useState("");
+  const [scheduledImageDirty, setScheduledImageDirty] = useState(false);
   const [note, setNote] = useState("");
   const [notice, setNotice] = useState("");
   const [undo, setUndo] = useState<Undo | null>(null);
@@ -197,6 +199,7 @@ function DraftEditor({ id }: { id: string }) {
   useEffect(() => { request("/api/desk/" + id).then(set).catch(e => setError(e.message)); }, [id, set]);
   const change = (values: Partial<Draft>) => {
     if (!current.current) return;
+    if (current.current.status === "scheduled" && ("image_url" in values || "extra_images" in values)) setScheduledImageDirty(true);
     if ("candidate_image_url" in values || "candidate_thumb_url" in values) candidateDirty.current = true;
     const previous = current.current;
     if ("threads_content" in values || "threads_at" in values || "also_threads" in values) threadsDirty.current = true;
@@ -218,7 +221,7 @@ function DraftEditor({ id }: { id: string }) {
         const saved = await request("/api/desk/" + id, json("PATCH", {
           revision: d.revision, threadsOnly,
           ...(threadsOnly ? {} : { content: d.content, opening_index: d.opening_index, image_url: d.image_url,
-            image_thumb_url: d.image_thumb_url,
+            image_thumb_url: d.image_thumb_url, extra_images: d.extra_images || [],
             ...(saveCandidate ? { candidate_image_url: d.candidate_image_url, candidate_thumb_url: d.candidate_thumb_url } : {}),
             suggested_at: d.suggested_at, also_website: d.also_website }),
           threads_content: d.threads_content, threads_at: d.threads_at, also_threads: d.also_threads,
@@ -248,18 +251,26 @@ function DraftEditor({ id }: { id: string }) {
       const d = current.current!;
       const data = await request("/api/desk/" + id, json("POST", {
         action: kind, revision: d.revision, content: d.content, image_url: d.image_url,
-        image_thumb_url: d.image_thumb_url, opening_index: d.opening_index, at: d.suggested_at,
+        image_thumb_url: d.image_thumb_url, extra_images: d.extra_images || [], opening_index: d.opening_index, at: d.suggested_at,
         also_website: d.also_website, threads_content: d.threads_content,
         threads_at: d.threads_at || (d.threads_queue?.status === "pending" ? d.threads_queue.scheduled_at : threadsDefaultTime(d.suggested_at)), also_threads: d.also_threads, ...extra,
       }));
-      if (data.draft) set(data.draft);
+      if (data.draft) {
+        if (scheduledImageDirty && !["schedule","edit"].includes(kind)) {
+          set({ ...data.draft, image_url: d.image_url, image_thumb_url: d.image_thumb_url, extra_images: d.extra_images });
+          if (kind === "cancel") { dirty.current = true; setScheduledImageDirty(false); }
+        } else set(data.draft);
+        if (kind === "schedule" || kind === "edit") setScheduledImageDirty(false);
+      }
       else if (data.id) set(data);
       else if (kind === "validate") {
         if (data.content === d.content) setNotice("文字檢查通過");
         else { setNormalized(data.content); setPendingAction(null); }
         return;
       }
-      dirty.current = false; setSaveState("已存"); setNormalized(null); setPendingAction(null);
+      const saveCancelledImages = scheduledImageDirty && kind === "cancel";
+      dirty.current = saveCancelledImages;
+      setSaveState(saveCancelledImages ? "等待儲存" : "已存"); setNormalized(null); setPendingAction(null);
       const updated = data.draft || data;
       const at = updated.suggested_at || d.suggested_at;
       const label = at ? taipeiLabel(at) : "";
@@ -305,6 +316,36 @@ function DraftEditor({ id }: { id: string }) {
       if (current.current && err.details?.imageCount != null)
         set({ ...current.current, image_count: err.details.imageCount });
     } finally { setImageBusy(false); }
+  };
+  const changeExtras = (images: NonNullable<Draft["extra_images"]>) => {
+    if (current.current?.status === "scheduled") setScheduledImageDirty(true);
+    change({ extra_images: images });
+  };
+  const moveExtra = (index: number, delta: number) => {
+    const images = [...(current.current?.extra_images || [])];
+    const next = index + delta;
+    if (next < 0 || next >= images.length) return;
+    [images[index], images[next]] = [images[next], images[index]];
+    changeExtras(images);
+  };
+  const uploadExtras = async (files: File[]) => {
+    const remaining = 3 - (current.current?.extra_images?.length || 0);
+    if (files.length > remaining) {
+      setImageNotice("還能加 " + remaining + " 張，請重新選擇。");
+      return;
+    }
+    setImageBusy(true); setImageNotice("");
+    const errors: string[] = [];
+    for (const file of files) {
+      try {
+        if (!["image/jpeg","image/png","image/webp"].includes(file.type) || file.size > 8_000_000)
+          throw new Error("格式不支援或超過 8 MB");
+        const form = new FormData(); form.set("file", file); form.set("kind", "extra");
+        const result = await request("/api/desk/" + id + "/image", { method: "POST", body: form });
+        changeExtras([...(current.current?.extra_images || []), { url: result.url, thumb: result.thumb }]);
+      } catch (e) { errors.push(file.name + " 上傳失敗 · " + (e as Error).message); }
+    }
+    setImageNotice(errors.join("；")); setImageBusy(false);
   };
   if (!draft) return <><Link href="/desk" className={button}>返回清單</Link><p role="alert">{error || "讀取中…"}</p></>;
   const scheduled = draft.status === "scheduled";
@@ -364,7 +405,9 @@ function DraftEditor({ id }: { id: string }) {
     {readOnly && <p className={box}>{draft.queue?.status === "sending" ? "正在發送" : "已經發出去了"}</p>}
     <fieldset disabled={busy || readOnly} className="space-y-4">
       <section className={box + " space-y-3"}>
-        {draft.image_url ? <img src={draft.image_url} alt="配圖" className="mx-auto max-h-96 rounded-xl object-contain" /> : <p>尚未放圖</p>}
+        <p className="font-bold">第 1 張</p>
+        {draft.image_url ? <a href={draft.image_url} target="_blank" rel="noreferrer">
+          <img src={draft.image_thumb_url || undefined} alt="主圖，點開看大圖" className="mx-auto max-h-96 rounded-xl object-contain" /></a> : <p>尚未放圖</p>}
         <button className={button} onClick={() => { setScene(draft.image_scene || ""); setShowImage(!showImage); }}>換一張圖</button>
         {showImage && <div className="space-y-3">
           <label>中文畫面描述<textarea className={field} value={scene} onChange={e => setScene(e.target.value)} /></label>
@@ -375,7 +418,32 @@ function DraftEditor({ id }: { id: string }) {
             className="block w-full" onChange={e => { const f = e.target.files?.[0]; if (f) void imageAction(f); }} /></label>
         </div>}
         {imageBusy && <p>圖片處理中，文字仍可編輯。</p>}
-        {draft.candidate_image_url && <div className="space-y-2"><img src={draft.candidate_image_url} alt="候選圖" className="max-h-72 rounded-xl" />
+        <h2 className="text-xl font-bold">說明圖</h2>
+        {(draft.extra_images || []).map((image, index) => <div key={image.url + index} className="space-y-2">
+          <p>第 {index + 2} 張</p>
+          <a href={image.url} target="_blank" rel="noreferrer">
+            <img src={image.thumb} alt={"第 " + (index + 2) + " 張，點開看大圖"} className="max-h-48 rounded-lg object-contain" />
+          </a>
+          <div className="flex flex-wrap gap-2">
+            <button className={button} disabled={index === 0 || imageBusy} onClick={() => moveExtra(index, -1)}>往前</button>
+            <button className={button} disabled={index === (draft.extra_images?.length || 0) - 1 || imageBusy} onClick={() => moveExtra(index, 1)}>往後</button>
+            <button className={button} disabled={imageBusy} onClick={() => changeExtras((draft.extra_images || []).filter((_, i) => i !== index))}>移除</button>
+          </div>
+        </div>)}
+        {(draft.status !== "scheduled" || ["pending","failed"].includes(draft.queue?.status || "")) &&
+          <label className="block">加說明圖 · 還能加 {3 - (draft.extra_images?.length || 0)} 張
+            <input type="file" multiple accept="image/jpeg,image/png,image/webp" disabled={imageBusy || (draft.extra_images?.length || 0) >= 3}
+              className="block w-full" onChange={e => {
+                const files = Array.from(e.target.files || []); e.target.value = "";
+                if (files.length) void uploadExtras(files);
+              }} />
+          </label>}
+        {imageNotice && <p role="alert">{imageNotice}</p>}
+        {scheduledImageDirty && <p role="status" className="rounded-lg bg-amber-100 p-3 text-amber-900">圖片修改還沒套用，會照原本的圖發出</p>}
+        {draft.candidate_image_url && <div className="space-y-2">
+          <a href={draft.candidate_image_url} target="_blank" rel="noreferrer">
+            {draft.candidate_thumb_url ? <img src={draft.candidate_thumb_url} alt="候選圖，點開看大圖" className="max-h-72 rounded-xl" /> : "點開候選圖"}
+          </a>
           <button className={button} onClick={() => change({ image_url: draft.candidate_image_url, image_thumb_url: draft.candidate_thumb_url, candidate_image_url: null, candidate_thumb_url: null })}>用這張</button></div>}
       </section>
     </fieldset>

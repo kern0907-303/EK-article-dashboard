@@ -15,6 +15,27 @@ export async function storeDeskImage(input: Buffer) {
   const image_thumb_url = await uploadPublicJpeg(thumb, "abl");
   return { image_url, image_thumb_url };
 }
+// Preserve text at the edges of explanatory cards.
+export async function prepareDeskExtraImage(input: Buffer) {
+  if (input.length > 8_000_000) throw new DeskError("圖片不可超過 8 MB");
+  const source = sharp(input, { limitInputPixels: 40_000_000 }).rotate();
+  let full: Buffer = Buffer.alloc(0);
+  for (let quality = 90; quality >= 85; quality--) {
+    full = await source.clone().resize(1080, 1350, { fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality, mozjpeg: true }).toBuffer();
+    if (full.length <= 500_000) break;
+  }
+  const thumb = await sharp(full).resize({ width: 200, withoutEnlargement: true })
+    .jpeg({ quality: 80, mozjpeg: true }).toBuffer();
+  return { full, thumb };
+}
+export async function storeDeskExtraImage(input: Buffer) {
+  const { full, thumb } = await prepareDeskExtraImage(input);
+  const url = await uploadPublicJpeg(full, "abl");
+  const thumbUrl = await uploadPublicJpeg(thumb, "abl");
+  if (!allowedImage(url) || !allowedImage(thumbUrl)) throw new DeskError("圖片網址不正確");
+  return { url, thumb: thumbUrl };
+}
 export async function backfillThumb(id: string) {
   const d = await getDraft(id);
   if (d.image_thumb_url || !allowedImage(d.image_url)) return d;
